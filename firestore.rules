@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiSession(data, userId) {
+      return data.keys().hasAll(['userId', 'title', 'modelMode', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'title', 'modelMode', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.modelMode is string && data.modelMode in ['standard', 'fast']
+        && data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiMessage(data, userId, sessionId) {
+      return data.keys().hasAll(['userId', 'sessionId', 'role', 'content', 'modelUsed', 'groundingSources', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'sessionId', 'role', 'content', 'modelUsed', 'groundingSources', 'createdAt'])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.sessionId is string && data.sessionId == sessionId && isValidId(data.sessionId)
+        && data.role is string && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 40000
+        && data.modelUsed is string && data.modelUsed.size() >= 1 && data.modelUsed.size() <= 64
+        && data.groundingSources is list && data.groundingSources.size() <= 10
+        && (data.groundingSources.size() == 0 || data.groundingSources[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidRetailWorkspace(data, userId) {
+      return data.keys().hasAll(['userId', 'workspaceName', 'branches', 'products', 'targets', 'itemTargets', 'settings', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'workspaceName', 'branches', 'products', 'targets', 'itemTargets', 'settings', 'appUsers', 'roleTemplates', 'uploadLogs', 'updatedAt'])
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.workspaceName is string && data.workspaceName.size() >= 1 && data.workspaceName.size() <= 120
+        && data.branches is list && data.branches.size() <= 50
+        && (data.branches.size() == 0 || data.branches[0] is map)
+        && data.products is list && data.products.size() <= 500
+        && (data.products.size() == 0 || data.products[0] is map)
+        && data.targets is list && data.targets.size() <= 50
+        && (data.targets.size() == 0 || data.targets[0] is map)
+        && data.itemTargets is list && data.itemTargets.size() <= 500
+        && (data.itemTargets.size() == 0 || data.itemTargets[0] is map)
+        && data.settings is map
+        && (!('appUsers' in data) || (data.appUsers is list && data.appUsers.size() <= 100 && (data.appUsers.size() == 0 || data.appUsers[0] is map)))
+        && (!('roleTemplates' in data) || (data.roleTemplates is list && data.roleTemplates.size() <= 50 && (data.roleTemplates.size() == 0 || data.roleTemplates[0] is map)))
+        && (!('uploadLogs' in data) || (data.uploadLogs is list && data.uploadLogs.size() <= 200 && (data.uploadLogs.size() == 0 || data.uploadLogs[0] is map)))
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Collection Rules
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+      allow delete: if false;
+
+      match /aiSessions/{sessionId} {
+        allow get: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidAiSession(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(sessionId)
+          && isOwner(userId)
+          && isValidAiSession(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'modelMode', 'messageCount', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(sessionId) && isOwner(userId);
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId) && isOwner(userId);
+          allow list: if isValidId(userId) && isValidId(sessionId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+          allow create: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId)
+            && isOwner(userId)
+            && isValidAiMessage(incoming(), userId, sessionId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/aiSessions/$(sessionId))
+            && get(/databases/$(database)/documents/users/$(userId)/aiSessions/$(sessionId)).data.userId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(sessionId) && isValidId(messageId) && isOwner(userId);
+        }
+      }
+
+      match /retailWorkspaces/{workspaceId} {
+        allow get: if isValidId(userId) && isValidId(workspaceId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.userId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(workspaceId)
+          && isOwner(userId)
+          && isValidRetailWorkspace(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(workspaceId)
+          && isOwner(userId)
+          && isValidRetailWorkspace(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['workspaceName', 'branches', 'products', 'targets', 'itemTargets', 'settings', 'appUsers', 'roleTemplates', 'uploadLogs', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(workspaceId) && isOwner(userId);
+      }
+    }
+  }
+}

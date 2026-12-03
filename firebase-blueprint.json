@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated RetailPulse store manager profile (owner-only PII isolation).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "AiSession": {
+      "title": "AiSession",
+      "description": "AI retail data analysis conversation session owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "modelMode": {
+          "type": "string",
+          "enum": ["standard", "fast"],
+          "maxLength": 32
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "title", "modelMode", "messageCount", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Individual prompt or Gemini analysis turn inside an AI session.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "sessionId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"],
+          "maxLength": 20
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 40000
+        },
+        "modelUsed": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "groundingSources": {
+          "type": "array",
+          "description": "Up to 10 verified Google Search grounding citations."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "sessionId", "role", "content", "modelUsed", "groundingSources", "createdAt"]
+    },
+    "RetailWorkspace": {
+      "title": "RetailWorkspace",
+      "description": "Persisted master product, branch, target, and settings snapshot for an owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "workspaceName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "branches": {
+          "type": "array"
+        },
+        "products": {
+          "type": "array"
+        },
+        "targets": {
+          "type": "array"
+        },
+        "itemTargets": {
+          "type": "array"
+        },
+        "settings": {
+          "type": "object"
+        },
+        "appUsers": {
+          "type": "array",
+          "description": "Up to 100 application user accounts and role-based permissions."
+        },
+        "roleTemplates": {
+          "type": "array",
+          "description": "Up to 50 role permission templates with granular menu and submenu access."
+        },
+        "uploadLogs": {
+          "type": "array",
+          "description": "Up to 200 uploaded Excel/CSV import history records."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "workspaceName", "branches", "products", "targets", "itemTargets", "settings", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Owner-isolated user profile document."
+    },
+    "/users/{userId}/aiSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AiSession" },
+      "description": "User's AI data analysis chat sessions."
+    },
+    "/users/{userId}/aiSessions/{sessionId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "Multi-turn conversation messages under an AI analysis session."
+    },
+    "/users/{userId}/retailWorkspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/RetailWorkspace" },
+      "description": "Synced retail master products, targets, branches, and store settings."
+    }
+  }
+}

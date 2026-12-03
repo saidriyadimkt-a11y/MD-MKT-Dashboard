@@ -1,0 +1,8 @@
+{
+  "name": "Remix RetailPulse — Dashboard Laporan Sales Toko",
+  "description": "Dashboard laporan sales toko retail multi-cabang dengan analitik Sales Perform, SPD/STD/APC, Report Sales, Report Stok, Master Data, dan Seting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

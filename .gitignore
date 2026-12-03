@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment & Secrets (NEVER commit secrets to Git)
+.env
+.env.*
+!.env.example
+firebase-applet-config.json
+
+# Backups, SQL dumps & Runtime Local Data
+backups/
+data/
+*.backup
+*.bak
+*.sql
+*.sql.gz
+*.dump
+*.zip
+users.csv
+
+# Logs & OS / Tooling artifacts
+*.log
+.DS_Store
+Thumbs.db
+.vercel
