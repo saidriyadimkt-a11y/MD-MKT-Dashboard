@@ -1,0 +1,1290 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  Download,
+  FolderPlus,
+  Plus,
+  Save,
+  Search,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useRetailStore } from '../../context/RetailStoreContext';
+import { TableRefreshButton } from '../common/TableRefreshButton';
+import { REFERENCE_TODAY_ISO } from '../../data/seedData';
+import {
+  MONTHS_ID,
+  SimulasiProgram,
+  SimulasiProgramItem,
+  SimulasiPromoPeriodData,
+  TipePromo,
+  buildDefaultPromoPeriodData,
+  buildStoreSalesQtyForProduct,
+  buildStoreStockMatrixForProduct,
+  computeProgramItemDerived,
+  emptyStoreMatrix,
+  exportWorkbookXLSX,
+  formatPeriodKey,
+  formatPeriodLabel,
+  loadPromoPeriodData,
+  parseExcelObjects,
+  parseFlexibleNumber,
+  postPromoToSimulasiHarga,
+  savePromoPeriodData,
+  sumStoreMatrix,
+} from '../../utils/promoMerchEngine';
+import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
+import { ModuleTablePagination } from '../common/ModuleTablePagination';
+import { globalLoading } from '../../utils/globalLoading';
+
+const TIPE_PROMO_OPTIONS: TipePromo[] = [
+  'Diskon Langsung',
+  'Buy X Get Y Item Sama',
+  'Buy X Get Y Free Item Berbeda',
+  'Potongan Rp + Min Qty',
+];
+
+function shiftDays(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+export const SimulasiPromoView: React.FC = () => {
+  const { products, branches, transactions, dailyStockSnapshots, currentUser, pushToast } =
+    useRetailStore();
+  const canImport = currentUser?.permissions.canImport ?? true;
+  const canExport = currentUser?.permissions.canExport ?? true;
+
+  const [selectedMonth, setSelectedMonth] = useState<number>(11);
+  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const periodKey = formatPeriodKey(selectedYear, selectedMonth);
+
+  const [periodData, setPeriodData] = useState<SimulasiPromoPeriodData>(() =>
+    buildDefaultPromoPeriodData(
+      periodKey,
+      shiftDays(REFERENCE_TODAY_ISO, -29),
+      REFERENCE_TODAY_ISO,
+      products,
+      branches,
+      transactions,
+      dailyStockSnapshots
+    )
+  );
+  const [isDirty, setIsDirty] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  // Program Simulasi Toolbar & Pagination
+  const [selectedProgramId, setSelectedProgramId] = useState<string>('all');
+  const [progSearch, setProgSearch] = useState('');
+  const [progPage, setProgPage] = useState(1);
+  const [progPageSize, setProgPageSize] = useState(25);
+  const progFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Modals
+  const [showAddProgramModal, setShowAddProgramModal] = useState(false);
+  const [newProgName, setNewProgName] = useState('');
+  const [newProgIncreasePct, setNewProgIncreasePct] = useState(25);
+
+  const [showAddProgItemModal, setShowAddProgItemModal] = useState(false);
+  const [addProgTargetId, setAddProgTargetId] = useState('');
+  const [addProgItemCode, setAddProgItemCode] = useState('');
+  const [addProgTipe, setAddProgTipe] = useState<TipePromo>('Diskon Langsung');
+
+  const productByCode = useMemo(() => {
+    const map = new Map<string, (typeof products)[number]>();
+    products.forEach((p) => map.set(p.itemCode.trim().toLowerCase(), p));
+    return map;
+  }, [products]);
+
+  // Load saved period or build default when periodKey changes
+  useEffect(() => {
+    let cancelled = false;
+    const taskId = globalLoading.start('Memuat Simulasi Promo...', 18);
+    (async () => {
+      try {
+        const saved = await loadPromoPeriodData(periodKey);
+        if (cancelled) return;
+        if (saved) {
+          setPeriodData(saved);
+          setIsDirty(false);
+        } else {
+          setPeriodData(
+            buildDefaultPromoPeriodData(
+              periodKey,
+              shiftDays(REFERENCE_TODAY_ISO, -29),
+              REFERENCE_TODAY_ISO,
+              products,
+              branches,
+              transactions,
+              dailyStockSnapshots
+            )
+          );
+          setIsDirty(false);
+        }
+        setProgPage(1);
+      } finally {
+        globalLoading.finish(taskId);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [periodKey, products, branches, transactions, dailyStockSnapshots]);
+
+  const updatePeriodData = useCallback(
+    (updater: (prev: SimulasiPromoPeriodData) => SimulasiPromoPeriodData) => {
+      setPeriodData((prev) => updater(prev));
+      setIsDirty(true);
+    },
+    []
+  );
+
+  // Header Actions
+  const handleAmbilHistory = () => {
+    const taskId = globalLoading.start('Mengambil History Sales...', 25);
+    window.setTimeout(() => {
+      try {
+        updatePeriodData((prev) => {
+          const nextProgItems = prev.programItems.map((it) => {
+            const histMat = buildStoreSalesQtyForProduct(
+              it.itemCode,
+              branches,
+              transactions,
+              prev.historyStartISO,
+              prev.historyEndISO
+            );
+            const histQty = sumStoreMatrix(histMat);
+            const prod = productByCode.get(it.itemCode.trim().toLowerCase());
+            const stockMat = prod
+              ? buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots)
+              : null;
+            return {
+              ...it,
+              historyQty: histQty > 0 ? histQty : it.historyQty,
+              stockToko: stockMat ? sumStoreMatrix(stockMat) - stockMat.DC : it.stockToko,
+              stockDc: stockMat ? stockMat.DC : it.stockDc,
+            };
+          });
+
+          return { ...prev, programItems: nextProgItems };
+        });
+        pushToast(
+          `History Sales & Stok periode ${periodData.historyStartISO} s.d. ${periodData.historyEndISO} berhasil ditarik.`,
+          'success'
+        );
+      } finally {
+        globalLoading.finish(taskId);
+      }
+    }, 30);
+  };
+
+  const handleSavePeriod = async () => {
+    setIsSyncing(true);
+    try {
+      await globalLoading.track('Menyimpan Simulasi Promo...', async () => {
+        await savePromoPeriodData(periodData);
+        setIsDirty(false);
+        pushToast(`Data Promosi ${formatPeriodLabel(periodKey)} berhasil disimpan.`, 'success');
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  const handlePostingPromo = async () => {
+    setIsSyncing(true);
+    try {
+      await globalLoading.track('Posting Program Promo...', async () => {
+        const res = await postPromoToSimulasiHarga(periodData, products, transactions);
+        setPeriodData((prev) => ({
+          ...prev,
+          status: 'POSTED',
+          postedAtISO: new Date().toISOString(),
+        }));
+        setIsDirty(false);
+        pushToast(
+          `✓ Program Promo ${formatPeriodLabel(periodKey)} di-POSTING. ${res.syncedItemsCount} item promo tersinkron ke Simulasi Harga & Target Planning.`,
+          'success'
+        );
+      });
+    } finally {
+      setIsSyncing(false);
+    }
+  };
+
+  // ==================== SIMULASI PROGRAM PROMO DERIVED ====================
+
+  const programMap = useMemo(
+    () => new Map(periodData.programs.map((p) => [p.id, p])),
+    [periodData.programs]
+  );
+
+  const progComputed = useMemo(() => {
+    return periodData.programItems.map((item) => ({
+      item,
+      derived: computeProgramItemDerived(item, programMap.get(item.programId), productByCode),
+    }));
+  }, [periodData.programItems, programMap, productByCode]);
+
+  const filteredProgItems = useMemo(() => {
+    const q = progSearch.trim().toLowerCase();
+    return progComputed.filter(({ item, derived }) => {
+      if (selectedProgramId !== 'all' && item.programId !== selectedProgramId) return false;
+      if (q) {
+        const hit =
+          derived.namaProgram.toLowerCase().includes(q) ||
+          item.itemCode.toLowerCase().includes(q) ||
+          item.itemName.toLowerCase().includes(q) ||
+          item.tipePromo.toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [progComputed, selectedProgramId, progSearch]);
+
+  const pagedProgItems = useMemo(() => {
+    const start = (progPage - 1) * progPageSize;
+    return filteredProgItems.slice(start, start + progPageSize);
+  }, [filteredProgItems, progPage, progPageSize]);
+
+  const progKpis = useMemo(() => {
+    let totalTargetNs = 0;
+    let totalTargetDpp = 0;
+    let totalTargetGp = 0;
+    let totalPromoCost = 0;
+    progComputed.forEach(({ derived }) => {
+      totalTargetNs += derived.targetNs;
+      totalTargetDpp += derived.targetDpp;
+      totalTargetGp += derived.targetGp;
+      totalPromoCost += derived.promoCost;
+    });
+    return {
+      totalProgram: periodData.programs.length,
+      totalItem: periodData.programItems.length,
+      totalTargetNs,
+      totalPromoCost,
+      gmProgramPct: totalTargetDpp > 0 ? (totalTargetGp / totalTargetDpp) * 100 : 0,
+    };
+  }, [periodData.programs.length, periodData.programItems.length, progComputed]);
+
+  const handleAddProgramSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProgName.trim()) return;
+    const newProg: SimulasiProgram = {
+      id: `prg-${Date.now()}`,
+      namaProgram: newProgName.trim(),
+      estKenaikanPct: newProgIncreasePct,
+    };
+    updatePeriodData((prev) => ({
+      ...prev,
+      programs: [...prev.programs, newProg],
+    }));
+    setSelectedProgramId(newProg.id);
+    setNewProgName('');
+    setShowAddProgramModal(false);
+    pushToast(`Program "${newProg.namaProgram}" ditambahkan.`, 'success');
+  };
+
+  const handleAddProgItemSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const progId =
+      addProgTargetId ||
+      (selectedProgramId !== 'all' ? selectedProgramId : periodData.programs[0]?.id);
+    if (!progId) {
+      pushToast('Buat program terlebih dahulu via tombol + Program.', 'warning');
+      return;
+    }
+    const prod = productByCode.get(addProgItemCode.trim().toLowerCase()) ?? products[0];
+    if (!prod) return;
+    const stockMat = buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots);
+    const histMat = buildStoreSalesQtyForProduct(
+      prod.itemCode,
+      branches,
+      transactions,
+      periodData.historyStartISO,
+      periodData.historyEndISO
+    );
+    const newItem: SimulasiProgramItem = {
+      id: `pitm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      programId: progId,
+      itemCode: prod.itemCode,
+      itemName: prod.name,
+      tipePromo: addProgTipe,
+      buyQty: addProgTipe.startsWith('Buy X Get Y') ? 2 : 1,
+      getQty: addProgTipe.startsWith('Buy X Get Y') ? 1 : 0,
+      freeItemCode: addProgTipe === 'Buy X Get Y Free Item Berbeda' ? prod.itemCode : '',
+      minQty: addProgTipe === 'Potongan Rp + Min Qty' ? 2 : 1,
+      potPerUnit: addProgTipe === 'Potongan Rp + Min Qty' ? 2500 : 0,
+      hpp: prod.costPrice,
+      price: prod.sellPrice,
+      diskonRp: addProgTipe === 'Diskon Langsung' ? Math.round((prod.sellPrice * 0.1) / 500) * 500 : 0,
+      stockToko: sumStoreMatrix(stockMat) - stockMat.DC,
+      stockDc: stockMat.DC,
+      historyQty: Math.max(10, sumStoreMatrix(histMat)),
+      targetQtyOverride: null,
+    };
+    updatePeriodData((prev) => ({
+      ...prev,
+      programItems: [newItem, ...prev.programItems],
+    }));
+    setShowAddProgItemModal(false);
+    pushToast(`Item ${prod.itemCode} ditambahkan ke Program.`, 'success');
+  };
+
+  const handleImportProgramExcel = async (file: File) => {
+    try {
+      const rawRows = await parseExcelObjects(file);
+      if (rawRows.length === 0) {
+        pushToast('File Excel kosong.', 'warning');
+        return;
+      }
+      updatePeriodData((prev) => {
+        const nextPrograms = [...prev.programs];
+        const progByName = new Map(nextPrograms.map((p) => [p.namaProgram.toLowerCase(), p]));
+        const nextItems = [...prev.programItems];
+
+        rawRows.forEach((r, idx) => {
+          const progName = String(r['Nama Program'] ?? 'Program Import').trim();
+          const estPct = parseFlexibleNumber(r['Est. Kenaikan %'] ?? 20);
+          let prog = progByName.get(progName.toLowerCase());
+          if (!prog) {
+            prog = { id: `prg-imp-${Date.now()}-${idx}`, namaProgram: progName, estKenaikanPct: estPct };
+            nextPrograms.push(prog);
+            progByName.set(progName.toLowerCase(), prog);
+          }
+          const code = String(
+            r['SKU'] ?? r['sku'] ?? r['Item Code'] ?? r['ITEM CODE'] ?? r['Kode Item'] ?? ''
+          ).trim();
+          const prod = productByCode.get(code.toLowerCase());
+          const tipeRaw = String(r['Tipe Promo'] ?? 'Diskon Langsung').trim();
+          const tipePromo: TipePromo = TIPE_PROMO_OPTIONS.includes(tipeRaw as TipePromo)
+            ? (tipeRaw as TipePromo)
+            : 'Diskon Langsung';
+          const stockMat = prod
+            ? buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots)
+            : emptyStoreMatrix();
+
+          nextItems.push({
+            id: `pitm-imp-${Date.now()}-${idx}`,
+            programId: prog.id,
+            itemCode: code || `IMP-${idx + 1}`,
+            itemName: String(r['Item Name'] ?? prod?.name ?? code).trim(),
+            tipePromo,
+            buyQty: parseFlexibleNumber(r['Buy Qty']) || 1,
+            getQty: parseFlexibleNumber(r['Get Qty']) || 0,
+            freeItemCode: String(r['Free Item'] ?? '').trim(),
+            minQty: parseFlexibleNumber(r['Min Qty']) || 1,
+            potPerUnit: parseFlexibleNumber(r['Pot/Unit']),
+            hpp: parseFlexibleNumber(r['HPP']) || prod?.costPrice || 0,
+            price: parseFlexibleNumber(r['Price'] ?? r['Harga Jual']) || prod?.sellPrice || 0,
+            diskonRp: parseFlexibleNumber(r['Diskon']),
+            stockToko: parseFlexibleNumber(r['Stok Toko']) || sumStoreMatrix(stockMat) - stockMat.DC,
+            stockDc: parseFlexibleNumber(r['Stok DC']) || stockMat.DC,
+            historyQty: parseFlexibleNumber(r['History Qty']) || 15,
+            targetQtyOverride:
+              r['Target Qty'] !== '' && r['Target Qty'] !== undefined
+                ? parseFlexibleNumber(r['Target Qty'])
+                : null,
+          });
+        });
+
+        return { ...prev, programs: nextPrograms, programItems: nextItems };
+      });
+      pushToast(`${rawRows.length} item program berhasil di-import.`, 'success');
+    } catch (err) {
+      pushToast(
+        `Gagal import Excel: ${err instanceof Error ? err.message : 'Format salah'}`,
+        'warning'
+      );
+    }
+  };
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      {/* Header & Period Controls */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+                Simulasi Program Promo
+              </h1>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide ${
+                  periodData.status === 'POSTED'
+                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-800 dark:text-amber-300'
+                }`}
+              >
+                {periodData.status === 'POSTED' ? '✓ POSTED' : 'DRAFT'}
+              </span>
+              {isDirty && (
+                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                  • Perubahan belum disimpan
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
+              Marketing › Promo › Simulasi Promo — Perencanaan program promosi, proyeksi margin DPP (÷ 1,11), dan posting ke Simulasi Harga & Target Planning.
+            </p>
+          </div>
+
+          {/* Period Selector & Primary Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            <TableRefreshButton />
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              aria-label="Bulan Periode Promo"
+              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+            >
+              {MONTHS_ID.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              aria-label="Tahun Periode Promo"
+              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100"
+            >
+              {[2025, 2026, 2027].map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleSavePeriod}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Simpan
+            </button>
+          </div>
+        </div>
+
+        {/* History Sales Filter */}
+        <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-semibold text-[#5C4E0E] dark:text-slate-200">
+            Periode Aktif: <span className="font-mono-num">{formatPeriodLabel(periodKey)}</span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-[#7A6A22] dark:text-slate-400">
+              History Sales:
+            </span>
+            <input
+              type="date"
+              value={periodData.historyStartISO}
+              onChange={(e) =>
+                updatePeriodData((prev) => ({ ...prev, historyStartISO: e.target.value }))
+              }
+              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-mono-num"
+            />
+            <span className="text-[#7A6A22] dark:text-slate-400">s.d.</span>
+            <input
+              type="date"
+              value={periodData.historyEndISO}
+              onChange={(e) =>
+                updatePeriodData((prev) => ({ ...prev, historyEndISO: e.target.value }))
+              }
+              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-mono-num"
+            />
+            <button
+              type="button"
+              onClick={handleAmbilHistory}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-700 dark:hover:bg-slate-600 text-[#5C4E0E] dark:text-white font-semibold transition-colors"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Ambil History
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* ==================== SIMULASI PROGRAM PROMO ==================== */}
+      <div className="space-y-4">
+          {/* Top Toolbar */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handlePostingPromo}
+                disabled={isSyncing || periodData.programItems.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                ✓ Posting
+              </button>
+
+              {canImport && (
+                <>
+                  <input
+                    ref={progFileRef}
+                    type="file"
+                    accept=".xlsx,.xls,.csv"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleImportProgramExcel(f);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => progFileRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import
+                  </button>
+                </>
+              )}
+
+              {canExport && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void exportWorkbookXLSX(`Simulasi_Program_Promo_${periodKey}.xlsx`, [
+                      {
+                        name: 'Program Promo',
+                        rows: filteredProgItems.map(({ item, derived }, idx) => ({
+                          No: idx + 1,
+                          'Nama Program': derived.namaProgram,
+                          'Est. Kenaikan %': derived.estKenaikanPct,
+                          SKU: item.itemCode,
+                          'Item Name': item.itemName,
+                          'Tipe Promo': item.tipePromo,
+                          'Buy Qty': item.buyQty,
+                          'Get Qty': item.getQty,
+                          'Free Item': item.freeItemCode,
+                          'Min Qty': item.minQty,
+                          'Pot/Unit': item.potPerUnit,
+                          HPP: item.hpp,
+                          Price: item.price,
+                          Diskon: item.diskonRp,
+                          'Fix Price': derived.fixPrice,
+                          'GM% Normal': Number(derived.gmNormalPct.toFixed(2)),
+                          'GM% Promo': Number(derived.gmPromoUnitPct.toFixed(2)),
+                          'History Qty': derived.historyQty,
+                          'Target Qty': derived.targetQty,
+                          'Paid Qty': derived.paidQty,
+                          'Free Qty': derived.freeQty,
+                          'Stock Need': derived.stockNeed,
+                          'History NS': Math.round(derived.historyNs),
+                          'Target NS': Math.round(derived.targetNs),
+                          'Promo Cost': Math.round(derived.promoCost),
+                          'Target GP': Math.round(derived.targetGp),
+                          'GM% Program': Number(derived.gmProgramPct.toFixed(2)),
+                        })),
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  updatePeriodData((prev) => ({
+                    ...prev,
+                    programs: [],
+                    programItems: [],
+                    status: 'DRAFT',
+                  }));
+                  pushToast('Semua program promo dikosongkan.', 'info');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Hapus ALL
+              </button>
+            </div>
+
+            <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+              {periodData.status === 'POSTED'
+                ? `Terakhir di-Posting: ${
+                    periodData.postedAtISO
+                      ? new Date(periodData.postedAtISO).toLocaleString('id-ID')
+                      : 'Aktif'
+                  }`
+                : 'Klik ✓ Posting untuk mengunci Qty Promo ke Simulasi Harga & Target Planning.'}
+            </div>
+          </div>
+
+          {/* 5 KPI Cards */}
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+            {[
+              { label: 'Total Program', val: progKpis.totalProgram.toLocaleString('id-ID') },
+              { label: 'Total Item', val: progKpis.totalItem.toLocaleString('id-ID') },
+              {
+                label: 'Total Target Net Sales Promo',
+                val: formatCompactIDR(progKpis.totalTargetNs),
+                sub: formatIDR(progKpis.totalTargetNs),
+              },
+              {
+                label: 'Total Promo Cost',
+                val: formatCompactIDR(progKpis.totalPromoCost),
+                sub: formatIDR(progKpis.totalPromoCost),
+              },
+              {
+                label: 'GM% Program',
+                val: formatPercent(progKpis.gmProgramPct, false, 2),
+                accent:
+                  progKpis.gmProgramPct >= 20
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400',
+              },
+            ].map((k) => (
+              <div
+                key={k.label}
+                className="bg-white dark:bg-slate-900 rounded-xl border border-[#E8E2CC] dark:border-slate-800 p-3.5 shadow-2xs"
+              >
+                <div className="text-[11px] font-medium text-[#7A6A22] dark:text-slate-400">
+                  {k.label}
+                </div>
+                <div
+                  className={`mt-1 text-lg font-bold font-mono-num ${
+                    k.accent || 'text-[#5C4E0E] dark:text-white'
+                  }`}
+                >
+                  {k.val}
+                </div>
+                {k.sub && (
+                  <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 mt-0.5 truncate">
+                    {k.sub}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Table Detail Program & Product */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
+            {/* Table Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddProgramModal(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-[#5C4E0E] dark:text-white text-xs font-semibold"
+                >
+                  <FolderPlus className="w-3.5 h-3.5" />
+                  + Program
+                </button>
+
+                <select
+                  value={selectedProgramId}
+                  onChange={(e) => {
+                    setSelectedProgramId(e.target.value);
+                    setProgPage(1);
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-100"
+                >
+                  <option value="all">Semua Program ({periodData.programs.length})</option>
+                  {periodData.programs.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.namaProgram} (+{p.estKenaikanPct}%)
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddProgTargetId(
+                      selectedProgramId !== 'all'
+                        ? selectedProgramId
+                        : periodData.programs[0]?.id ?? ''
+                    );
+                    setAddProgItemCode(products[0]?.itemCode ?? '');
+                    setShowAddProgItemModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  + Item
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={progSearch}
+                  onChange={(e) => {
+                    setProgSearch(e.target.value);
+                    setProgPage(1);
+                  }}
+                  placeholder="Cari program / item..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 w-52"
+                />
+              </div>
+            </div>
+
+            {/* Table — Sticky 2-row header + Freeze 5 left columns */}
+            <div className="overflow-auto max-h-[60vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
+              <table className="w-full text-[11px] border-separate border-spacing-0">
+                <thead>
+                  <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 left-0 z-30 w-[40px] min-w-[40px] max-w-[40px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-center"
+                    >
+                      No
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 left-[40px] z-30 w-[150px] min-w-[150px] max-w-[150px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
+                    >
+                      Nama Program
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 left-[190px] z-30 w-[86px] min-w-[86px] max-w-[86px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right"
+                    >
+                      Est. Kenaikan %
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 left-[276px] z-30 w-[90px] min-w-[90px] max-w-[90px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
+                    >
+                      SKU
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 left-[366px] z-30 w-[180px] min-w-[180px] max-w-[180px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
+                    >
+                      Item Name
+                    </th>
+                    <th
+                      colSpan={6}
+                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      MEKANISME PROMO
+                    </th>
+                    <th
+                      colSpan={4}
+                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      PRICE
+                    </th>
+                    <th
+                      colSpan={2}
+                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      GM%
+                    </th>
+                    <th
+                      colSpan={2}
+                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      STOCK
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      SALES QTY
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      PROMO QTY
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      NET SALES
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                    >
+                      PROGRAM PROFIT
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-center"
+                    >
+                      Aksi
+                    </th>
+                  </tr>
+                  <tr className="bg-[#FAF5E4] dark:bg-slate-800/95 text-[#5C4E0E] dark:text-slate-200 font-semibold">
+                    {[
+                      'Tipe Promo',
+                      'Buy Qty',
+                      'Get Qty',
+                      'Free Item',
+                      'Min Qty',
+                      'Pot/Unit',
+                      'HPP',
+                      'Price',
+                      'Diskon',
+                      'Fix Price',
+                      'Normal',
+                      'Promo',
+                      'Toko',
+                      'DC',
+                      'History',
+                      'Target',
+                      'Growth',
+                      'Paid',
+                      'Free',
+                      'Stock Need',
+                      'History',
+                      'Target',
+                      'Growth',
+                      'Promo Cost',
+                      'Target GP',
+                      'GM% Program',
+                    ].map((h) => (
+                      <th
+                        key={h}
+                        className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-right whitespace-nowrap"
+                      >
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {pagedProgItems.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={32}
+                        className="py-10 text-center text-[#7A6A22] dark:text-slate-400"
+                      >
+                        Belum ada item program. Klik <strong>+ Program</strong> dan <strong>+ Item</strong> atau <strong>Import</strong> untuk menambahkan.
+                      </td>
+                    </tr>
+                  ) : (
+                    pagedProgItems.map(({ item, derived }, idx) => {
+                      const rowNum = (progPage - 1) * progPageSize + idx + 1;
+                      const updateItem = (patch: Partial<SimulasiProgramItem>) => {
+                        updatePeriodData((prev) => ({
+                          ...prev,
+                          programItems: prev.programItems.map((it) =>
+                            it.id === item.id ? { ...it, ...patch } : it
+                          ),
+                        }));
+                      };
+                      const updateProgramIncrease = (pct: number) => {
+                        updatePeriodData((prev) => ({
+                          ...prev,
+                          programs: prev.programs.map((p) =>
+                            p.id === item.programId ? { ...p, estKenaikanPct: pct } : p
+                          ),
+                        }));
+                      };
+                      return (
+                        <tr
+                          key={item.id}
+                          className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/60"
+                        >
+                          <td className="sticky left-0 z-10 w-[40px] min-w-[40px] max-w-[40px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-center font-mono-num">
+                            {rowNum}
+                          </td>
+                          <td
+                            title={derived.namaProgram}
+                            className="sticky left-[40px] z-10 w-[150px] min-w-[150px] max-w-[150px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-semibold text-[#5C4E0E] dark:text-white truncate"
+                          >
+                            {derived.namaProgram}
+                          </td>
+                          <td className="sticky left-[190px] z-10 w-[86px] min-w-[86px] max-w-[86px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1.5 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={derived.estKenaikanPct}
+                              onChange={(e) => updateProgramIncrease(Number(e.target.value))}
+                              className="w-14 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5 font-semibold"
+                            />
+                          </td>
+                          <td className="sticky left-[276px] z-10 w-[90px] min-w-[90px] max-w-[90px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
+                            {item.itemCode}
+                          </td>
+                          <td
+                            title={item.itemName}
+                            className="sticky left-[366px] z-10 w-[180px] min-w-[180px] max-w-[180px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                          >
+                            {item.itemName}
+                          </td>
+
+                          {/* MEKANISME PROMO */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1.5 py-1">
+                            <select
+                              value={item.tipePromo}
+                              onChange={(e) =>
+                                updateItem({ tipePromo: e.target.value as TipePromo })
+                              }
+                              className="bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 text-[11px] max-w-[165px]"
+                            >
+                              {TIPE_PROMO_OPTIONS.map((t) => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={item.buyQty}
+                              onChange={(e) =>
+                                updateItem({ buyQty: Math.max(1, Number(e.target.value)) })
+                              }
+                              className="w-12 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
+                            />
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={item.getQty}
+                              onChange={(e) =>
+                                updateItem({ getQty: Math.max(0, Number(e.target.value)) })
+                              }
+                              className="w-12 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
+                            />
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1">
+                            <input
+                              type="text"
+                              value={item.freeItemCode}
+                              disabled={item.tipePromo !== 'Buy X Get Y Free Item Berbeda'}
+                              onChange={(e) => updateItem({ freeItemCode: e.target.value })}
+                              placeholder="-"
+                              className="w-20 bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 disabled:opacity-40 font-mono-num"
+                            />
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={item.minQty}
+                              onChange={(e) =>
+                                updateItem({ minQty: Math.max(1, Number(e.target.value)) })
+                              }
+                              className="w-12 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
+                            />
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={item.potPerUnit}
+                              onChange={(e) =>
+                                updateItem({ potPerUnit: Math.max(0, Number(e.target.value)) })
+                              }
+                              className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
+                            />
+                          </td>
+
+                          {/* PRICE */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(item.hpp)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(item.price)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={item.diskonRp}
+                              onChange={(e) =>
+                                updateItem({ diskonRp: Math.max(0, Number(e.target.value)) })
+                              }
+                              className="w-20 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5"
+                            />
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                            {formatIDR(derived.fixPrice)}
+                          </td>
+
+                          {/* GM% */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {formatPercent(derived.gmNormalPct, false, 1)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded font-bold ${
+                                derived.gmPromoUnitPct >= 20
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                  : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                              }`}
+                            >
+                              {formatPercent(derived.gmPromoUnitPct, false, 1)}
+                            </span>
+                          </td>
+
+                          {/* STOCK */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {item.stockToko.toLocaleString('id-ID')}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {item.stockDc.toLocaleString('id-ID')}
+                          </td>
+
+                          {/* SALES QTY */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {derived.historyQty.toLocaleString('id-ID')}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={derived.targetQty}
+                              onChange={(e) =>
+                                updateItem({
+                                  targetQtyOverride: Math.max(0, Number(e.target.value)),
+                                })
+                              }
+                              className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 font-semibold"
+                            />
+                          </td>
+                          <td
+                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold ${
+                              derived.qtyGrowthPct >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-600'
+                            }`}
+                          >
+                            {formatPercent(derived.qtyGrowthPct, true, 1)}
+                          </td>
+
+                          {/* PROMO QTY */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold">
+                            {derived.paidQty.toLocaleString('id-ID')}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {derived.freeQty.toLocaleString('id-ID')}
+                          </td>
+                          <td
+                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold ${
+                              derived.stockNeed > item.stockToko + item.stockDc
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : ''
+                            }`}
+                          >
+                            {derived.stockNeed.toLocaleString('id-ID')}
+                          </td>
+
+                          {/* NET SALES */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(derived.historyNs)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                            {formatIDR(derived.targetNs)}
+                          </td>
+                          <td
+                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold ${
+                              derived.nsGrowthPct >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-600'
+                            }`}
+                          >
+                            {formatPercent(derived.nsGrowthPct, true, 1)}
+                          </td>
+
+                          {/* PROGRAM PROFIT */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num text-amber-800 dark:text-amber-300 whitespace-nowrap">
+                            {formatIDR(derived.promoCost)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                            {formatIDR(derived.targetGp)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
+                            {formatPercent(derived.gmProgramPct, false, 1)}
+                          </td>
+
+                          {/* Aksi */}
+                          <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1 text-center">
+                            <button
+                              type="button"
+                              title="Hapus item"
+                              onClick={() =>
+                                updatePeriodData((prev) => ({
+                                  ...prev,
+                                  programItems: prev.programItems.filter((x) => x.id !== item.id),
+                                }))
+                              }
+                              className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <ModuleTablePagination
+              currentPage={progPage}
+              totalItems={filteredProgItems.length}
+              pageSize={progPageSize}
+              onPageChange={setProgPage}
+              onPageSizeChange={setProgPageSize}
+              unitLabel="item program"
+            />
+          </div>
+      </div>
+
+      {/* Modal: + Program */}
+      {showAddProgramModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddProgramSubmit}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-md p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                Buat Program Promo Baru
+              </h3>
+              <button type="button" onClick={() => setShowAddProgramModal(false)}>
+                <X className="w-4 h-4 text-[#7A6A22]" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
+                  Nama Program
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newProgName}
+                  onChange={(e) => setNewProgName(e.target.value)}
+                  placeholder="Contoh: Promo Akhir Bulan Member"
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                />
+              </div>
+              <div>
+                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
+                  Est. Kenaikan (%)
+                </label>
+                <input
+                  type="number"
+                  value={newProgIncreasePct}
+                  onChange={(e) => setNewProgIncreasePct(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddProgramModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-xs font-medium"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] text-white text-xs font-semibold"
+              >
+                Simpan Program
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal: + Item ke Program */}
+      {showAddProgItemModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddProgItemSubmit}
+            className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-md p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                Tambah Item ke Program Promo
+              </h3>
+              <button type="button" onClick={() => setShowAddProgItemModal(false)}>
+                <X className="w-4 h-4 text-[#7A6A22]" />
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
+                  Program Tujuan
+                </label>
+                <select
+                  value={addProgTargetId}
+                  onChange={(e) => setAddProgTargetId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                >
+                  {periodData.programs.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.namaProgram} (+{p.estKenaikanPct}%)
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
+                  Produk
+                </label>
+                <select
+                  value={addProgItemCode}
+                  onChange={(e) => setAddProgItemCode(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                >
+                  {products.map((p) => (
+                    <option key={p.id} value={p.itemCode}>
+                      {p.itemCode} — {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
+                  Tipe Promo
+                </label>
+                <select
+                  value={addProgTipe}
+                  onChange={(e) => setAddProgTipe(e.target.value as TipePromo)}
+                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                >
+                  {TIPE_PROMO_OPTIONS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddProgItemModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-xs font-medium"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] text-white text-xs font-semibold"
+              >
+                Tambahkan Item
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

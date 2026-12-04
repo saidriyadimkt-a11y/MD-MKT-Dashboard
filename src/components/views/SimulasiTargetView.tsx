@@ -1,0 +1,3580 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpDown,
+  Calendar,
+  CheckCircle2,
+  ChevronDown,
+  Download,
+  Edit3,
+  FileSpreadsheet,
+  Lock,
+  Plus,
+  RotateCcw,
+  Save,
+  Search,
+  Send,
+  Settings2,
+  ShoppingBag,
+  Store,
+  Tags,
+  Trash2,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import type { TargetChannel } from '../../data/erpNavigation';
+import { useRetailStore } from '../../context/RetailStoreContext';
+import { TableRefreshButton } from '../common/TableRefreshButton';
+import { REFERENCE_TODAY_ISO } from '../../data/seedData';
+import {
+  MONTHS_ID,
+  ManualTargetImportResult,
+  PPN_DIVISOR,
+  SavedPeriodIndexEntry,
+  StockRuleLevel,
+  StockStatusLabel,
+  TargetAllocationItemRow,
+  TargetDimensionKey,
+  TargetDimensionSummaryRow,
+  TargetPlanningPeriodData,
+  TargetScopeState,
+  TargetSourceMode,
+  TargetStockRule,
+  TargetStoreTab,
+  TagTargetAction,
+  TargetTagRule,
+  buildBaselineHistoryItemsForScopeAsync,
+  buildLatestSnapshotIndex,
+  combineSameAndNewStoreItems,
+  computeTargetItemDerived,
+  downloadManualTargetTemplateXLSX,
+  exportWorkbookXLSX,
+  formatPeriodKey,
+  formatPeriodLabel,
+  generateTargetPlanningForScopeAsync,
+  generateTargetPlanningViaServer,
+  getPostedPromoItemsMap,
+  listSavedHargaPeriods,
+  listSavedTargetPeriods,
+  loadHargaPeriodData,
+  loadTargetPeriodData,
+  parseExcelObjects,
+  parseFlexibleNumber,
+  parseManualTargetImportRows,
+  postTargetSimulationToReports,
+  resolveMasterHargaForPeriod,
+  resolveTargetUnitPriceIncPpn,
+  syncTargetPlanningToSimulasiHarga,
+  yieldToMainThread,
+} from '../../utils/promoMerchEngine';
+import { deduplicateTransactions } from '../../utils/salesDedup';
+import { isDbConnected } from '../../lib/apiClient';
+import {
+  computeWeightedGmPct,
+  normalizeItemCodeExact,
+  normalizeItemCodeLoose,
+} from '../../utils/gmMetrics';
+import {
+  ROLE_CATEGORY_GROUPS,
+  TagProductRule,
+  buildMasterTagItemIndex,
+  normalizeTagCode,
+  readTagProductRules,
+  resolveRoleCategoryGroup,
+} from '../../utils/tagProductRules';
+import {
+  MASTER_TARGET_UPDATED_EVENT,
+  getMasterTargetNsForScope,
+  hydrateMasterTargetFromApi,
+} from '../../utils/masterTargetStorage';
+import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
+import { ModuleTablePagination } from '../common/ModuleTablePagination';
+import { globalLoading } from '../../utils/globalLoading';
+
+const SHORT_MONTHS_ID = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+function formatShortDateID(iso: string): string {
+  if (!iso || iso.length < 10) return '-';
+  const [y, m, d] = iso.slice(0, 10).split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  const mon = SHORT_MONTHS_ID[m - 1] ?? String(m).padStart(2, '0');
+  return `${String(d).padStart(2, '0')} ${mon} ${String(y).slice(-2)}`;
+}
+
+function formatIntegerWithDots(val: number): string {
+  const rounded = Math.max(0, Math.round(Number(val) || 0));
+  if (rounded === 0) return '';
+  return rounded.toLocaleString('id-ID', { maximumFractionDigits: 0 });
+}
+
+function shiftDays(iso: string, delta: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + delta));
+  return dt.toISOString().slice(0, 10);
+}
+
+type ItemSortKey =
+  | 'itemCode'
+  | 'itemName'
+  | 'totalStok'
+  | 'historyQty'
+  | 'targetQty'
+  | 'targetNs'
+  | 'actualTargetGmPct';
+
+export interface SimulasiTargetViewProps {
+  channel?: TargetChannel;
+}
+
+export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 'store' }) => {
+  const isMarketplace = channel === 'marketplace';
+  const channelLabel = isMarketplace ? 'Marketplace' : 'Store';
+  const {
+    products,
+    branches,
+    transactions,
+    dailyPerfRecords,
+    dailyStockSnapshots,
+    targets,
+    importTargets,
+    currentUser,
+    pushToast,
+  } = useRetailStore();
+  const canExport = currentUser?.permissions.canExport ?? true;
+  const canImport = currentUser?.permissions.canImport ?? true;
+
+  const [selectedMonth, setSelectedMonth] = useState<number>(11);
+  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const periodKey = formatPeriodKey(selectedYear, selectedMonth);
+
+  const [activeStoreTab, setActiveStoreTab] = useState<TargetStoreTab>('same-store');
+  const [isEditMode, setIsEditMode] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [isPosting, setIsPosting] = useState(false);
+
+  // Modal Import Manual Target
+  const [showImportModal, setShowImportModal] = useState(false);
+  const [importDefaultScope, setImportDefaultScope] = useState<'same-store' | 'new-store'>(
+    'same-store'
+  );
+  const [importApplyMode, setImportApplyMode] = useState<'replace' | 'merge'>('replace');
+  const [importFileName, setImportFileName] = useState('');
+  const [importPreview, setImportPreview] = useState<ManualTargetImportResult | null>(null);
+  const [isParsingImport, setIsParsingImport] = useState(false);
+
+  // Modal Posting Target
+  const [showPostModal, setShowPostModal] = useState(false);
+  const [postScopeChoice, setPostScopeChoice] = useState<TargetStoreTab>('all-store');
+  const [postNsBasis, setPostNsBasis] = useState<'dpp' | 'inc-ppn'>('dpp');
+
+  const [savedTargetPeriods, setSavedTargetPeriods] = useState<SavedPeriodIndexEntry[]>(() =>
+    listSavedTargetPeriods(channel)
+  );
+  const [savedHargaPeriods, setSavedHargaPeriods] = useState<SavedPeriodIndexEntry[]>(() =>
+    listSavedHargaPeriods()
+  );
+  const [postedPromoMap, setPostedPromoMap] = useState<
+    Map<string, { qty: number; fixPrice: number; programName: string; promoDiscountRp: number }>
+  >(new Map());
+
+  const defaultStart = shiftDays(REFERENCE_TODAY_ISO, -29);
+  const defaultEnd = REFERENCE_TODAY_ISO;
+
+  const createEmptyPeriodShell = useCallback(
+    (pk: string): TargetPlanningPeriodData => {
+      const [pkYear, pkMonth] = pk.split('-').map(Number);
+      const masterSameNs =
+        pkYear && pkMonth
+          ? getMasterTargetNsForScope(pkYear, pkMonth, 'same-store', branches, undefined, channel)
+          : 0;
+      const masterNewNs =
+        pkYear && pkMonth
+          ? getMasterTargetNsForScope(pkYear, pkMonth, 'new-store', branches, undefined, channel)
+          : 0;
+
+      return {
+        periodKey: pk,
+        savedAtISO: new Date().toISOString(),
+        stockRules: [],
+        tagRules: [
+          { tag: 'O', action: 'IN' },
+          { tag: 'F', action: 'IN' },
+          { tag: 'M', action: 'IN' },
+        ],
+        sameStore: {
+          targetNetSales: masterSameNs > 0 ? masterSameNs : 50_000_000,
+          historyStartISO: defaultStart,
+          historyEndISO: defaultEnd,
+          selectedPricePeriodKey: '',
+          items: [],
+          redistributionNotice: '',
+          generatedAtISO: '',
+        },
+        newStore: {
+          targetNetSales: masterNewNs > 0 ? masterNewNs : 15_000_000,
+          historyStartISO: defaultStart,
+          historyEndISO: defaultEnd,
+          selectedPricePeriodKey: '',
+          items: [],
+          redistributionNotice: '',
+          generatedAtISO: '',
+        },
+      };
+    },
+    [defaultStart, defaultEnd, branches]
+  );
+
+  // Start with lightweight empty shell so initial paint is instant (no synchronous main-thread freeze)
+  const [data, setData] = useState<TargetPlanningPeriodData>(() => createEmptyPeriodShell(periodKey));
+
+  // Track Master Target updates & manual edits in Target NS input
+  const [masterTargetVersion, setMasterTargetVersion] = useState(0);
+  const manualTargetOverrideRef = useRef<{
+    periodKey: string;
+    sameStore: boolean;
+    newStore: boolean;
+  }>({ periodKey: '', sameStore: false, newStore: false });
+
+  useEffect(() => {
+    manualTargetOverrideRef.current = { periodKey, sameStore: false, newStore: false };
+  }, [periodKey]);
+
+  useEffect(() => {
+    const syncMasterTarget = (ev?: Event) => {
+      const detailChannel = (ev as CustomEvent<{ channel?: TargetChannel }>)?.detail?.channel;
+      if (detailChannel && detailChannel !== channel) return;
+      setMasterTargetVersion((v) => v + 1);
+    };
+    void hydrateMasterTargetFromApi(channel).then(() => setMasterTargetVersion((v) => v + 1));
+    window.addEventListener(MASTER_TARGET_UPDATED_EVENT, syncMasterTarget);
+    window.addEventListener('mdmkt:data-hydrated', syncMasterTarget);
+    return () => {
+      window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, syncMasterTarget);
+      window.removeEventListener('mdmkt:data-hydrated', syncMasterTarget);
+    };
+  }, [channel]);
+
+  const masterTargetNsByScope = useMemo(() => {
+    void masterTargetVersion;
+    const same = getMasterTargetNsForScope(
+      selectedYear,
+      selectedMonth,
+      'same-store',
+      branches,
+      undefined,
+      channel
+    );
+    const nw = getMasterTargetNsForScope(
+      selectedYear,
+      selectedMonth,
+      'new-store',
+      branches,
+      undefined,
+      channel
+    );
+    const all = getMasterTargetNsForScope(
+      selectedYear,
+      selectedMonth,
+      'all-store',
+      branches,
+      undefined,
+      channel
+    );
+    return { same, new: nw, all };
+  }, [selectedYear, selectedMonth, branches, masterTargetVersion, channel]);
+
+  // Auto-sync Master Target NS into Parameter Generate Target BEFORE Generate Target (unless manually edited)
+  useEffect(() => {
+    setData((prev) => {
+      if (prev.periodKey !== periodKey) return prev;
+      let changed = false;
+      const next = { ...prev };
+
+      if (
+        !prev.sameStore.generatedAtISO &&
+        !manualTargetOverrideRef.current.sameStore &&
+        masterTargetNsByScope.same > 0 &&
+        prev.sameStore.targetNetSales !== masterTargetNsByScope.same
+      ) {
+        next.sameStore = {
+          ...prev.sameStore,
+          targetNetSales: masterTargetNsByScope.same,
+        };
+        changed = true;
+      }
+
+      if (
+        !prev.newStore.generatedAtISO &&
+        !manualTargetOverrideRef.current.newStore &&
+        masterTargetNsByScope.new > 0 &&
+        prev.newStore.targetNetSales !== masterTargetNsByScope.new
+      ) {
+        next.newStore = {
+          ...prev.newStore,
+          targetNetSales: masterTargetNsByScope.new,
+        };
+        changed = true;
+      }
+
+      return changed ? next : prev;
+    });
+  }, [periodKey, masterTargetNsByScope]);
+
+  // Server-precomputed dimension summaries (used directly when available & unedited)
+  const [serverDimSummaries, setServerDimSummaries] = useState<{
+    scope: TargetStoreTab;
+    summaries: Record<TargetDimensionKey, TargetDimensionSummaryRow[]>;
+  } | null>(null);
+
+  const [isPeriodLoading, setIsPeriodLoading] = useState(false);
+  const loadSeqRef = useRef(0);
+
+  // Live Master Tag Product database (Master > Tag Product > Master Tag Product)
+  const [liveTagRules, setLiveTagRules] = useState<TagProductRule[]>(() => readTagProductRules());
+  useEffect(() => {
+    const syncTagRules = () => setLiveTagRules(readTagProductRules());
+    window.addEventListener('mdmkt:tag-rules-updated', syncTagRules);
+    window.addEventListener('mdmkt:data-hydrated', syncTagRules);
+    return () => {
+      window.removeEventListener('mdmkt:tag-rules-updated', syncTagRules);
+      window.removeEventListener('mdmkt:data-hydrated', syncTagRules);
+    };
+  }, []);
+
+  const masterTagIndex = useMemo(() => buildMasterTagItemIndex(liveTagRules), [liveTagRules]);
+
+  const masterTagRuleByCode = useMemo(() => {
+    const map = new Map<string, TagProductRule>();
+    liveTagRules.forEach((r) => {
+      const code = r.tag.trim().toUpperCase();
+      if (code) map.set(code, r);
+    });
+    return map;
+  }, [liveTagRules]);
+
+  const productByCodeMap = useMemo(() => {
+    const map = new Map<string, (typeof products)[number]>();
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      const exact = normalizeItemCodeExact(p.itemCode);
+      const loose = normalizeItemCodeLoose(p.itemCode);
+      if (exact) map.set(exact, p);
+      if (loose && !map.has(loose)) map.set(loose, p);
+      const skuKey = normalizeItemCodeExact(p.sku);
+      if (skuKey && !map.has(skuKey)) map.set(skuKey, p);
+    }
+    return map;
+  }, [products]);
+
+  // Panel 1 Dimension Switcher, Filter & Pagination (max 25–50 rows/page)
+  const [dimensionKey, setDimensionKey] = useState<TargetDimensionKey>('subcategory');
+  const [selectedDimensionFilter, setSelectedDimensionFilter] = useState<string>('all');
+  const [dimPage, setDimPage] = useState(1);
+  const [dimPageSize, setDimPageSize] = useState(25);
+
+  // Panel 2 Detail Filters, Sorting & Pagination
+  const [itemSearch, setItemSearch] = useState('');
+  const [tagFilter, setTagFilter] = useState('all');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [deptFilter, setDeptFilter] = useState('all');
+  const [stockStatusFilter, setStockStatusFilter] = useState<'all' | StockStatusLabel>('all');
+  const [sortKey, setSortKey] = useState<ItemSortKey>('targetNs');
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Compact 1-column History Sales Date Range Popover
+  const [showHistoryDatePopover, setShowHistoryDatePopover] = useState(false);
+  const historyDatePopoverRef = useRef<HTMLDivElement | null>(null);
+  const targetNsInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Master Modals
+  const [showStockModal, setShowStockModal] = useState(false);
+  const [newStockLevel, setNewStockLevel] = useState<StockRuleLevel>('subcategory');
+  const [newStockValue, setNewStockValue] = useState('');
+  const [newStockCap, setNewStockCap] = useState(true);
+
+  const [showTagModal, setShowTagModal] = useState(false);
+  const [newTagInput, setNewTagInput] = useState('');
+  const [newTagAction, setNewTagAction] = useState<TagTargetAction>('IN');
+  const [showTagDropdown, setShowTagDropdown] = useState(false);
+  const tagDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  // Close popovers on click outside / Escape
+  useEffect(() => {
+    if (!showHistoryDatePopover && !showTagDropdown) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (
+        showHistoryDatePopover &&
+        historyDatePopoverRef.current &&
+        !historyDatePopoverRef.current.contains(target)
+      ) {
+        setShowHistoryDatePopover(false);
+      }
+      if (
+        showTagDropdown &&
+        tagDropdownRef.current &&
+        !tagDropdownRef.current.contains(target)
+      ) {
+        setShowTagDropdown(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowHistoryDatePopover(false);
+        setShowTagDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showHistoryDatePopover, showTagDropdown]);
+
+  const refreshPeriod = useCallback(
+    async (pk: string) => {
+      const seq = ++loadSeqRef.current;
+      setServerDimSummaries(null);
+      setIsPeriodLoading(true);
+      const taskId = globalLoading.start(`Memuat Simulasi Target...`, 12);
+
+      try {
+        await yieldToMainThread();
+        const [savedTarget, promoMap] = await Promise.all([
+          loadTargetPeriodData(pk, channel),
+          getPostedPromoItemsMap(pk, products),
+        ]);
+        if (seq !== loadSeqRef.current) return;
+
+        setPostedPromoMap(promoMap);
+        setSavedTargetPeriods(listSavedTargetPeriods(channel));
+        setSavedHargaPeriods(listSavedHargaPeriods());
+
+        if (savedTarget) {
+          globalLoading.setProgress(taskId, 96);
+          const [pkYear, pkMonth] = pk.split('-').map(Number);
+          const masterSameNs =
+            pkYear && pkMonth
+              ? getMasterTargetNsForScope(pkYear, pkMonth, 'same-store', branches, undefined, channel)
+              : 0;
+          const masterNewNs =
+            pkYear && pkMonth
+              ? getMasterTargetNsForScope(pkYear, pkMonth, 'new-store', branches, undefined, channel)
+              : 0;
+          setData({
+            ...savedTarget,
+            sameStore:
+              !savedTarget.sameStore.generatedAtISO && masterSameNs > 0
+                ? { ...savedTarget.sameStore, targetNetSales: masterSameNs }
+                : savedTarget.sameStore,
+            newStore:
+              !savedTarget.newStore.generatedAtISO && masterNewNs > 0
+                ? { ...savedTarget.newStore, targetNetSales: masterNewNs }
+                : savedTarget.newStore,
+          });
+          setPage(1);
+          setDimPage(1);
+        } else {
+          const dedupedTxs = deduplicateTransactions(transactions);
+          const snapIdx = buildLatestSnapshotIndex(dailyStockSnapshots);
+          if (seq !== loadSeqRef.current) return;
+
+          const sameItems = await buildBaselineHistoryItemsForScopeAsync({
+            scope: 'same-store',
+            products,
+            branches,
+            transactions,
+            snapshots: dailyStockSnapshots,
+            historyStartISO: defaultStart,
+            historyEndISO: defaultEnd,
+            priceData: null,
+            preIndexedSnapshots: snapIdx,
+            dedupedTransactions: dedupedTxs,
+            progressBasePct: 15,
+            progressSpanPct: 40,
+            onProgress: (p) => {
+              if (seq !== loadSeqRef.current) return;
+              globalLoading.setProgress(taskId, p.percent);
+            },
+          });
+          if (seq !== loadSeqRef.current) return;
+
+          const newItems = await buildBaselineHistoryItemsForScopeAsync({
+            scope: 'new-store',
+            products,
+            branches,
+            transactions,
+            snapshots: dailyStockSnapshots,
+            historyStartISO: defaultStart,
+            historyEndISO: defaultEnd,
+            priceData: null,
+            preIndexedSnapshots: snapIdx,
+            dedupedTransactions: dedupedTxs,
+            progressBasePct: 55,
+            progressSpanPct: 38,
+            onProgress: (p) => {
+              if (seq !== loadSeqRef.current) return;
+              globalLoading.setProgress(taskId, p.percent);
+            },
+          });
+          if (seq !== loadSeqRef.current) return;
+
+          const sameHistNs = sameItems.reduce((s, i) => s + i.historyNs, 0);
+          const newHistNs = newItems.reduce((s, i) => s + i.historyNs, 0);
+          const shell = createEmptyPeriodShell(pk);
+          const [pkYear, pkMonth] = pk.split('-').map(Number);
+          const masterSameNs =
+            pkYear && pkMonth
+              ? getMasterTargetNsForScope(pkYear, pkMonth, 'same-store', branches, undefined, channel)
+              : 0;
+          const masterNewNs =
+            pkYear && pkMonth
+              ? getMasterTargetNsForScope(pkYear, pkMonth, 'new-store', branches, undefined, channel)
+              : 0;
+
+          globalLoading.setProgress(taskId, 98);
+          setData({
+            ...shell,
+            sameStore: {
+              ...shell.sameStore,
+              targetNetSales:
+                masterSameNs > 0
+                  ? masterSameNs
+                  : Math.max(50_000_000, Math.round(sameHistNs * 1.15)),
+              items: sameItems,
+            },
+            newStore: {
+              ...shell.newStore,
+              targetNetSales:
+                masterNewNs > 0
+                  ? masterNewNs
+                  : Math.max(15_000_000, Math.round(newHistNs * 1.2)),
+              items: newItems,
+            },
+          });
+          setPage(1);
+          setDimPage(1);
+        }
+      } finally {
+        globalLoading.finish(taskId);
+        if (seq === loadSeqRef.current) {
+          setIsPeriodLoading(false);
+        }
+      }
+    },
+    [
+      products,
+      branches,
+      transactions,
+      dailyStockSnapshots,
+      defaultStart,
+      defaultEnd,
+      createEmptyPeriodShell,
+    ]
+  );
+
+  useEffect(() => {
+    void refreshPeriod(periodKey);
+  }, [periodKey, refreshPeriod]);
+
+  useEffect(() => {
+    const onSync = () => {
+      void getPostedPromoItemsMap(periodKey, products).then(setPostedPromoMap);
+      setSavedHargaPeriods(listSavedHargaPeriods());
+      setSavedTargetPeriods(listSavedTargetPeriods(channel));
+    };
+    window.addEventListener('mdmkt:cross-module-sync', onSync);
+    return () => window.removeEventListener('mdmkt:cross-module-sync', onSync);
+  }, [periodKey, products]);
+
+  // Active Scope State
+  const editableScopeKey: 'sameStore' | 'newStore' =
+    activeStoreTab === 'new-store' ? 'newStore' : 'sameStore';
+  const currentScopeState: TargetScopeState = data[editableScopeKey];
+
+  // Hydrate Tag, Product Role (from Master Tag Product), and safe HPP/UnitPrice on live items (including older saved periods)
+  const activeItems = useMemo<TargetAllocationItemRow[]>(() => {
+    const rawItems =
+      activeStoreTab === 'all-store'
+        ? combineSameAndNewStoreItems(data.sameStore.items, data.newStore.items)
+        : data[editableScopeKey].items;
+
+    return rawItems.map((it) => {
+      const prod =
+        productByCodeMap.get(normalizeItemCodeExact(it.itemCode)) ??
+        productByCodeMap.get(normalizeItemCodeLoose(it.itemCode));
+      const masterTagHit = masterTagIndex.lookup(
+        prod?.sku || it.itemCode,
+        prod?.itemCode || it.itemCode,
+        prod?.name || it.itemName
+      );
+      const resolvedTag = normalizeTagCode(
+        masterTagHit?.tag || prod?.tag || it.tag || '',
+        liveTagRules
+      );
+      const finalTag = resolvedTag || '-';
+      const finalRole =
+        resolveRoleCategoryGroup(resolvedTag, liveTagRules) ||
+        masterTagHit?.roleGroup ||
+        'LAINNYA';
+
+      const masterHarga = resolveMasterHargaForPeriod(prod, periodKey);
+      const safeHpp = it.hpp > 0 ? it.hpp : masterHarga.hpp;
+      let safeUnitPrice = it.unitPrice;
+      const isDefaultPriceMode = !currentScopeState.selectedPricePeriodKey;
+      const looksLikeStaleDppSellPrice =
+        isDefaultPriceMode &&
+        safeUnitPrice > 0 &&
+        ((masterHarga.sellPrice > 0 &&
+          !masterHarga.hasDailySellPrice &&
+          Math.abs(safeUnitPrice - masterHarga.sellPrice) < 1) ||
+          (safeHpp > 0 && safeUnitPrice > safeHpp && safeUnitPrice / PPN_DIVISOR < safeHpp));
+
+      // Repair stale/saved rows where unitPrice was 0 or stored Exc-PPN without PPN adjustment
+      if (safeUnitPrice <= 0 || looksLikeStaleDppSellPrice) {
+        safeUnitPrice = resolveTargetUnitPriceIncPpn({
+          histQty: it.historyQty,
+          histDpp: it.historyDpp ?? (it.historyNs > 0 ? it.historyNs / PPN_DIVISOR : 0),
+          histGross: it.historyNs,
+          masterSellPrice: masterHarga.sellPrice || safeUnitPrice,
+          hasDailySellPrice: masterHarga.hasDailySellPrice,
+          hpp: safeHpp,
+          targetGmPct: it.targetGmPct,
+        });
+      }
+
+      if (
+        finalTag === it.tag &&
+        finalRole === it.productRole &&
+        safeHpp === it.hpp &&
+        safeUnitPrice === it.unitPrice
+      ) {
+        return it;
+      }
+
+      return {
+        ...it,
+        tag: finalTag,
+        productRole: finalRole,
+        hpp: safeHpp,
+        unitPrice: safeUnitPrice,
+      };
+    });
+  }, [
+    activeStoreTab,
+    data,
+    editableScopeKey,
+    productByCodeMap,
+    masterTagIndex,
+    liveTagRules,
+    periodKey,
+    currentScopeState.selectedPricePeriodKey,
+  ]);
+
+  const activeItemsDerived = useMemo(
+    () => activeItems.map((it) => computeTargetItemDerived(it)),
+    [activeItems]
+  );
+
+  // Status Badges for Parameter Panel
+  const totalAvailableStockUnits = useMemo(
+    () => activeItems.reduce((s, it) => s + it.totalStok, 0),
+    [activeItems]
+  );
+  const totalHistoryQtyUnits = useMemo(
+    () => activeItems.reduce((s, it) => s + it.historyQty, 0),
+    [activeItems]
+  );
+
+  // Target & History Growth Numbers in Parameter Panel
+  const parameterMetrics = useMemo(() => {
+    const targetInputNs =
+      activeStoreTab === 'all-store'
+        ? data.sameStore.targetNetSales + data.newStore.targetNetSales
+        : currentScopeState.targetNetSales;
+
+    let histTotalNs = 0;
+    let histNonPromoNs = 0;
+    let promoTargetNs = 0;
+    activeItemsDerived.forEach((d) => {
+      histTotalNs += d.historyNs;
+      if (d.isPromoLocked) {
+        promoTargetNs += d.targetNs;
+      } else {
+        histNonPromoNs += d.historyNs;
+      }
+    });
+
+    const sisaTargetNonPromoNs = Math.max(0, targetInputNs - promoTargetNs);
+    const targetGrowthTotalPct =
+      histTotalNs > 0 ? ((targetInputNs - histTotalNs) / histTotalNs) * 100 : 0;
+    const growthNonPromoPct =
+      histNonPromoNs > 0 ? ((sisaTargetNonPromoNs - histNonPromoNs) / histNonPromoNs) * 100 : 0;
+
+    return {
+      targetInputNs,
+      targetGrowthTotalPct,
+      growthNonPromoPct,
+    };
+  }, [activeStoreTab, data.sameStore.targetNetSales, data.newStore.targetNetSales, currentScopeState.targetNetSales, activeItemsDerived]);
+
+  // Execute ⚡ Generate Target (PostgreSQL Server-Side Primary + Async Chunked Non-Blocking Fallback)
+  const handleGenerateTarget = async () => {
+    if (isGenerating || isPeriodLoading) return;
+    setIsGenerating(true);
+
+    const scopeLabel =
+      activeStoreTab === 'all-store'
+        ? 'All Store (Same + New Store)'
+        : activeStoreTab === 'new-store'
+          ? 'New Store'
+          : 'Same Store';
+
+    const taskId = globalLoading.start('Generate Target...', 10);
+
+    try {
+      await yieldToMainThread();
+      const promoMap = await getPostedPromoItemsMap(periodKey, products);
+      setPostedPromoMap(promoMap);
+
+      // 1. Prefer PostgreSQL backend offloading when DB is connected
+      let handledByServer = false;
+      if (isDbConnected()) {
+        globalLoading.setProgress(taskId, 24);
+        const serverRes = await generateTargetPlanningViaServer({
+          periodKey,
+          scope: activeStoreTab,
+          sameStore: {
+            targetNetSales: data.sameStore.targetNetSales,
+            historyStartISO: data.sameStore.historyStartISO,
+            historyEndISO: data.sameStore.historyEndISO,
+            selectedPricePeriodKey: data.sameStore.selectedPricePeriodKey || undefined,
+          },
+          newStore: {
+            targetNetSales: data.newStore.targetNetSales,
+            historyStartISO: data.newStore.historyStartISO,
+            historyEndISO: data.newStore.historyEndISO,
+            selectedPricePeriodKey: data.newStore.selectedPricePeriodKey || undefined,
+          },
+          stockRules: data.stockRules,
+          tagRules: data.tagRules,
+        });
+
+        const serverHasUsableSales =
+          serverRes.available &&
+          ((serverRes.stats?.totalTransactionsScanned ?? 0) > 0 || transactions.length === 0);
+
+        if (serverHasUsableSales) {
+          globalLoading.setProgress(taskId, 92);
+          await yieldToMainThread();
+
+          setData((prev) => ({
+            ...prev,
+            ...(serverRes.sameStore
+              ? {
+                  sameStore: {
+                    ...prev.sameStore,
+                    items: serverRes.sameStore.items,
+                    redistributionNotice: serverRes.sameStore.redistributionNotice,
+                    generatedAtISO: serverRes.sameStore.generatedAtISO,
+                    sourceMode: 'generated',
+                    manualImportFileName: undefined,
+                    manualImportedAtISO: undefined,
+                  },
+                }
+              : {}),
+            ...(serverRes.newStore
+              ? {
+                  newStore: {
+                    ...prev.newStore,
+                    items: serverRes.newStore.items,
+                    redistributionNotice: serverRes.newStore.redistributionNotice,
+                    generatedAtISO: serverRes.newStore.generatedAtISO,
+                    sourceMode: 'generated',
+                    manualImportFileName: undefined,
+                    manualImportedAtISO: undefined,
+                  },
+                }
+              : {}),
+          }));
+
+          if (serverRes.dimensionSummaries) {
+            setServerDimSummaries({
+              scope: activeStoreTab,
+              summaries: serverRes.dimensionSummaries,
+            });
+          } else {
+            setServerDimSummaries(null);
+          }
+
+          globalLoading.setProgress(taskId, 98);
+          handledByServer = true;
+          pushToast(`Target ${scopeLabel} berhasil di-generate.`, 'success');
+        }
+      }
+
+      // 2. Async Chunked Non-Blocking Fallback (local mode / unsynced dataset)
+      if (!handledByServer) {
+        setServerDimSummaries(null);
+        const priceKey = currentScopeState.selectedPricePeriodKey || periodKey;
+        const priceData = (await loadHargaPeriodData(priceKey)) ?? null;
+        const dedupedTxs = deduplicateTransactions(transactions);
+        const snapIdx = buildLatestSnapshotIndex(dailyStockSnapshots);
+
+        const pushProgress = (p: { percent: number }) => {
+          globalLoading.setProgress(taskId, p.percent);
+        };
+
+        if (activeStoreTab === 'all-store') {
+          const sameBase = await buildBaselineHistoryItemsForScopeAsync({
+            scope: 'same-store',
+            products,
+            branches,
+            transactions,
+            snapshots: dailyStockSnapshots,
+            historyStartISO: data.sameStore.historyStartISO,
+            historyEndISO: data.sameStore.historyEndISO,
+            priceData,
+            preIndexedSnapshots: snapIdx,
+            dedupedTransactions: dedupedTxs,
+            progressBasePct: 14,
+            progressSpanPct: 28,
+            onProgress: pushProgress,
+          });
+          const newBase = await buildBaselineHistoryItemsForScopeAsync({
+            scope: 'new-store',
+            products,
+            branches,
+            transactions,
+            snapshots: dailyStockSnapshots,
+            historyStartISO: data.newStore.historyStartISO,
+            historyEndISO: data.newStore.historyEndISO,
+            priceData,
+            preIndexedSnapshots: snapIdx,
+            dedupedTransactions: dedupedTxs,
+            progressBasePct: 42,
+            progressSpanPct: 24,
+            onProgress: pushProgress,
+          });
+          const sameRes = await generateTargetPlanningForScopeAsync({
+            scope: 'same-store',
+            targetNetSales: data.sameStore.targetNetSales,
+            baseItems: sameBase,
+            postedPromoQtyByCode: promoMap,
+            stockRules: data.stockRules,
+            tagRules: data.tagRules,
+            progressBasePct: 66,
+            progressSpanPct: 16,
+            onProgress: pushProgress,
+          });
+          const newRes = await generateTargetPlanningForScopeAsync({
+            scope: 'new-store',
+            targetNetSales: data.newStore.targetNetSales,
+            baseItems: newBase,
+            postedPromoQtyByCode: promoMap,
+            stockRules: data.stockRules,
+            tagRules: data.tagRules,
+            progressBasePct: 82,
+            progressSpanPct: 15,
+            onProgress: pushProgress,
+          });
+
+          globalLoading.setProgress(taskId, 98);
+          setData((prev) => ({
+            ...prev,
+            sameStore: {
+              ...prev.sameStore,
+              items: sameRes.items,
+              redistributionNotice: sameRes.redistributionNotice,
+              generatedAtISO: new Date().toISOString(),
+              sourceMode: 'generated',
+              manualImportFileName: undefined,
+              manualImportedAtISO: undefined,
+            },
+            newStore: {
+              ...prev.newStore,
+              items: newRes.items,
+              redistributionNotice: newRes.redistributionNotice,
+              generatedAtISO: new Date().toISOString(),
+              sourceMode: 'generated',
+              manualImportFileName: undefined,
+              manualImportedAtISO: undefined,
+            },
+          }));
+          pushToast('Target All Store (Same Store + New Store) berhasil di-generate.', 'success');
+        } else {
+          const scope = activeStoreTab === 'new-store' ? 'new-store' : 'same-store';
+          const base = await buildBaselineHistoryItemsForScopeAsync({
+            scope,
+            products,
+            branches,
+            transactions,
+            snapshots: dailyStockSnapshots,
+            historyStartISO: currentScopeState.historyStartISO,
+            historyEndISO: currentScopeState.historyEndISO,
+            priceData,
+            preIndexedSnapshots: snapIdx,
+            dedupedTransactions: dedupedTxs,
+            progressBasePct: 14,
+            progressSpanPct: 50,
+            onProgress: pushProgress,
+          });
+          const res = await generateTargetPlanningForScopeAsync({
+            scope,
+            targetNetSales: currentScopeState.targetNetSales,
+            baseItems: base,
+            postedPromoQtyByCode: promoMap,
+            stockRules: data.stockRules,
+            tagRules: data.tagRules,
+            progressBasePct: 64,
+            progressSpanPct: 32,
+            onProgress: pushProgress,
+          });
+
+          globalLoading.setProgress(taskId, 98);
+          setData((prev) => ({
+            ...prev,
+            [editableScopeKey]: {
+              ...prev[editableScopeKey],
+              items: res.items,
+              redistributionNotice: res.redistributionNotice,
+              generatedAtISO: new Date().toISOString(),
+              sourceMode: 'generated',
+              manualImportFileName: undefined,
+              manualImportedAtISO: undefined,
+            },
+          }));
+          pushToast(
+            `Target ${activeStoreTab === 'new-store' ? 'New Store' : 'Same Store'} berhasil di-generate.`,
+            'success'
+          );
+        }
+      }
+
+      setPage(1);
+      setDimPage(1);
+    } catch (err) {
+      pushToast(
+        `Gagal generate target: ${err instanceof Error ? err.message : 'Terjadi kesalahan'}`,
+        'warning'
+      );
+    } finally {
+      setIsGenerating(false);
+      globalLoading.finish(taskId);
+    }
+  };
+
+  // Save & Integration 3: Target Planning -> Simulasi Harga
+  const handleSaveTarget = async () => {
+    await globalLoading.track('Menyimpan Target...', async () => {
+      const res = await syncTargetPlanningToSimulasiHarga(data, products, transactions, channel);
+      setSavedTargetPeriods(listSavedTargetPeriods(channel));
+      pushToast(
+        `Target ${channelLabel} ${formatPeriodLabel(periodKey)} disimpan & ${res.syncedCount} Target Qty tersinkron ke Simulasi Harga.`,
+        'success'
+      );
+    });
+  };
+
+  // KPI Summaries (4 Target + 4 History)
+  const kpiCards = useMemo(() => {
+    let targetNs = 0;
+    let targetDpp = 0;
+    let targetGp = 0;
+    let histNs = 0;
+    let histDpp = 0;
+    let histGp = 0;
+
+    activeItemsDerived.forEach((d) => {
+      targetNs += d.targetNs;
+      targetDpp += d.targetDpp;
+      targetGp += d.targetGp;
+      histNs += d.historyNs;
+      const hDpp = d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
+      const hHpp = d.historyHpp !== undefined ? d.historyHpp : d.historyQty * d.hpp;
+      histDpp += hDpp;
+      histGp += hDpp - hHpp;
+    });
+
+    return {
+      targetNs,
+      targetDpp,
+      targetGp,
+      targetGmPct: computeWeightedGmPct(targetGp, targetDpp),
+      histNs,
+      histDpp,
+      histGp,
+      histGmPct: computeWeightedGmPct(histGp, histDpp),
+    };
+  }, [activeItemsDerived]);
+
+  const activeRedistributionNotice =
+    activeStoreTab === 'all-store'
+      ? [data.sameStore.redistributionNotice, data.newStore.redistributionNotice]
+          .filter(Boolean)
+          .join(' ')
+      : currentScopeState.redistributionNotice;
+
+  // Panel 1: Detail Target per Dimensi (uses server-precomputed PostgreSQL summary when available)
+  const dimensionSummaryRows = useMemo<TargetDimensionSummaryRow[]>(() => {
+    if (serverDimSummaries && serverDimSummaries.scope === activeStoreTab) {
+      return serverDimSummaries.summaries[dimensionKey] ?? [];
+    }
+
+    const map = new Map<
+      string,
+      {
+        name: string;
+        itemCount: number;
+        totalStok: number;
+        histQty: number;
+        targetQty: number;
+        histNs: number;
+        targetNs: number;
+        promoTargetNs: number;
+        nonPromoHistNs: number;
+        nonPromoTargetNs: number;
+        targetDpp: number;
+        targetGp: number;
+      }
+    >();
+
+    activeItemsDerived.forEach((d) => {
+      const key = d[dimensionKey] || 'Lainnya';
+      const cur = map.get(key) ?? {
+        name: key,
+        itemCount: 0,
+        totalStok: 0,
+        histQty: 0,
+        targetQty: 0,
+        histNs: 0,
+        targetNs: 0,
+        promoTargetNs: 0,
+        nonPromoHistNs: 0,
+        nonPromoTargetNs: 0,
+        targetDpp: 0,
+        targetGp: 0,
+      };
+      cur.itemCount += 1;
+      cur.totalStok += d.totalStok;
+      cur.histQty += d.historyQty;
+      cur.targetQty += d.targetQty;
+      cur.histNs += d.historyNs;
+      cur.targetNs += d.targetNs;
+      if (d.isPromoLocked) cur.promoTargetNs += d.targetNs;
+      else {
+        cur.nonPromoHistNs += d.historyNs;
+        cur.nonPromoTargetNs += d.targetNs;
+      }
+      cur.targetDpp += d.targetDpp;
+      cur.targetGp += d.targetGp;
+      map.set(key, cur);
+    });
+
+    return Array.from(map.values())
+      .map((r) => ({
+        ...r,
+        growthPct: r.histNs > 0 ? ((r.targetNs - r.histNs) / r.histNs) * 100 : 0,
+        gmPct: computeWeightedGmPct(r.targetGp, r.targetDpp),
+      }))
+      .sort((a, b) => b.targetNs - a.targetNs);
+  }, [activeItemsDerived, dimensionKey, serverDimSummaries, activeStoreTab]);
+
+  const pagedDimensionSummaryRows = useMemo(() => {
+    const start = (dimPage - 1) * dimPageSize;
+    return dimensionSummaryRows.slice(start, start + dimPageSize);
+  }, [dimensionSummaryRows, dimPage, dimPageSize]);
+
+  // Department Growth % Edit -> Auto-rebalance non-promo target across other departments
+  const handleEditDeptGrowthPct = (deptName: string, newGrowthPct: number) => {
+    if (activeStoreTab === 'all-store') {
+      pushToast('Pilih tab Same Store atau New Store untuk mengedit target departemen.', 'info');
+      return;
+    }
+
+    setServerDimSummaries(null);
+    setData((prev) => {
+      const scope = prev[editableScopeKey];
+      const items = scope.items.map((x) => ({ ...x }));
+      const deptItems = items.filter((i) => i.dept === deptName);
+      const otherNonPromo = items.filter((i) => i.dept !== deptName && !i.isPromoLocked);
+
+      const deptHistNs = deptItems.reduce((s, i) => s + i.historyNs, 0);
+      const deptPromoNs = deptItems
+        .filter((i) => i.isPromoLocked)
+        .reduce((s, i) => s + i.targetQty * i.unitPrice, 0);
+      const oldDeptNonPromoNs = deptItems
+        .filter((i) => !i.isPromoLocked)
+        .reduce((s, i) => s + i.targetQty * i.unitPrice, 0);
+
+      const desiredDeptTotalNs = Math.max(deptPromoNs, deptHistNs * (1 + newGrowthPct / 100));
+      const desiredDeptNonPromoNs = Math.max(0, desiredDeptTotalNs - deptPromoNs);
+      const deltaNs = desiredDeptNonPromoNs - oldDeptNonPromoNs;
+
+      const deptNonPromoItems = deptItems.filter((i) => !i.isPromoLocked);
+      if (oldDeptNonPromoNs > 0) {
+        const scale = desiredDeptNonPromoNs / oldDeptNonPromoNs;
+        deptNonPromoItems.forEach((it) => {
+          it.targetQty = Math.max(0, Math.round(it.targetQty * scale));
+          it.dasarAlokasi = 'Revisi Manual Department Growth %';
+        });
+      }
+
+      const otherNonPromoTotalNs = otherNonPromo.reduce(
+        (s, i) => s + i.targetQty * i.unitPrice,
+        0
+      );
+      if (otherNonPromoTotalNs > 0 && otherNonPromo.length > 0) {
+        const nextOtherTargetNs = Math.max(0, otherNonPromoTotalNs - deltaNs);
+        const otherScale = nextOtherTargetNs / otherNonPromoTotalNs;
+        otherNonPromo.forEach((it) => {
+          it.targetQty = Math.max(0, Math.round(it.targetQty * otherScale));
+          it.dasarAlokasi = 'Auto-Rebalance antar Department';
+        });
+      }
+
+      return {
+        ...prev,
+        [editableScopeKey]: {
+          ...scope,
+          items,
+        },
+      };
+    });
+  };
+
+  // Panel 2 Filter Options:
+  // - Tag filter options sourced directly from Master > Tag Product > Master Tag Product > Tag
+  // - Role filter options sourced directly from Master > Tag Product > Master Tag Product > Role Group
+  const filterOptions = useMemo(() => {
+    const tagList: Array<{ code: string; label: string }> = [];
+    const seenTags = new Set<string>();
+    liveTagRules.forEach((r) => {
+      const code = r.tag.trim().toUpperCase();
+      if (!code || seenTags.has(code)) return;
+      seenTags.add(code);
+      tagList.push({
+        code,
+        label: r.description ? `${code} — ${r.description}` : code,
+      });
+    });
+
+    const roleSet = new Set<string>(ROLE_CATEGORY_GROUPS);
+    liveTagRules.forEach((r) => {
+      const rg = resolveRoleCategoryGroup(r.tag, liveTagRules);
+      if (rg) roleSet.add(rg);
+    });
+
+    const depts = new Set<string>();
+    let hasUnmappedTag = false;
+    let hasUnmappedRole = false;
+    activeItemsDerived.forEach((d) => {
+      if (d.dept) depts.add(d.dept);
+      if (d.tag === '-') {
+        hasUnmappedTag = true;
+      } else if (d.tag && !seenTags.has(d.tag)) {
+        seenTags.add(d.tag);
+        tagList.push({ code: d.tag, label: d.tag });
+      }
+      if (d.productRole === 'LAINNYA') {
+        hasUnmappedRole = true;
+      } else if (d.productRole && !roleSet.has(d.productRole)) {
+        roleSet.add(d.productRole);
+      }
+    });
+
+    if (hasUnmappedTag) tagList.push({ code: '-', label: '- (Tanpa Tag)' });
+    const roles = Array.from(roleSet);
+    if (hasUnmappedRole) roles.push('LAINNYA');
+
+    return {
+      tags: tagList,
+      roles,
+      depts: Array.from(depts).sort(),
+    };
+  }, [activeItemsDerived, liveTagRules]);
+
+  // Filtered options for Master Tag Product modal dropdown (sourced from Master > Tag Product > Master Tag Product)
+  const filteredMasterTagOptions = useMemo(() => {
+    const q = newTagInput.trim().toLowerCase();
+    return liveTagRules
+      .map((r) => ({
+        tag: r.tag.trim().toUpperCase(),
+        description: r.description,
+        roleGroup: resolveRoleCategoryGroup(r.tag, liveTagRules) || '-',
+      }))
+      .filter((item) => {
+        if (!q) return true;
+        return (
+          item.tag.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q) ||
+          item.roleGroup.toLowerCase().includes(q)
+        );
+      });
+  }, [liveTagRules, newTagInput]);
+
+  const filteredItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    return activeItemsDerived
+      .filter((d) => {
+        if (selectedDimensionFilter !== 'all' && d[dimensionKey] !== selectedDimensionFilter) {
+          return false;
+        }
+        if (tagFilter !== 'all' && d.tag !== tagFilter) return false;
+        if (roleFilter !== 'all' && d.productRole !== roleFilter) return false;
+        if (deptFilter !== 'all' && d.dept !== deptFilter) return false;
+        if (stockStatusFilter !== 'all' && d.statusStok !== stockStatusFilter) return false;
+        if (q) {
+          const hit =
+            d.itemCode.toLowerCase().includes(q) ||
+            d.itemName.toLowerCase().includes(q) ||
+            d.subcategory.toLowerCase().includes(q);
+          if (!hit) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const av = a[sortKey];
+        const bv = b[sortKey];
+        if (typeof av === 'number' && typeof bv === 'number') {
+          return sortDir === 'asc' ? av - bv : bv - av;
+        }
+        return sortDir === 'asc'
+          ? String(av).localeCompare(String(bv))
+          : String(bv).localeCompare(String(av));
+      });
+  }, [
+    activeItemsDerived,
+    selectedDimensionFilter,
+    dimensionKey,
+    tagFilter,
+    roleFilter,
+    deptFilter,
+    stockStatusFilter,
+    itemSearch,
+    sortKey,
+    sortDir,
+  ]);
+
+  const pagedItems = useMemo(() => {
+    const start = (page - 1) * pageSize;
+    return filteredItems.slice(start, start + pageSize);
+  }, [filteredItems, page, pageSize]);
+
+  const toggleSort = (key: ItemSortKey) => {
+    if (sortKey === key) setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'));
+    else {
+      setSortKey(key);
+      setSortDir('desc');
+    }
+  };
+
+  const activeSourceMode: TargetSourceMode = useMemo(() => {
+    if (activeStoreTab === 'same-store') return data.sameStore.sourceMode ?? 'generated';
+    if (activeStoreTab === 'new-store') return data.newStore.sourceMode ?? 'generated';
+    if (
+      data.sameStore.sourceMode === 'manual-import' ||
+      data.newStore.sourceMode === 'manual-import'
+    ) {
+      return 'manual-import';
+    }
+    return 'generated';
+  }, [activeStoreTab, data.sameStore.sourceMode, data.newStore.sourceMode]);
+
+  const activeManualFileName = useMemo(() => {
+    if (activeStoreTab === 'same-store') return data.sameStore.manualImportFileName;
+    if (activeStoreTab === 'new-store') return data.newStore.manualImportFileName;
+    return data.sameStore.manualImportFileName || data.newStore.manualImportFileName;
+  }, [
+    activeStoreTab,
+    data.sameStore.manualImportFileName,
+    data.newStore.manualImportFileName,
+  ]);
+
+  const hasAnyTargetItems =
+    data.sameStore.items.length > 0 || data.newStore.items.length > 0;
+
+  const postPreviewStats = useMemo(() => {
+    const scopeItems =
+      postScopeChoice === 'all-store'
+        ? combineSameAndNewStoreItems(data.sameStore.items, data.newStore.items)
+        : postScopeChoice === 'new-store'
+          ? data.newStore.items
+          : data.sameStore.items;
+    const derived = scopeItems.map(computeTargetItemDerived);
+    let activeSkuCount = 0;
+    let totalQty = 0;
+    let totalNs = 0;
+    let totalDpp = 0;
+    let totalGp = 0;
+    derived.forEach((d) => {
+      if (d.targetQty > 0 || d.targetNs > 0 || d.targetGp !== 0) activeSkuCount++;
+      totalQty += d.targetQty;
+      totalNs += d.targetNs;
+      totalDpp += d.targetDpp;
+      totalGp += d.targetGp;
+    });
+    const postedNs = postNsBasis === 'inc-ppn' ? totalNs : totalDpp;
+    const gmPct = computeWeightedGmPct(totalGp, totalDpp);
+    return {
+      totalSku: derived.length,
+      activeSkuCount,
+      totalQty,
+      totalNs,
+      totalDpp,
+      postedNs,
+      totalGp,
+      gmPct,
+      sameCount: data.sameStore.items.length,
+      newCount: data.newStore.items.length,
+    };
+  }, [data.sameStore.items, data.newStore.items, postScopeChoice, postNsBasis]);
+
+  const openImportModal = () => {
+    setImportDefaultScope(activeStoreTab === 'new-store' ? 'new-store' : 'same-store');
+    setImportApplyMode('replace');
+    setImportFileName('');
+    setImportPreview(null);
+    setShowImportModal(true);
+  };
+
+  const handleSelectManualImportFile = async (file: File) => {
+    setIsParsingImport(true);
+    try {
+      const rawRows = await parseExcelObjects(file);
+      if (rawRows.length === 0) {
+        pushToast('File Excel/CSV kosong atau tidak memiliki baris data.', 'warning');
+        setImportPreview(null);
+        return;
+      }
+      const priceKey = currentScopeState.selectedPricePeriodKey || periodKey;
+      const priceData = (await loadHargaPeriodData(priceKey)) ?? null;
+      const parsed = parseManualTargetImportRows(rawRows, {
+        defaultScope: importDefaultScope,
+        periodKey,
+        products,
+        branches,
+        snapshots: dailyStockSnapshots,
+        existingSameItems: data.sameStore.items,
+        existingNewItems: data.newStore.items,
+        priceData,
+      });
+      if (parsed.validItemCount === 0) {
+        pushToast(
+          'Tidak ditemukan baris valid. Pastikan file memiliki kolom SKU dan Target Qty / Target NS / Target DPP / Target GP.',
+          'warning'
+        );
+        setImportPreview(null);
+        return;
+      }
+      setImportFileName(file.name);
+      setImportPreview(parsed);
+    } catch (err) {
+      pushToast(
+        `Gagal membaca file import: ${err instanceof Error ? err.message : 'Format file tidak valid'}`,
+        'warning'
+      );
+      setImportPreview(null);
+    } finally {
+      setIsParsingImport(false);
+    }
+  };
+
+  const handleApplyManualImport = () => {
+    if (!importPreview || importPreview.validItemCount === 0) return;
+
+    const nowISO = new Date().toISOString();
+    const mergeItems = (
+      existing: TargetAllocationItemRow[],
+      incoming: TargetAllocationItemRow[]
+    ): TargetAllocationItemRow[] => {
+      if (importApplyMode === 'replace') return incoming;
+      const byKey = new Map<string, TargetAllocationItemRow>();
+      existing.forEach((it) => {
+        const k = normalizeItemCodeExact(it.itemCode) || it.itemCode.trim().toLowerCase();
+        byKey.set(k, it);
+      });
+      incoming.forEach((it) => {
+        const k = normalizeItemCodeExact(it.itemCode) || it.itemCode.trim().toLowerCase();
+        byKey.set(k, it);
+      });
+      return Array.from(byKey.values());
+    };
+
+    const sumNs = (items: TargetAllocationItemRow[]) =>
+      Math.round(items.reduce((acc, it) => acc + computeTargetItemDerived(it).targetNs, 0));
+
+    // Clear server precomputed summaries so Panel 1 (Detail Target per Dimensi) recalculates live from imported items
+    setServerDimSummaries(null);
+
+    const hasSameIncoming = importPreview.sameStoreItems.length > 0;
+    const hasNewIncoming = importPreview.newStoreItems.length > 0;
+
+    if (hasSameIncoming) manualTargetOverrideRef.current.sameStore = true;
+    if (hasNewIncoming) manualTargetOverrideRef.current.newStore = true;
+
+    setData((prev) => {
+      const nextSameItems = hasSameIncoming
+        ? mergeItems(prev.sameStore.items, importPreview.sameStoreItems)
+        : prev.sameStore.items;
+      const nextNewItems = hasNewIncoming
+        ? mergeItems(prev.newStore.items, importPreview.newStoreItems)
+        : prev.newStore.items;
+
+      return {
+        ...prev,
+        sameStore: hasSameIncoming
+          ? {
+              ...prev.sameStore,
+              items: nextSameItems,
+              targetNetSales: sumNs(nextSameItems),
+              generatedAtISO: nowISO,
+              sourceMode: 'manual-import',
+              manualImportFileName: importFileName || 'Import Manual',
+              manualImportedAtISO: nowISO,
+              redistributionNotice: `Data target dimuat dari Import Manual (${importFileName || 'Excel'}) — ${nextSameItems.length} SKU terhubung ke Detail Target per Dimensi.`,
+            }
+          : prev.sameStore,
+        newStore: hasNewIncoming
+          ? {
+              ...prev.newStore,
+              items: nextNewItems,
+              targetNetSales: sumNs(nextNewItems),
+              generatedAtISO: nowISO,
+              sourceMode: 'manual-import',
+              manualImportFileName: importFileName || 'Import Manual',
+              manualImportedAtISO: nowISO,
+              redistributionNotice: `Data target dimuat dari Import Manual (${importFileName || 'Excel'}) — ${nextNewItems.length} SKU terhubung ke Detail Target per Dimensi.`,
+            }
+          : prev.newStore,
+      };
+    });
+
+    // Switch tab automatically so user immediately sees imported items & Detail Target per Dimensi
+    if (hasSameIncoming && hasNewIncoming) {
+      setActiveStoreTab('all-store');
+    } else if (hasNewIncoming && !hasSameIncoming && activeStoreTab === 'same-store') {
+      setActiveStoreTab('new-store');
+    } else if (hasSameIncoming && !hasNewIncoming && activeStoreTab === 'new-store') {
+      setActiveStoreTab('same-store');
+    }
+
+    setPage(1);
+    setDimPage(1);
+    setSelectedDimensionFilter('');
+    setShowImportModal(false);
+    pushToast(
+      `Import Manual berhasil diterapkan (${importPreview.validItemCount} SKU · Target NS ${formatCompactIDR(importPreview.summary.totalTargetNs)}). Detail Target per Dimensi otomatis diperbarui.`,
+      'success'
+    );
+  };
+
+  const openPostModal = () => {
+    if (!hasAnyTargetItems) {
+      pushToast(
+        'Belum ada data target pada periode ini. Jalankan Generate Target atau Import Target Manual terlebih dahulu.',
+        'warning'
+      );
+      return;
+    }
+    const defaultScope: TargetStoreTab =
+      data.sameStore.items.length > 0 && data.newStore.items.length > 0
+        ? 'all-store'
+        : activeStoreTab === 'new-store' && data.newStore.items.length > 0
+          ? 'new-store'
+          : data.sameStore.items.length > 0
+            ? 'same-store'
+            : 'new-store';
+    setPostScopeChoice(defaultScope);
+    setPostNsBasis('dpp');
+    setShowPostModal(true);
+  };
+
+  const handleConfirmPostTarget = async () => {
+    if (isPosting) return;
+    if (postPreviewStats.totalSku === 0) {
+      pushToast('Scope yang dipilih belum memiliki item target untuk diposting.', 'warning');
+      return;
+    }
+    setIsPosting(true);
+    try {
+      await globalLoading.track(`Posting Target ${channelLabel} ${formatPeriodLabel(periodKey)}...`, async () => {
+        const res = await postTargetSimulationToReports({
+          targetData: data,
+          channel,
+          scopeToPost: postScopeChoice,
+          postedNsBasis: postNsBasis,
+          postedBy: currentUser?.fullName || currentUser?.username || 'Admin',
+          products,
+          branches,
+          transactions,
+          dailyPerfRecords,
+          existingTargets: targets,
+        });
+
+        if (channel === 'store') {
+          importTargets(res.nextItemTargets, res.nextBranchTargets, 'replace');
+        }
+        setData(res.updatedTargetData);
+        setSavedTargetPeriods(listSavedTargetPeriods(channel));
+        setShowPostModal(false);
+
+        pushToast(
+          channel === 'store'
+            ? `Target Store ${formatPeriodLabel(periodKey)} berhasil diposting (${res.postedSummary.itemCount} SKU · ${res.affectedBranchCount} outlet · NS ${formatCompactIDR(postNsBasis === 'inc-ppn' ? res.postedSummary.targetNs : res.postedSummary.targetDpp)} · GM% ${res.postedSummary.targetGmPct.toFixed(1)}%). Semua Report Sales & Master Target telah diperbarui.`
+            : `Target Marketplace ${formatPeriodLabel(periodKey)} berhasil diposting (${res.postedSummary.itemCount} SKU · NS ${formatCompactIDR(postNsBasis === 'inc-ppn' ? res.postedSummary.targetNs : res.postedSummary.targetDpp)} · GM% ${res.postedSummary.targetGmPct.toFixed(1)}%). Master Target Marketplace & Simulasi Harga telah diperbarui.`,
+          'success'
+        );
+      });
+    } catch (err) {
+      pushToast(
+        `Gagal posting target: ${err instanceof Error ? err.message : 'Terjadi kesalahan'}`,
+        'warning'
+      );
+    } finally {
+      setIsPosting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      {/* Header & Store Tabs */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+                Target Planning (Simulasi Target) — {channelLabel}
+              </h1>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  isMarketplace
+                    ? 'bg-violet-50 border-violet-200 text-violet-700 dark:bg-violet-950/60 dark:border-violet-800 dark:text-violet-300'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300'
+                }`}
+              >
+                {isMarketplace ? (
+                  <ShoppingBag className="w-3 h-3" />
+                ) : (
+                  <Store className="w-3 h-3" />
+                )}
+                {channelLabel}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                  activeSourceMode === 'manual-import'
+                    ? 'bg-violet-50 border-violet-200 text-violet-700 dark:bg-violet-950/60 dark:border-violet-800 dark:text-violet-300'
+                    : 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-indigo-950/60 dark:border-indigo-800 dark:text-indigo-300'
+                }`}
+                title={
+                  activeSourceMode === 'manual-import' && activeManualFileName
+                    ? `Sumber: ${activeManualFileName}`
+                    : 'Sumber: Skema Generate Otomatis'
+                }
+              >
+                {activeSourceMode === 'manual-import' ? (
+                  <>
+                    <FileSpreadsheet className="w-3 h-3" />
+                    Mode: Import Manual
+                  </>
+                ) : (
+                  <>
+                    <Zap className="w-3 h-3" />
+                    Mode: Generate Otomatis
+                  </>
+                )}
+              </span>
+              {data.postedAtISO && (
+                <span
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300"
+                  title={`Diposting ${new Date(data.postedAtISO).toLocaleString('id-ID')}${data.postedBy ? ` oleh ${data.postedBy}` : ''}`}
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  POSTED · {formatPeriodLabel(periodKey)}
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
+              Merchandise › Simulasi Target — Perencanaan target Net Sales berbasis Generate Otomatis (Promo, History, Stock Cap, Tag Rules) atau Import Manual, siap diposting ke seluruh Report Sales.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <TableRefreshButton />
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+            >
+              {MONTHS_ID.map((m) => (
+                <option key={m.value} value={m.value}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100"
+            >
+              {[2025, 2026, 2027, 2028, 2029].map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setIsEditMode((v) => !v)}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                isEditMode
+                  ? 'bg-amber-100 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300'
+                  : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200'
+              }`}
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              ✎ Edit / Revisi Target
+            </button>
+
+            <select
+              value=""
+              onChange={(e) => {
+                const pk = e.target.value;
+                if (!pk) return;
+                const [y, m] = pk.split('-').map(Number);
+                setSelectedYear(y);
+                setSelectedMonth(m);
+                void refreshPeriod(pk);
+              }}
+              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200"
+            >
+              <option value="">Panggil Target Tersimpan ({savedTargetPeriods.length})</option>
+              {savedTargetPeriods.map((sp) => (
+                <option key={sp.periodKey} value={sp.periodKey}>
+                  {sp.label} ({sp.itemCount} item)
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              onClick={handleSaveTarget}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Simpan Target
+            </button>
+
+            <button
+              type="button"
+              onClick={openPostModal}
+              disabled={isPosting || !hasAnyTargetItems}
+              title={
+                hasAnyTargetItems
+                  ? `Posting data target periode ${formatPeriodLabel(periodKey)} ke seluruh Report Sales & Master Target`
+                  : 'Generate atau Import Manual target terlebih dahulu sebelum Posting'
+              }
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition-colors"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {data.postedAtISO ? 'Posting Ulang Target' : 'Posting Target'}
+            </button>
+          </div>
+        </div>
+
+        {/* 3 Store Sub-Tabs */}
+        <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800/80 border border-[#E8E2CC] dark:border-slate-700">
+            {(
+              [
+                { id: 'same-store', label: 'Same Store' },
+                { id: 'new-store', label: 'New Store' },
+                { id: 'all-store', label: 'All Store (Gabungan)' },
+              ] as Array<{ id: TargetStoreTab; label: string }>
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setActiveStoreTab(tab.id);
+                  setPage(1);
+                  setDimPage(1);
+                }}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeStoreTab === tab.id
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white shadow-xs'
+                    : 'text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowStockModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+            >
+              <Settings2 className="w-3.5 h-3.5" />
+              Master Penentuan Target Berdasarkan Stock ({data.stockRules.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTagModal(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+            >
+              <Tags className="w-3.5 h-3.5" />
+              Master Tag Product ({data.tagRules.length})
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Panel Parameter Generate Target */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
+            Parameter Generate Target —{' '}
+            {activeStoreTab === 'same-store'
+              ? 'Same Store'
+              : activeStoreTab === 'new-store'
+                ? 'New Store'
+                : 'All Store (Otomatis Same + New Store)'}
+          </h2>
+
+          {/* Status Badges */}
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-semibold">
+              <CheckCircle2 className="w-3 h-3" />
+              Stock Available ({totalAvailableStockUnits.toLocaleString('id-ID')} unit)
+            </span>
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FAF5E4] text-[#5C4E0E] dark:bg-slate-800 dark:text-slate-200 font-semibold">
+              Sales History ({totalHistoryQtyUnits.toLocaleString('id-ID')} unit)
+            </span>
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold ${
+                postedPromoMap.size > 0
+                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
+              }`}
+            >
+              <Lock className="w-3 h-3" />
+              Program Promo: {postedPromoMap.size} item POSTED
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end text-xs">
+          <div>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label className="block font-semibold text-[#7A6A22] dark:text-slate-400">
+                Target Net Sales (Rp)
+              </label>
+              {(() => {
+                const linkedMasterNs =
+                  activeStoreTab === 'same-store'
+                    ? masterTargetNsByScope.same
+                    : activeStoreTab === 'new-store'
+                      ? masterTargetNsByScope.new
+                      : masterTargetNsByScope.all;
+                if (linkedMasterNs <= 0) return null;
+                const isExactLinked = parameterMetrics.targetInputNs === linkedMasterNs;
+                return isExactLinked ? (
+                  <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                    Link Master Target
+                  </span>
+                ) : activeStoreTab !== 'all-store' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualTargetOverrideRef.current[editableScopeKey] = false;
+                      setData((prev) => ({
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          targetNetSales: linkedMasterNs,
+                        },
+                      }));
+                    }}
+                    className="text-[10px] font-semibold text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300 underline"
+                    title={`Kembalikan ke Master Target: Rp ${formatIntegerWithDots(linkedMasterNs)}`}
+                  >
+                    Ambil Master
+                  </button>
+                ) : null;
+              })()}
+            </div>
+            <input
+              ref={targetNsInputRef}
+              type="text"
+              inputMode="numeric"
+              disabled={activeStoreTab === 'all-store'}
+              placeholder="0"
+              value={formatIntegerWithDots(parameterMetrics.targetInputNs)}
+              onChange={(e) => {
+                const rawValue = e.target.value;
+                const cursorPos = e.target.selectionStart ?? rawValue.length;
+                const digitsBeforeCursor = rawValue.slice(0, cursorPos).replace(/\D/g, '').length;
+                const digitsOnly = rawValue.replace(/\D/g, '');
+                const val = digitsOnly ? Number.parseInt(digitsOnly, 10) : 0;
+                const formatted = formatIntegerWithDots(val);
+                manualTargetOverrideRef.current[editableScopeKey] = true;
+                setData((prev) => ({
+                  ...prev,
+                  [editableScopeKey]: { ...prev[editableScopeKey], targetNetSales: val },
+                }));
+                window.requestAnimationFrame(() => {
+                  const el = targetNsInputRef.current;
+                  if (!el) return;
+                  let seenDigits = 0;
+                  let nextPos = formatted.length;
+                  for (let i = 0; i < formatted.length; i++) {
+                    if (/\d/.test(formatted[i])) {
+                      seenDigits++;
+                    }
+                    if (seenDigits >= digitsBeforeCursor) {
+                      nextPos = digitsBeforeCursor === 0 ? 0 : i + 1;
+                      break;
+                    }
+                  }
+                  try {
+                    el.setSelectionRange(nextPos, nextPos);
+                  } catch {}
+                });
+              }}
+              className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num font-bold text-[#5C4E0E] dark:text-white disabled:opacity-70"
+            />
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+              Target Growth Total (%)
+            </label>
+            <div className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/50 font-mono-num font-bold text-[#5C4E0E] dark:text-slate-200">
+              {formatPercent(parameterMetrics.targetGrowthTotalPct, true, 1)}
+            </div>
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+              Growth Non Promo (%)
+            </label>
+            <div className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/50 font-mono-num font-bold text-[#5C4E0E] dark:text-slate-200">
+              {formatPercent(parameterMetrics.growthNonPromoPct, true, 1)}
+            </div>
+          </div>
+
+          <div className="relative" ref={historyDatePopoverRef}>
+            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+              History Sales (Start – End)
+            </label>
+            <button
+              type="button"
+              onClick={() => setShowHistoryDatePopover((v) => !v)}
+              className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700/80 font-mono-num text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors"
+              title="Pilih rentang tanggal History Sales (Start – End)"
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                <Calendar className="w-3.5 h-3.5 shrink-0 text-[#7A6A22] dark:text-indigo-400" />
+                <span className="truncate">
+                  {formatShortDateID(currentScopeState.historyStartISO)} –{' '}
+                  {formatShortDateID(currentScopeState.historyEndISO)}
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 shrink-0 text-[#7A6A22] dark:text-slate-400 transition-transform ${
+                  showHistoryDatePopover ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {showHistoryDatePopover && (
+              <div className="absolute left-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between border-b border-[#EFE9D4] dark:border-slate-800 pb-1.5">
+                  <span className="text-[11px] font-bold text-[#5C4E0E] dark:text-white">
+                    Rentang History Sales
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowHistoryDatePopover(false)}
+                    className="p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+                      Start Date
+                    </label>
+                    <input
+                      type="date"
+                      value={currentScopeState.historyStartISO}
+                      onChange={(e) =>
+                        setData((prev) => ({
+                          ...prev,
+                          [editableScopeKey]: {
+                            ...prev[editableScopeKey],
+                            historyStartISO: e.target.value,
+                          },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num text-[11px] text-[#5C4E0E] dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+                      End Date
+                    </label>
+                    <input
+                      type="date"
+                      value={currentScopeState.historyEndISO}
+                      onChange={(e) =>
+                        setData((prev) => ({
+                          ...prev,
+                          [editableScopeKey]: {
+                            ...prev[editableScopeKey],
+                            historyEndISO: e.target.value,
+                          },
+                        }))
+                      }
+                      className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num text-[11px] text-[#5C4E0E] dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setData((prev) => ({
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          historyStartISO: shiftDays(REFERENCE_TODAY_ISO, -29),
+                          historyEndISO: REFERENCE_TODAY_ISO,
+                        },
+                      }))
+                    }
+                    className="px-2 py-1 rounded-lg bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200"
+                  >
+                    30 Hari Terakhir
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const prevMonth = selectedMonth === 1 ? 12 : selectedMonth - 1;
+                      const prevYear = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
+                      const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
+                      const start = `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`;
+                      const end = `${prevYear}-${String(prevMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+                      setData((prev) => ({
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          historyStartISO: start,
+                          historyEndISO: end,
+                        },
+                      }));
+                    }}
+                    className="px-2 py-1 rounded-lg bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200"
+                  >
+                    Bulan Lalu (LM)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lyYear = selectedYear - 1;
+                      const lastDay = new Date(Date.UTC(lyYear, selectedMonth, 0)).getUTCDate();
+                      const start = `${lyYear}-${String(selectedMonth).padStart(2, '0')}-01`;
+                      const end = `${lyYear}-${String(selectedMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+                      setData((prev) => ({
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          historyStartISO: start,
+                          historyEndISO: end,
+                        },
+                      }));
+                    }}
+                    className="px-2 py-1 rounded-lg bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200"
+                  >
+                    Tahun Lalu (LY)
+                  </button>
+                </div>
+
+                <div className="flex justify-end pt-1 border-t border-[#EFE9D4] dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowHistoryDatePopover(false)}
+                    className="px-3 py-1 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-[11px] font-semibold"
+                  >
+                    Terapkan
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+              Rekomendasi Harga/GM%
+            </label>
+            <select
+              value={currentScopeState.selectedPricePeriodKey}
+              onChange={(e) =>
+                setData((prev) => ({
+                  ...prev,
+                  [editableScopeKey]: {
+                    ...prev[editableScopeKey],
+                    selectedPricePeriodKey: e.target.value,
+                  },
+                }))
+              }
+              className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs"
+            >
+              <option value="">Harga Master Produk (Default)</option>
+              {savedHargaPeriods.map((hp) => (
+                <option key={hp.periodKey} value={hp.periodKey}>
+                  Simulasi Harga {hp.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <button
+              type="button"
+              disabled={isGenerating || isPeriodLoading}
+              onClick={handleGenerateTarget}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-[#5C4E0E] dark:text-white font-bold shadow-xs transition-colors disabled:opacity-50"
+            >
+              <Zap className="w-4 h-4" />
+              ⚡ Generate Target
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Redistribution Warning Banner */}
+      {activeRedistributionNotice && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+          <div>{activeRedistributionNotice}</div>
+        </div>
+      )}
+
+      {/* KPIs: 4 TARGET + 4 HISTORY SALES */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {[
+            { label: 'Target NS', val: formatCompactIDR(kpiCards.targetNs), sub: formatIDR(kpiCards.targetNs) },
+            { label: 'Target DPP', val: formatCompactIDR(kpiCards.targetDpp), sub: formatIDR(kpiCards.targetDpp) },
+            { label: 'Target GP', val: formatCompactIDR(kpiCards.targetGp), sub: formatIDR(kpiCards.targetGp) },
+            { label: 'Target GM%', val: formatPercent(kpiCards.targetGmPct, false, 2), sub: 'Target Margin' },
+          ].map((k) => (
+            <div
+              key={k.label}
+              className="bg-[#FAF5E4]/85 dark:bg-slate-900 rounded-xl border border-[#DDD5B8] dark:border-indigo-900/50 p-3 shadow-2xs"
+            >
+              <div className="text-[11px] font-semibold text-[#5C4E0E] dark:text-indigo-300">
+                {k.label}
+              </div>
+              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white">
+                {k.val}
+              </div>
+              <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 truncate">
+                {k.sub}
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          {[
+            { label: 'History NS', val: formatCompactIDR(kpiCards.histNs), sub: formatIDR(kpiCards.histNs) },
+            { label: 'History DPP', val: formatCompactIDR(kpiCards.histDpp), sub: formatIDR(kpiCards.histDpp) },
+            { label: 'History GP', val: formatCompactIDR(kpiCards.histGp), sub: formatIDR(kpiCards.histGp) },
+            { label: 'History GM%', val: formatPercent(kpiCards.histGmPct, false, 2), sub: 'History Margin' },
+          ].map((k) => (
+            <div
+              key={k.label}
+              className="bg-white dark:bg-slate-900 rounded-xl border border-[#E8E2CC] dark:border-slate-800 p-3 shadow-2xs"
+            >
+              <div className="text-[11px] font-medium text-[#7A6A22] dark:text-slate-400">
+                {k.label}
+              </div>
+              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white">
+                {k.val}
+              </div>
+              <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 truncate">
+                {k.sub}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* PANEL 1 — Detail Target per Dimensi */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
+              Detail Target per Dimensi
+            </h2>
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
+              <span className="px-2 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400">
+                Generate per:
+              </span>
+              {(
+                [
+                  { k: 'subcategory', label: 'Subcategory' },
+                  { k: 'category', label: 'Category' },
+                  { k: 'subdept', label: 'Sub Dept.' },
+                  { k: 'dept', label: 'Department' },
+                ] as Array<{ k: TargetDimensionKey; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.k}
+                  type="button"
+                  onClick={() => {
+                    setDimensionKey(opt.k);
+                    setSelectedDimensionFilter('all');
+                    setDimPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                    dimensionKey === opt.k
+                      ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
+                      : 'text-[#7A6A22] dark:text-slate-300 hover:bg-[#FAF5E4] dark:hover:bg-slate-700'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {selectedDimensionFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => setSelectedDimensionFilter('all')}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset Filter ({selectedDimensionFilter})
+              </button>
+            )}
+            {canExport && (
+              <button
+                type="button"
+                onClick={() =>
+                  void exportWorkbookXLSX(`Target_Planning_${activeStoreTab}_${periodKey}.xlsx`, [
+                    {
+                      name: 'Target Dimensi',
+                      rows: dimensionSummaryRows.map((d) => ({
+                        Dimensi: d.name,
+                        'Jumlah Item': d.itemCount,
+                        'Total Stok': d.totalStok,
+                        'History Qty': d.histQty,
+                        'Target Qty': d.targetQty,
+                        'History NS': Math.round(d.histNs),
+                        'Target NS': Math.round(d.targetNs),
+                        'Growth %': Number(d.growthPct.toFixed(2)),
+                        'Target DPP': Math.round(d.targetDpp),
+                        'Target GP': Math.round(d.targetGp),
+                        'Target GM%': Number(d.gmPct.toFixed(2)),
+                      })),
+                    },
+                    {
+                      name: 'Detail Alokasi Item',
+                      rows: filteredItems.map((it) => ({
+                        SKU: it.itemCode,
+                        'Item Name': it.itemName,
+                        Tag: it.tag,
+                        'Product Role': it.productRole,
+                        Dept: it.dept,
+                        'Sub Dept': it.subdept,
+                        Category: it.category,
+                        Subcategory: it.subcategory,
+                        'Stok DC': it.stokDc,
+                        'Stok Toko': it.stokToko,
+                        'Total Stok': it.totalStok,
+                        'History Qty': it.historyQty,
+                        'Target Qty': it.targetQty,
+                        'History NS': Math.round(it.historyNs),
+                        'Target NS': Math.round(it.targetNs),
+                        'Growth %': Number(it.nsGrowthPct.toFixed(2)),
+                        'Target DPP': Math.round(it.targetDpp),
+                        'Target GP': Math.round(it.targetGp),
+                        'Target GM%': Number(it.actualTargetGmPct.toFixed(2)),
+                        'Dasar Alokasi': it.dasarAlokasi,
+                        'Status Stok': it.statusStok,
+                      })),
+                    },
+                  ])
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 text-xs font-semibold"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Target
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="overflow-x-auto max-h-[340px] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
+          <table className="w-full text-[11px] border-separate border-spacing-0">
+            <thead>
+              <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                <th className="sticky top-0 left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2 text-left min-w-[180px]">
+                  {dimensionKey.toUpperCase()}
+                </th>
+                {[
+                  'Item',
+                  'Total Stok',
+                  'History Qty',
+                  'Target Qty',
+                  'History NS',
+                  'Target NS',
+                  'Growth %',
+                  'Target DPP',
+                  'Target GP',
+                  'Target GM%',
+                ].map((h) => (
+                  <th
+                    key={h}
+                    className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
+                  >
+                    {h}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {pagedDimensionSummaryRows.map((row) => {
+                const isSelected = selectedDimensionFilter === row.name;
+                return (
+                  <tr
+                    key={row.name}
+                    onClick={() => {
+                      setSelectedDimensionFilter((prev) =>
+                        prev === row.name ? 'all' : row.name
+                      );
+                      setPage(1);
+                    }}
+                    className={`cursor-pointer transition-colors ${
+                      isSelected
+                        ? 'bg-[#FAF5E4] dark:bg-indigo-950/40'
+                        : 'hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-3 py-2 font-semibold text-[#5C4E0E] dark:text-white">
+                      {row.name}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                      {row.itemCount}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                      {row.totalStok.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                      {row.histQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
+                      {row.targetQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatCompactIDR(row.histNs)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
+                      {formatCompactIDR(row.targetNs)}
+                    </td>
+                    <td
+                      onClick={(e) => {
+                        if (isEditMode && dimensionKey === 'dept') e.stopPropagation();
+                      }}
+                      className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold"
+                    >
+                      {isEditMode && dimensionKey === 'dept' && activeStoreTab !== 'all-store' ? (
+                        <input
+                          type="number"
+                          step={0.5}
+                          value={Number(row.growthPct.toFixed(1))}
+                          onChange={(e) =>
+                            handleEditDeptGrowthPct(row.name, Number(e.target.value))
+                          }
+                          className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1.5 py-0.5 font-bold"
+                        />
+                      ) : (
+                        <span
+                          className={
+                            row.growthPct >= 0
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-600'
+                          }
+                        >
+                          {formatPercent(row.growthPct, true, 1)}
+                        </span>
+                      )}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatCompactIDR(row.targetDpp)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatCompactIDR(row.targetGp)}
+                    </td>
+                    <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
+                      {formatPercent(row.gmPct, false, 1)}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <ModuleTablePagination
+          currentPage={dimPage}
+          totalItems={dimensionSummaryRows.length}
+          pageSize={dimPageSize}
+          pageSizeOptions={[25, 50]}
+          onPageChange={setDimPage}
+          onPageSizeChange={(sz) => {
+            setDimPageSize(sz);
+            setDimPage(1);
+          }}
+          unitLabel="dimensi"
+        />
+      </div>
+
+      {/* PANEL 2 — Detail Alokasi Item */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
+              Detail Alokasi Item ({filteredItems.length} SKU)
+            </h2>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <TableRefreshButton size="xs" />
+            {canImport && (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={openImportModal}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 font-semibold text-violet-800 dark:text-violet-200 transition-colors"
+                  title="Import target hitungan manual dari Excel/CSV (otomatis terhubung ke Detail Target per Dimensi)"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Target Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadManualTargetTemplateXLSX({
+                      periodKey,
+                      scopeLabel:
+                        activeStoreTab === 'all-store'
+                          ? 'All_Store'
+                          : activeStoreTab === 'new-store'
+                            ? 'New_Store'
+                            : 'Same_Store',
+                      activeStoreTab,
+                      existingItems: activeItemsDerived,
+                      products,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
+                  title="Unduh template Excel (.xlsx) untuk pengisian target manual"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Template
+                </button>
+              </div>
+            )}
+
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={itemSearch}
+                onChange={(e) => {
+                  setItemSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder="Cari item / kode..."
+                className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs w-44"
+              />
+            </div>
+
+            <select
+              value={tagFilter}
+              onChange={(e) => {
+                setTagFilter(e.target.value);
+                setPage(1);
+              }}
+              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 max-w-[180px]"
+            >
+              <option value="all">Semua Tag</option>
+              {filterOptions.tags.map((t) => (
+                <option key={t.code} value={t.code}>
+                  {t.label}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={roleFilter}
+              onChange={(e) => {
+                setRoleFilter(e.target.value);
+                setPage(1);
+              }}
+              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+            >
+              <option value="all">Semua Role</option>
+              {filterOptions.roles.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={deptFilter}
+              onChange={(e) => {
+                setDeptFilter(e.target.value);
+                setPage(1);
+              }}
+              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+            >
+              <option value="all">Semua Dept</option>
+              {filterOptions.depts.map((dp) => (
+                <option key={dp} value={dp}>
+                  {dp}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={stockStatusFilter}
+              onChange={(e) => {
+                setStockStatusFilter(e.target.value as 'all' | StockStatusLabel);
+                setPage(1);
+              }}
+              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+            >
+              <option value="all">Semua Status Stok</option>
+              <option value="Aman">Aman</option>
+              <option value="Not OK">Not OK</option>
+              <option value="Kritis">Kritis</option>
+              <option value="OOS">OOS</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="overflow-auto max-h-[60vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
+          <table className="w-full text-[11px] border-separate border-spacing-0">
+            <thead>
+              <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                <th
+                  onClick={() => toggleSort('itemCode')}
+                  className="sticky top-0 left-0 z-30 w-[92px] min-w-[92px] max-w-[92px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    SKU <ArrowUpDown className="w-3 h-3" />
+                  </span>
+                </th>
+                <th
+                  onClick={() => toggleSort('itemName')}
+                  className="sticky top-0 left-[92px] z-30 w-[185px] min-w-[185px] max-w-[185px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left cursor-pointer shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    Item Name <ArrowUpDown className="w-3 h-3" />
+                  </span>
+                </th>
+                {[
+                  { label: 'Tag' },
+                  { label: 'Product Role' },
+                  { label: 'Dept' },
+                  { label: 'Sub Dept' },
+                  { label: 'Category' },
+                  { label: 'Subcategory' },
+                  { label: 'Stok DC', align: 'right' },
+                  { label: 'Stok Toko', align: 'right' },
+                  { label: 'Total Stok', align: 'right', sort: 'totalStok' as ItemSortKey },
+                  { label: 'History Qty', align: 'right', sort: 'historyQty' as ItemSortKey },
+                  { label: 'Target Qty', align: 'right', sort: 'targetQty' as ItemSortKey },
+                  { label: 'Growth Qty', align: 'right' },
+                  { label: 'History NS', align: 'right' },
+                  { label: 'Target NS', align: 'right', sort: 'targetNs' as ItemSortKey },
+                  { label: 'Growth', align: 'right' },
+                  { label: 'Target DPP', align: 'right' },
+                  { label: 'Target GP', align: 'right' },
+                  { label: 'Target GM%', align: 'right', sort: 'actualTargetGmPct' as ItemSortKey },
+                  { label: 'Dasar Alokasi' },
+                  { label: 'Status Stok' },
+                ].map((col) => (
+                  <th
+                    key={col.label}
+                    onClick={() => col.sort && toggleSort(col.sort)}
+                    className={`sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 whitespace-nowrap ${
+                      col.align === 'right' ? 'text-right' : 'text-left'
+                    } ${col.sort ? 'cursor-pointer' : ''}`}
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {col.label}
+                      {col.sort && <ArrowUpDown className="w-3 h-3 opacity-60" />}
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {pagedItems.map((d) => {
+                const handleUpdateTargetQty = (qty: number) => {
+                  if (activeStoreTab === 'all-store' || d.isPromoLocked) return;
+                  setServerDimSummaries(null);
+                  setData((prev) => ({
+                    ...prev,
+                    [editableScopeKey]: {
+                      ...prev[editableScopeKey],
+                      items: prev[editableScopeKey].items.map((it) =>
+                        it.itemCode === d.itemCode
+                          ? {
+                              ...it,
+                              targetQty: qty,
+                              manualTargetNs: undefined,
+                              manualTargetDpp: undefined,
+                              manualTargetGp: undefined,
+                              dasarAlokasi: 'Edit Manual Item',
+                            }
+                          : it
+                      ),
+                    },
+                  }));
+                };
+                return (
+                  <tr
+                    key={d.itemCode}
+                    className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/60"
+                  >
+                    <td className="sticky left-0 z-10 w-[92px] min-w-[92px] max-w-[92px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
+                      {d.itemCode}
+                    </td>
+                    <td
+                      title={d.itemName}
+                      className="sticky left-[92px] z-10 w-[185px] min-w-[185px] max-w-[185px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-medium text-[#5C4E0E] dark:text-white truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                    >
+                      {d.itemName}
+                    </td>
+                    <td
+                      title={masterTagRuleByCode.get(d.tag)?.description || d.tag}
+                      className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap"
+                    >
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-200">
+                        {d.tag}
+                      </span>
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap font-medium text-[#5C4E0E] dark:text-slate-200">
+                      {d.productRole}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
+                      {d.dept}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
+                      {d.subdept}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
+                      {d.category}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
+                      {d.subcategory}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                      {d.stokDc.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                      {d.stokToko.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold">
+                      {d.totalStok.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                      {d.historyQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
+                      {isEditMode && activeStoreTab !== 'all-store' && !d.isPromoLocked ? (
+                        <input
+                          type="number"
+                          value={d.targetQty}
+                          onChange={(e) =>
+                            handleUpdateTargetQty(Math.max(0, Number(e.target.value)))
+                          }
+                          className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1 py-0.5"
+                        />
+                      ) : (
+                        <span className="inline-flex items-center gap-1">
+                          {d.isPromoLocked && (
+                            <Lock className="w-3 h-3 text-amber-600 dark:text-amber-400" />
+                          )}
+                          {d.targetQty.toLocaleString('id-ID')}
+                        </span>
+                      )}
+                    </td>
+                    <td
+                      className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num ${
+                        d.growthQtyPct >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-600'
+                      }`}
+                    >
+                      {formatPercent(d.growthQtyPct, true, 1)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(d.historyNs)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                      {formatIDR(d.targetNs)}
+                    </td>
+                    <td
+                      className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num ${
+                        d.nsGrowthPct >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-600'
+                      }`}
+                    >
+                      {formatPercent(d.nsGrowthPct, true, 1)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(d.targetDpp)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(d.targetGp)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
+                      {formatPercent(d.actualTargetGmPct, false, 1)}
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap text-[#7A6A22] dark:text-slate-300">
+                      {d.dasarAlokasi}
+                    </td>
+                    <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          d.statusStok === 'Aman'
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                            : d.statusStok === 'Kritis'
+                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                              : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
+                        }`}
+                      >
+                        {d.statusStok}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        <ModuleTablePagination
+          currentPage={page}
+          totalItems={filteredItems.length}
+          pageSize={pageSize}
+          pageSizeOptions={[25, 50]}
+          onPageChange={setPage}
+          onPageSizeChange={(sz) => {
+            setPageSize(sz);
+            setPage(1);
+          }}
+          unitLabel="item"
+        />
+      </div>
+
+      {/* Modal 1: Master Penentuan Target Berdasarkan Stock */}
+      {showStockModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                  Master Penentuan Target Berdasarkan Stock
+                </h3>
+                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                  Prioritas lookup: Subcategory → Category → Sub Dept. Defisit stok diredistribusi proporsional ke Subcategory lain dalam Category yang sama.
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowStockModal(false)}>
+                <X className="w-4 h-4 text-[#7A6A22]" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-12 gap-2 items-end text-xs">
+              <div className="col-span-4">
+                <label className="block font-semibold mb-1">Dimensi</label>
+                <select
+                  value={newStockLevel}
+                  onChange={(e) => setNewStockLevel(e.target.value as StockRuleLevel)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                >
+                  <option value="subcategory">Subcategory</option>
+                  <option value="category">Category</option>
+                  <option value="subdept">Sub Dept.</option>
+                </select>
+              </div>
+              <div className="col-span-5">
+                <label className="block font-semibold mb-1">Nilai Dimensi</label>
+                <input
+                  type="text"
+                  value={newStockValue}
+                  onChange={(e) => setNewStockValue(e.target.value)}
+                  placeholder="Contoh: KURMA BAM"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="flex items-center gap-1 text-[11px] font-semibold mb-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newStockCap}
+                    onChange={(e) => setNewStockCap(e.target.checked)}
+                  />
+                  Cap Stok
+                </label>
+              </div>
+              <div className="col-span-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newStockValue.trim()) return;
+                    const rule: TargetStockRule = {
+                      id: `sr-${Date.now()}`,
+                      level: newStockLevel,
+                      value: newStockValue.trim(),
+                      capToStock: newStockCap,
+                    };
+                    setData((prev) => ({ ...prev, stockRules: [...prev.stockRules, rule] }));
+                    setNewStockValue('');
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-[#DDD5B8] dark:bg-[#F9A602] text-[#5C4E0E] dark:text-white flex items-center justify-center"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-[#E8E2CC] dark:border-slate-800">
+              <table className="w-full text-xs">
+                <thead className="bg-[#FAF5E4] dark:bg-slate-800">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Dimensi</th>
+                    <th className="px-3 py-2 text-left">Nilai</th>
+                    <th className="px-3 py-2 text-center">Batasi Max = Total Stok</th>
+                    <th className="px-3 py-2 text-center">Hapus</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.stockRules.map((r) => (
+                    <tr key={r.id} className="border-t border-[#E8E2CC] dark:border-slate-800">
+                      <td className="px-3 py-2 uppercase">{r.level}</td>
+                      <td className="px-3 py-2 font-semibold">{r.value}</td>
+                      <td className="px-3 py-2 text-center">
+                        <input
+                          type="checkbox"
+                          checked={r.capToStock}
+                          onChange={(e) =>
+                            setData((prev) => ({
+                              ...prev,
+                              stockRules: prev.stockRules.map((x) =>
+                                x.id === r.id ? { ...x, capToStock: e.target.checked } : x
+                              ),
+                            }))
+                          }
+                        />
+                      </td>
+                      <td className="px-3 py-2 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setData((prev) => ({
+                              ...prev,
+                              stockRules: prev.stockRules.filter((x) => x.id !== r.id),
+                            }))
+                          }
+                          className="text-rose-600 p-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {data.stockRules.length === 0 && (
+                    <tr>
+                      <td colSpan={4} className="px-3 py-4 text-center text-[#7A6A22]">
+                        Belum ada aturan stock cap aktif.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowStockModal(false)}
+                className="px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] text-white text-xs font-semibold"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal 2: Master Tag Product */}
+      {showTagModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-xl p-5 space-y-4 shadow-xl">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                  Master Tag Product (Aturan Alokasi Target)
+                </h3>
+                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                  IN (Masuk Target) · OUT (Target = 0) · FLUSH (Flush Out / Target Qty max = Total Stok)
+                </p>
+              </div>
+              <button type="button" onClick={() => setShowTagModal(false)}>
+                <X className="w-4 h-4 text-[#7A6A22]" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-12 gap-2 items-end text-xs">
+              <div className="col-span-6 relative" ref={tagDropdownRef}>
+                <label className="block font-semibold mb-1">Nama Tag Product</label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={newTagInput}
+                    onFocus={() => setShowTagDropdown(true)}
+                    onClick={() => setShowTagDropdown(true)}
+                    onChange={(e) => {
+                      setNewTagInput(e.target.value);
+                      setShowTagDropdown(true);
+                    }}
+                    placeholder="Klik untuk pilih dari Master Tag Product..."
+                    className="w-full pl-2.5 pr-7 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowTagDropdown((v) => !v)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[#7A6A22] dark:text-slate-400"
+                    tabIndex={-1}
+                  >
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showTagDropdown ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {showTagDropdown && (
+                  <div className="absolute left-0 right-0 top-full mt-1 z-50 max-h-56 overflow-y-auto rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-1 space-y-0.5">
+                    {filteredMasterTagOptions.length === 0 ? (
+                      <div className="px-2.5 py-3 text-center text-[11px] text-slate-400">
+                        Tag tidak ditemukan di Master Tag Product.
+                      </div>
+                    ) : (
+                      filteredMasterTagOptions.map((opt) => (
+                        <button
+                          key={opt.tag}
+                          type="button"
+                          onClick={() => {
+                            setNewTagInput(opt.tag);
+                            setShowTagDropdown(false);
+                          }}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-left hover:bg-[#FDF9EC] dark:hover:bg-slate-800 transition-colors"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="inline-flex items-center justify-center min-w-[24px] px-1.5 py-0.5 rounded bg-[#DDD5B8]/70 dark:bg-[#F9A602]/25 font-mono-num font-bold text-[11px] text-[#5C4E0E] dark:text-indigo-200 shrink-0">
+                              {opt.tag}
+                            </span>
+                            <span className="truncate text-[11px] font-medium text-[#5C4E0E] dark:text-slate-200">
+                              {opt.description}
+                            </span>
+                          </div>
+                          {opt.roleGroup !== '-' && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#FAF5E4] dark:bg-slate-800 text-[#7A6A22] dark:text-slate-300 shrink-0">
+                              {opt.roleGroup}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="col-span-5">
+                <label className="block font-semibold mb-1">Aturan Target</label>
+                <select
+                  value={newTagAction}
+                  onChange={(e) => setNewTagAction(e.target.value as TagTargetAction)}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                >
+                  <option value="IN">IN (Masuk Target)</option>
+                  <option value="OUT">OUT (Tidak Masuk Target / 0)</option>
+                  <option value="FLUSH">FLUSH (Flush Out / Max Stok)</option>
+                </select>
+              </div>
+              <div className="col-span-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const cleaned = normalizeTagCode(newTagInput, liveTagRules) || newTagInput.trim().toUpperCase();
+                    if (!cleaned) return;
+                    const rule: TargetTagRule = {
+                      tag: cleaned,
+                      action: newTagAction,
+                    };
+                    setData((prev) => ({
+                      ...prev,
+                      tagRules: [
+                        ...prev.tagRules.filter(
+                          (x) =>
+                            (normalizeTagCode(x.tag, liveTagRules) || x.tag.trim().toUpperCase()) !==
+                            cleaned
+                        ),
+                        rule,
+                      ],
+                    }));
+                    setNewTagInput('');
+                    setShowTagDropdown(false);
+                  }}
+                  className="w-full py-1.5 rounded-lg bg-[#DDD5B8] dark:bg-[#F9A602] text-[#5C4E0E] dark:text-white flex items-center justify-center"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-hidden rounded-xl border border-[#E8E2CC] dark:border-slate-800 max-h-64 overflow-y-auto">
+              <table className="w-full text-xs">
+                <thead className="bg-[#FAF5E4] dark:bg-slate-800 sticky top-0">
+                  <tr>
+                    <th className="px-3 py-2 text-left">Tag Product</th>
+                    <th className="px-3 py-2 text-left">Role Group</th>
+                    <th className="px-3 py-2 text-left">Status Aturan</th>
+                    <th className="px-3 py-2 text-center">Hapus</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.tagRules.map((tr) => {
+                    const normCode = normalizeTagCode(tr.tag, liveTagRules) || tr.tag.trim().toUpperCase();
+                    const masterInfo = masterTagRuleByCode.get(normCode);
+                    const roleGrp = resolveRoleCategoryGroup(normCode, liveTagRules) || '-';
+                    return (
+                      <tr key={tr.tag} className="border-t border-[#E8E2CC] dark:border-slate-800">
+                        <td className="px-3 py-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 font-mono-num font-bold text-[11px] text-[#5C4E0E] dark:text-white">
+                              {normCode}
+                            </span>
+                            {masterInfo?.description && (
+                              <span className="text-[11px] text-[#7A6A22] dark:text-slate-400 truncate max-w-[160px]">
+                                {masterInfo.description}
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-[11px] font-medium text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
+                          {roleGrp}
+                        </td>
+                        <td className="px-3 py-2">
+                          <select
+                            value={tr.action}
+                            onChange={(e) =>
+                              setData((prev) => ({
+                                ...prev,
+                                tagRules: prev.tagRules.map((x) =>
+                                  x.tag === tr.tag
+                                    ? { ...x, action: e.target.value as TagTargetAction }
+                                    : x
+                                ),
+                              }))
+                            }
+                            className="px-2 py-1 rounded border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
+                          >
+                            <option value="IN">IN (Masuk Target)</option>
+                            <option value="OUT">OUT (Target = 0)</option>
+                            <option value="FLUSH">FLUSH (Max Total Stok)</option>
+                          </select>
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setData((prev) => ({
+                                ...prev,
+                                tagRules: prev.tagRules.filter((x) => x.tag !== tr.tag),
+                              }))
+                            }
+                            className="text-rose-600 p-1"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowTagModal(false)}
+                className="px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] text-white text-xs font-semibold"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Import Target Manual (Detail Alokasi Item -> Detail Target per Dimensi) */}
+      {showImportModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <FileSpreadsheet className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                    Import Target Manual — {formatPeriodLabel(periodKey)}
+                  </h3>
+                </div>
+                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
+                  Gunakan menu ini untuk memasukkan target hitungan manual dari Excel/CSV. Data
+                  otomatis terhubung ke tabel <strong>Detail Target per Dimensi</strong>, KPI
+                  Target, dan siap diposting ke seluruh <strong>Report Sales</strong>.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Step 1 & Options */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/40 p-3 space-y-2">
+                <div className="font-bold text-[#5C4E0E] dark:text-slate-100">
+                  1. Scope Tujuan (Jika file tanpa kolom Scope)
+                </div>
+                <div className="inline-flex p-1 rounded-lg bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
+                  {(
+                    [
+                      { id: 'same-store', label: 'Same Store' },
+                      { id: 'new-store', label: 'New Store' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setImportDefaultScope(opt.id)}
+                      className={`px-3 py-1 rounded-md text-xs font-semibold transition-colors ${
+                        importDefaultScope === opt.id
+                          ? 'bg-violet-600 text-white'
+                          : 'text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                  Jika file Excel memiliki kolom <code>Scope</code> (<code>Same Store</code> /{' '}
+                  <code>New Store</code>), kedua scope akan terisi otomatis sekaligus.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/40 p-3 space-y-2">
+                <div className="font-bold text-[#5C4E0E] dark:text-slate-100">
+                  2. Mode Penerapan Data Import
+                </div>
+                <div className="space-y-1.5">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="importApplyMode"
+                      checked={importApplyMode === 'replace'}
+                      onChange={() => setImportApplyMode('replace')}
+                      className="mt-0.5 accent-violet-600"
+                    />
+                    <span>
+                      <strong className="text-[#5C4E0E] dark:text-white">
+                        Ganti Target Scope (Penuh Manual)
+                      </strong>
+                      <span className="block text-[11px] text-[#7A6A22] dark:text-slate-400">
+                        Mengganti daftar item target pada scope tujuan agar 100% sesuai hitungan
+                        manual Excel.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="importApplyMode"
+                      checked={importApplyMode === 'merge'}
+                      onChange={() => setImportApplyMode('merge')}
+                      className="mt-0.5 accent-violet-600"
+                    />
+                    <span>
+                      <strong className="text-[#5C4E0E] dark:text-white">
+                        Gabung / Update SKU Cocok
+                      </strong>
+                      <span className="block text-[11px] text-[#7A6A22] dark:text-slate-400">
+                        Memperbarui SKU yang ada di file &amp; menambahkan SKU baru tanpa menghapus
+                        item lain.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* Step 2: Template & Upload */}
+            <div className="rounded-xl border border-dashed border-violet-300 dark:border-violet-700 bg-violet-50/40 dark:bg-violet-950/20 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="space-y-1">
+                <div className="text-xs font-bold text-[#5C4E0E] dark:text-white">
+                  3. Pilih File Target Manual (.xlsx, .xls, .csv)
+                </div>
+                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                  Kolom didukung: <code>SKU</code> (wajib), <code>Target Qty</code>,{' '}
+                  <code>Target NS (Rp)</code>, <code>Target DPP (Rp)</code>,{' '}
+                  <code>Target GP (Rp)</code>, <code>Target GM%</code>, <code>Harga Jual</code>,{' '}
+                  <code>HPP</code>, opsional <code>Scope</code>.
+                </p>
+                {importFileName && (
+                  <div className="text-[11px] font-semibold text-violet-700 dark:text-violet-300">
+                    File dipilih: {importFileName}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadManualTargetTemplateXLSX({
+                      periodKey,
+                      scopeLabel:
+                        importDefaultScope === 'new-store' ? 'New_Store' : 'Same_Store',
+                      activeStoreTab: importDefaultScope,
+                      existingItems: activeItemsDerived,
+                      products,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Unduh Template Excel
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleSelectManualImportFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={isParsingImport}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white text-xs font-semibold"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  {isParsingImport ? 'Membaca File...' : 'Pilih File Excel / CSV'}
+                </button>
+              </div>
+            </div>
+
+            {/* Live Preview */}
+            {importPreview && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                  <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/50 p-2.5">
+                    <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                      SKU Valid Diimpor
+                    </div>
+                    <div className="font-mono-num text-base font-bold text-[#5C4E0E] dark:text-white mt-0.5">
+                      {importPreview.validItemCount.toLocaleString('id-ID')} SKU
+                    </div>
+                    <div className="text-[10px] text-[#7A6A22] dark:text-slate-400">
+                      Same: {importPreview.summary.sameStoreCount} · New:{' '}
+                      {importPreview.summary.newStoreCount}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/50 p-2.5">
+                    <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                      Total Target Qty
+                    </div>
+                    <div className="font-mono-num text-base font-bold text-[#5C4E0E] dark:text-white mt-0.5">
+                      {importPreview.summary.totalTargetQty.toLocaleString('id-ID')}
+                    </div>
+                    <div className="text-[10px] text-emerald-700 dark:text-emerald-400">
+                      {importPreview.matchedMasterCount} cocok Master Product
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/50 p-2.5">
+                    <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                      Target NS / DPP
+                    </div>
+                    <div className="font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white mt-0.5">
+                      {formatCompactIDR(importPreview.summary.totalTargetNs)}
+                    </div>
+                    <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400">
+                      DPP: {formatCompactIDR(importPreview.summary.totalTargetDpp)}
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/50 p-2.5">
+                    <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+                      Target GP &amp; GM%
+                    </div>
+                    <div className="font-mono-num text-sm font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                      {formatCompactIDR(importPreview.summary.totalTargetGp)}
+                    </div>
+                    <div className="text-[10px] font-mono-num font-bold text-[#5C4E0E] dark:text-slate-300">
+                      GM%: {formatPercent(importPreview.summary.targetGmPct, false, 1)}
+                    </div>
+                  </div>
+                </div>
+
+                {(importPreview.unmatchedMasterCount > 0 || importPreview.skippedRowCount > 0) && (
+                  <div className="rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      {importPreview.unmatchedMasterCount > 0 &&
+                        `${importPreview.unmatchedMasterCount} SKU belum terdaftar di Master Product (masuk kategori "Lainnya" kecuali kolom Dept/Subcategory diisi di file). `}
+                      {importPreview.skippedRowCount > 0 &&
+                        `${importPreview.skippedRowCount} baris kosong/tidak valid dilewati.`}
+                    </span>
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-x-auto max-h-56">
+                  <table className="w-full text-[11px]">
+                    <thead className="bg-[#FAF5E4] dark:bg-slate-800 sticky top-0 text-[#5C4E0E] dark:text-slate-200">
+                      <tr>
+                        <th className="px-2.5 py-2 text-left">SKU</th>
+                        <th className="px-2.5 py-2 text-left">Item Name</th>
+                        <th className="px-2.5 py-2 text-left">Dept / Subcategory</th>
+                        <th className="px-2.5 py-2 text-right">Target Qty</th>
+                        <th className="px-2.5 py-2 text-right">Target NS</th>
+                        <th className="px-2.5 py-2 text-right">Target DPP</th>
+                        <th className="px-2.5 py-2 text-right">Target GP</th>
+                        <th className="px-2.5 py-2 text-right">GM%</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
+                      {importPreview.sampleRows.map((r) => (
+                        <tr key={r.itemCode}>
+                          <td className="px-2.5 py-1.5 font-mono-num">{r.itemCode}</td>
+                          <td className="px-2.5 py-1.5 max-w-[180px] truncate">{r.itemName}</td>
+                          <td className="px-2.5 py-1.5 max-w-[160px] truncate text-[#7A6A22] dark:text-slate-400">
+                            {r.dept} / {r.subcategory}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num font-semibold">
+                            {r.targetQty.toLocaleString('id-ID')}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num">
+                            {formatIDR(r.targetNs)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num">
+                            {formatIDR(r.targetDpp)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num">
+                            {formatIDR(r.targetGp)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right font-mono-num font-bold">
+                            {formatPercent(r.actualTargetGmPct, false, 1)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8E2CC] dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowImportModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={!importPreview || importPreview.validItemCount === 0}
+                onClick={handleApplyManualImport}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Terapkan ke Simulasi Target
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Posting Target ke Semua Report Sales & Master Target */}
+      {showPostModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Send className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                    Posting Target Periode {formatPeriodLabel(periodKey)}
+                  </h3>
+                </div>
+                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
+                  Data target dari Simulasi Target (Generate Otomatis maupun Import Manual) akan
+                  diposting sebagai target resmi periode <strong>{formatPeriodLabel(periodKey)}</strong>{' '}
+                  untuk seluruh menu Report Sales.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPostModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Scope & Basis Selectors */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/40 p-3 space-y-2">
+                <div className="font-bold text-[#5C4E0E] dark:text-white">
+                  Scope Data yang Diposting
+                </div>
+                <div className="space-y-1.5">
+                  {(
+                    [
+                      {
+                        id: 'all-store' as TargetStoreTab,
+                        label: `All Store (Same: ${postPreviewStats.sameCount} + New: ${postPreviewStats.newCount} SKU)`,
+                      },
+                      {
+                        id: 'same-store' as TargetStoreTab,
+                        label: `Same Store (${postPreviewStats.sameCount} SKU)`,
+                      },
+                      {
+                        id: 'new-store' as TargetStoreTab,
+                        label: `New Store (${postPreviewStats.newCount} SKU)`,
+                      },
+                    ] as const
+                  ).map((opt) => (
+                    <label key={opt.id} className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="postScopeChoice"
+                        checked={postScopeChoice === opt.id}
+                        onChange={() => setPostScopeChoice(opt.id)}
+                        className="accent-emerald-600"
+                      />
+                      <span className="text-[#5C4E0E] dark:text-slate-200 font-medium">
+                        {opt.label}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/40 p-3 space-y-2">
+                <div className="font-bold text-[#5C4E0E] dark:text-white">
+                  Basis Net Sales Report
+                </div>
+                <div className="space-y-1.5">
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="postNsBasis"
+                      checked={postNsBasis === 'dpp'}
+                      onChange={() => setPostNsBasis('dpp')}
+                      className="mt-0.5 accent-emerald-600"
+                    />
+                    <span>
+                      <strong className="text-[#5C4E0E] dark:text-white">
+                        Target DPP (Exc-PPN) — Direkomendasikan
+                      </strong>
+                      <span className="block text-[10px] text-[#7A6A22] dark:text-slate-400">
+                        Selaras dengan Actual NS (DPP) &amp; rumus GM% = GP / NS di Report Sales
+                        Perform &amp; Master Target.
+                      </span>
+                    </span>
+                  </label>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="radio"
+                      name="postNsBasis"
+                      checked={postNsBasis === 'inc-ppn'}
+                      onChange={() => setPostNsBasis('inc-ppn')}
+                      className="mt-0.5 accent-emerald-600"
+                    />
+                    <span>
+                      <strong className="text-[#5C4E0E] dark:text-white">
+                        Target NS (Inc-PPN)
+                      </strong>
+                      <span className="block text-[10px] text-[#7A6A22] dark:text-slate-400">
+                        Menggunakan nilai Gross Net Sales (Inc-PPN) sebagai angka Target NS.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            {/* 4 Summary Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/60 p-2.5">
+                <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">SKU &amp; Qty</div>
+                <div className="font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white mt-0.5">
+                  {postPreviewStats.activeSkuCount.toLocaleString('id-ID')} SKU
+                </div>
+                <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400">
+                  Qty: {postPreviewStats.totalQty.toLocaleString('id-ID')}
+                </div>
+              </div>
+              <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/30 p-2.5">
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
+                  Target NS Diposting
+                </div>
+                <div className="font-mono-num text-sm font-bold text-emerald-800 dark:text-emerald-200 mt-0.5">
+                  {formatCompactIDR(postPreviewStats.postedNs)}
+                </div>
+                <div className="text-[10px] text-emerald-700/80 dark:text-emerald-400">
+                  {postNsBasis === 'dpp' ? 'Basis DPP (Exc-PPN)' : 'Basis Inc-PPN'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/60 p-2.5">
+                <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">Target GP</div>
+                <div className="font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white mt-0.5">
+                  {formatCompactIDR(postPreviewStats.totalGp)}
+                </div>
+                <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400">
+                  Inc-PPN: {formatCompactIDR(postPreviewStats.totalNs)}
+                </div>
+              </div>
+              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/50 dark:bg-slate-800/60 p-2.5">
+                <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">Target GM%</div>
+                <div className="font-mono-num text-base font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  {formatPercent(postPreviewStats.gmPct, false, 1)}
+                </div>
+                <div className="text-[10px] text-[#7A6A22] dark:text-slate-400">
+                  Mode: {activeSourceMode === 'manual-import' ? 'Import Manual' : 'Generate'}
+                </div>
+              </div>
+            </div>
+
+            {/* Modules Synced List */}
+            <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 p-3 space-y-1.5 text-xs">
+              <div className="font-bold text-[#5C4E0E] dark:text-white">
+                Menu &amp; Data yang Otomatis Diperbarui:
+              </div>
+              <ul className="space-y-1 text-[11px] text-[#6B5D1E] dark:text-slate-300">
+                <li className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    <strong>Report › Sales Perform</strong> — Target MTD/YTD NS, GP, GM% &amp; %ACH
+                    periode {formatPeriodLabel(periodKey)}.
+                  </span>
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    <strong>Report › Sales Perform › Detail Sales</strong> — Target per Dept, Sub
+                    Dept, Category, Subcategory &amp; Item.
+                  </span>
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    <strong>Report › Sales › SPD / STD / APC</strong> — Target Daily SPD &amp; STD
+                    per Outlet sesuai periode {formatPeriodLabel(periodKey)}.
+                  </span>
+                </li>
+                <li className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    <strong>Target › Master Target &amp; Merchandise › Simulasi Harga</strong> —
+                    Budget bulanan &amp; Target Qty tersinkron ke database.
+                  </span>
+                </li>
+              </ul>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E8E2CC] dark:border-slate-800">
+              <button
+                type="button"
+                disabled={isPosting}
+                onClick={() => setShowPostModal(false)}
+                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isPosting || postPreviewStats.totalSku === 0}
+                onClick={() => void handleConfirmPostTarget()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {isPosting ? 'Memposting...' : `Posting Target ${formatPeriodLabel(periodKey)}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
