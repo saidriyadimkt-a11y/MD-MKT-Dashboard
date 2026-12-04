@@ -15,7 +15,7 @@ firebase-applet-config.json
 
 # Backups, SQL dumps & Runtime Local Data
 backups/
-data/
+/data/
 *.backup
 *.bak
 *.sql
