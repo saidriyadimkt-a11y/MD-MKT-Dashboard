@@ -517,6 +517,39 @@ export const MarketplaceReportSalesView: React.FC = () => {
         setProgress(70);
         const saveRes = await writeMarketplaceSalesDataset(working);
         setDataset(working);
+
+        // Auto-sync active date range & channel filter so newly uploaded records immediately appear in the report tables
+        const importedChannels = new Set<MarketplaceChannel>();
+        let importedMinISO = '';
+        let importedMaxISO = '';
+        for (const pv of importPreviews) {
+          for (const d of pv.dailyRecords) {
+            importedChannels.add(d.channel);
+            if (!importedMinISO || d.dateISO < importedMinISO) importedMinISO = d.dateISO;
+            if (!importedMaxISO || d.dateISO > importedMaxISO) importedMaxISO = d.dateISO;
+          }
+        }
+        if (importedMaxISO) {
+          const isOutsideCurrentRange =
+            importedMaxISO < startDateISO || importedMinISO > endDateISO;
+          const isNewerThanCurrentEnd = importedMaxISO > endDateISO;
+          if (isOutsideCurrentRange || isNewerThanCurrentEnd) {
+            const yr = importedMaxISO.slice(0, 4);
+            setEndDateISO(importedMaxISO);
+            setStartDateISO(`${yr}-01-01`);
+            setPeriodPreset('ytd');
+          }
+        }
+        if (importedChannels.size > 0 && channelFilter !== 'all') {
+          if (importedChannels.size > 1 || !importedChannels.has(channelFilter)) {
+            setChannelFilter(
+              importedChannels.size === 1 ? Array.from(importedChannels)[0] : 'all'
+            );
+          }
+        }
+        setTableSearch('');
+        setPage(1);
+
         setImportPreviews([]);
         setShowImportModal(false);
         setProgress(100);

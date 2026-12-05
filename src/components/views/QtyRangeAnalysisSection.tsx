@@ -157,7 +157,7 @@ export const QtyRangeAnalysisSection: React.FC = () => {
   const isMultiBranchEffective = parseSelectedBranchIds(effectiveBranchId).length > 1;
 
   const isSingleBranchRestricted =
-    Boolean(currentUser?.permissions.allowedBranchIds.length) && branches.length === 1;
+    Boolean(currentUser?.permissions?.allowedBranchIds?.length) && branches.length === 1;
 
   // Row Group Expand/Collapse state (KURMA & NON KURMA)
   const [expandedGroups, setExpandedGroups] = useState<Record<QtyGroupId, boolean>>({
@@ -987,7 +987,7 @@ export const QtyRangeAnalysisSection: React.FC = () => {
             >
               {!isSingleBranchRestricted && (
                 <option value="all">
-                  {currentUser?.permissions.allowedBranchIds.length
+                  {currentUser?.permissions?.allowedBranchIds?.length
                     ? `Semua Akses (${branches.length} Toko)`
                     : 'Semua Toko'}
                 </option>

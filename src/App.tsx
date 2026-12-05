@@ -460,8 +460,6 @@ const DashboardShell: React.FC = () => {
         <div className="flex-1 flex min-w-0">
           <Sidebar
             desktopOpen={desktopSidebarOpen}
-            onToggleDesktop={() => setDesktopSidebarOpen((prev) => !prev)}
-            onExpandDesktop={() => setDesktopSidebarOpen(true)}
             mobileOpen={mobileMenuOpen}
             onCloseMobile={() => setMobileMenuOpen(false)}
           />

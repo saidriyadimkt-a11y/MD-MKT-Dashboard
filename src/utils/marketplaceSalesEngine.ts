@@ -874,6 +874,153 @@ function emptyDailyShell(channel: MarketplaceChannel, dateISO: string): Marketpl
 
 // ==================== 1. AUTO-PARSER SHOPEE (*.shopee-shop-stats.*.xlsx & INCOME) ====================
 
+/**
+ * Detects the Shopee Seller Center "Laporan Penghasilan" detailed Order/SKU table header row
+ * anywhere in a sheet (works for both multi-sheet .xlsx exports and combined single-sheet .csv files).
+ */
+function findShopeeIncomeDetailHeaderRow(rows: unknown[][]): number {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (!Array.isArray(row) || row.length < 8) continue;
+    const hNorm = row.map(normColHeader);
+    const hasOrderNo = hNorm.some(
+      (c) => c === 'no pesanan' || c === 'order id' || c === 'order sn'
+    );
+    if (!hasOrderNo) continue;
+    const hasViewOrRelease = hNorm.some(
+      (c) =>
+        c === 'lihat berdasarkan' ||
+        c === 'view by' ||
+        c.includes('tanggal dana dilepaskan') ||
+        c.includes('waktu dana dilepaskan') ||
+        c.includes('payout completed date')
+    );
+    const hasIncomeMetric = hNorm.some(
+      (c) =>
+        c === 'total penghasilan' ||
+        c === 'harga produk' ||
+        c.includes('biaya administrasi') ||
+        c.includes('total released amount')
+    );
+    if (hasViewOrRelease && hasIncomeMetric) {
+      return r;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Fallback parser for summary-only Shopee "Laporan Penghasilan" (Ringkasan Penghasilan) sheet
+ * when no order-level detail table exists in the workbook.
+ */
+function tryParseShopeeIncomeSummaryFallback(
+  sheets: Array<{ sheetName: string; rows: unknown[][] }>
+): {
+  dateISO: string;
+  netSales: number;
+  adminFee: number;
+  shippingServiceFee: number;
+  promoVoucherFee: number;
+  adsFee: number;
+  otherFee: number;
+  netSettlement: number;
+  sheetName: string;
+} | null {
+  for (const sheet of sheets) {
+    const rows = sheet.rows;
+    if (!Array.isArray(rows) || rows.length < 5) continue;
+    let isSummary = false;
+    let startISO = '';
+    let endISO = '';
+    let totalPendapatan = 0;
+    let hargaAsliProduk = 0;
+    let totalDilepas = 0;
+    let adminFee = 0;
+    let biayaProses = 0;
+    let biayaXtra = 0;
+    let biayaLayanan = 0;
+    let biayaPromosi = 0;
+    let biayaLainnya = 0;
+    let pajak = 0;
+    let voucherSubsidi = 0;
+    let totalOngkir = 0;
+
+    const firstNumericAfter = (row: unknown[], startIdx: number): number => {
+      for (let c = row.length - 1; c >= startIdx; c--) {
+        const raw = String(row[c] ?? '').trim();
+        if (!raw || raw === '-' || raw === '—') continue;
+        const n = parseMarketplaceNumber(row[c]);
+        if (Number.isFinite(n) && (n !== 0 || /^-?0([.,]0+)?$/.test(raw))) return n;
+      }
+      return 0;
+    };
+
+    const scanLimit = Math.min(rows.length, 80);
+    for (let r = 0; r < scanLimit; r++) {
+      const row = rows[r];
+      if (!Array.isArray(row)) continue;
+      const c0 = normColHeader(row[0]);
+      const c1 = normColHeader(row[1]);
+      if (c0.includes('laporan penghasilan') || c0.includes('ringkasan penghasilan')) {
+        isSummary = true;
+      }
+      if (c0 === 'dari' || c0 === 'from') {
+        const d = parseMarketplaceDateISO(row[1]);
+        if (d) startISO = d;
+      } else if (c0 === 'ke' || c0 === 'to' || c0 === 'sampai') {
+        const d = parseMarketplaceDateISO(row[1]);
+        if (d) endISO = d;
+      }
+
+      if (c0.includes('1 total pendapatan') || c0 === 'total pendapatan') {
+        totalPendapatan = firstNumericAfter(row, 1);
+      } else if (c1 === 'harga asli produk') {
+        hargaAsliProduk = firstNumericAfter(row, 2);
+      } else if (c0.includes('voucher subsidi') || c0 === 'voucher & subsidi') {
+        const v = firstNumericAfter(row, 1);
+        if (v < 0) voucherSubsidi = Math.abs(v);
+      } else if (c0 === 'total biaya pengiriman') {
+        const v = firstNumericAfter(row, 1);
+        if (v < 0) totalOngkir = Math.abs(v);
+      } else if (c1 === 'biaya administrasi') {
+        adminFee = Math.abs(firstNumericAfter(row, 2));
+      } else if (c1 === 'biaya proses pesanan') {
+        biayaProses = Math.abs(firstNumericAfter(row, 2));
+      } else if (c0 === 'biaya gratis ongkir xtra') {
+        biayaXtra = Math.abs(firstNumericAfter(row, 1));
+      } else if (c0 === 'biaya layanan') {
+        biayaLayanan = Math.abs(firstNumericAfter(row, 1));
+      } else if (c0 === 'biaya promosi') {
+        biayaPromosi = Math.abs(firstNumericAfter(row, 1));
+      } else if (c0 === 'biaya lainnya') {
+        biayaLainnya = Math.abs(firstNumericAfter(row, 1));
+      } else if (c0 === 'pajak' || c1 === 'pph 22') {
+        const v = Math.abs(firstNumericAfter(row, c0 === 'pajak' ? 1 : 2));
+        if (v > pajak) pajak = v;
+      } else if (c0.includes('3 total yang dilepas') || c0 === 'total yang dilepas') {
+        totalDilepas = firstNumericAfter(row, 1);
+      }
+    }
+
+    const salesVal = totalPendapatan > 0 ? totalPendapatan : hargaAsliProduk;
+    const anchorDate = endISO || startISO;
+    if (isSummary && anchorDate && (salesVal > 0 || totalDilepas > 0)) {
+      return {
+        dateISO: anchorDate,
+        netSales: salesVal,
+        adminFee,
+        shippingServiceFee: biayaXtra + biayaLayanan + totalOngkir,
+        promoVoucherFee: voucherSubsidi,
+        adsFee: biayaPromosi,
+        otherFee: biayaProses + biayaLainnya + pajak,
+        netSettlement: totalDilepas,
+        sheetName: `${sheet.sheetName} (Ringkasan Penghasilan)`,
+      };
+    }
+  }
+  return null;
+}
+
 export function parseShopeeExportSheets(
   sheets: Array<{ sheetName: string; rows: unknown[][] }>,
   fileName: string
@@ -883,6 +1030,8 @@ export function parseShopeeExportSheets(
   const contentMap = new Map<string, MarketplaceContentRecord>();
   const detectedSheets: string[] = [];
   let hasIncomeStatementCosts = false;
+  const shopStatsSalesDays = new Set<string>();
+  let hasShopStatsSkuSheet = false;
 
   const ensureDay = (dateISO: string) => {
     let rec = dailyMap.get(dateISO);
@@ -901,6 +1050,7 @@ export function parseShopeeExportSheets(
   }
 
   let aggregateSources: MarketplaceTrafficSources | null = null;
+  let parsedDetailedIncomeSheet = false;
 
   for (const sheet of sheets) {
     const sLower = sheet.sheetName.trim().toLowerCase();
@@ -950,6 +1100,7 @@ export function parseShopeeExportSheets(
           const dateISO = parseMarketplaceDateISO(idxDate >= 0 ? row[idxDate] : row[0]);
           if (!dateISO) continue;
           if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
+          shopStatsSalesDays.add(dateISO);
 
           const rec = ensureDay(dateISO);
           const salesVal = idxSales >= 0 ? parseMarketplaceNumber(row[idxSales]) : 0;
@@ -1112,6 +1263,7 @@ export function parseShopeeExportSheets(
       const hRowIdx = findHeaderRowIndex(rows, ['kode produk', 'penjualan', 'produk']);
       if (hRowIdx >= 0) {
         detectedSheets.push(sheet.sheetName);
+        hasShopStatsSkuSheet = true;
         const hNorm = rows[hRowIdx].map(normColHeader);
         const isPaidSku = !sLower.includes('pesanan dibuat');
         const idxCode = findColIdx(hNorm, ['kode produk', 'sku', 'item code', 'product id']);
@@ -1193,8 +1345,8 @@ export function parseShopeeExportSheets(
             });
           }
         }
+        continue;
       }
-      continue;
     }
 
     // D. Content sheets: "Kontribusi Livestream", "Kontribusi Video", "Kontribusi Affiliate"
@@ -1259,23 +1411,345 @@ export function parseShopeeExportSheets(
             revenue: rev,
           });
         }
+        continue;
+      }
+    }
+
+    // E1. NEW Shopee Seller Center "Laporan Penghasilan" detailed Order + SKU table
+    // Detected by header content anywhere in the sheet (works for multi-sheet .xlsx AND single-sheet .csv!)
+    const detailedIncomeHeaderIdx = findShopeeIncomeDetailHeaderRow(rows);
+    if (detailedIncomeHeaderIdx >= 0) {
+      const hNorm = rows[detailedIncomeHeaderIdx].map(normColHeader);
+      const idxViewBy = findColIdx(hNorm, ['lihat berdasarkan', 'view by']);
+      const idxOrderNo = findColIdx(hNorm, ['no pesanan', 'order id', 'order sn']);
+      const idxProductId = findColIdx(hNorm, ['id produk', 'product id', 'kode produk']);
+      const idxProductName = findColIdx(hNorm, ['nama produk', 'product name']);
+      const idxReleaseDate = findColIdx(hNorm, [
+        'tanggal dana dilepaskan',
+        'waktu dana dilepaskan',
+        'payout completed date',
+        'tanggal selesai',
+        'waktu pesanan selesai',
+      ]);
+      const idxOrderDate = findColIdx(hNorm, [
+        'waktu pesanan dibuat',
+        'tanggal pesanan dibuat',
+        'tanggal pesanan',
+        'order creation date',
+        'tanggal',
+        'date',
+      ]);
+      const idxSettle = findColIdx(hNorm, [
+        'total penghasilan',
+        'total released amount',
+        'dana dilepaskan',
+        'net settlement',
+        'dana cair',
+        'penghasilan bersih',
+      ]);
+      const idxProductPrice = findColIdx(hNorm, [
+        'harga produk',
+        'harga asli produk',
+        'harga asli',
+        'merchandise subtotal',
+        'net sales',
+        'penjualan',
+      ]);
+      const idxRefund = findColIdx(hNorm, [
+        'jumlah pengembalian dana ke pembeli',
+        'pengembalian dana ke pembeli',
+        'buyer refund',
+      ]);
+      const idxBuyerUser = findColIdx(hNorm, ['username pembeli', 'buyer username']);
+
+      // Shipping flow columns (net shipping shortfall only; NEVER count Shopee's Gratis Ongkir subsidy as seller fee)
+      const shippingFlowCols = hNorm
+        .map((h, i) => ({ h, i }))
+        .filter(
+          ({ h }) =>
+            h === 'ongkir dibayar pembeli' ||
+            h === 'ongkos kirim yang dibayarkan ke jasa kirim' ||
+            h === 'ongkir yang diteruskan oleh shopee ke jasa kirim' ||
+            h === 'potongan ongkos kirim dari jasa kirim' ||
+            h === 'diskon ongkir ditanggung jasa kirim' ||
+            h === 'gratis ongkir dari shopee' ||
+            h === 'ongkos kirim pengembalian barang' ||
+            h === 'return to seller fee' ||
+            h === 'kembali ke biaya pengiriman pengirim' ||
+            h === 'pengembalian biaya kirim'
+        )
+        .map((x) => x.i);
+
+      // Mutually exclusive fee column buckets matching Shopee's "Ringkasan Penghasilan"
+      const usedFeeCols = new Set<number>(shippingFlowCols);
+      const pickCols = (pred: (h: string) => boolean): number[] => {
+        const res: number[] = [];
+        hNorm.forEach((h, i) => {
+          if (usedFeeCols.has(i) || !h) return;
+          if (pred(h)) {
+            usedFeeCols.add(i);
+            res.push(i);
+          }
+        });
+        return res;
+      };
+
+      const idxAdminCols = pickCols(
+        (h) =>
+          h.includes('biaya administrasi') ||
+          h.includes('biaya admin') ||
+          h === 'admin fee' ||
+          h === 'commission fee' ||
+          (h === 'komisi' && !h.includes('ams') && !h.includes('afiliasi'))
+      );
+      const idxShipServiceCols = pickCols(
+        (h) =>
+          h.includes('biaya gratis ongkir xtra') ||
+          h.includes('biaya layanan') ||
+          h.includes('cashback xtra') ||
+          h.includes('biaya program') ||
+          h === 'service fee'
+      );
+      const idxPromoCols = pickCols(
+        (h) =>
+          h.includes('voucher disponsor oleh penjual') ||
+          h.includes('voucher ditanggung penjual') ||
+          h.includes('voucher penjual') ||
+          h.includes('voucher co fund disponsor oleh penjual') ||
+          h.includes('cashback koin disponsori penjual') ||
+          h.includes('cashback koin co fund disponsori penjual') ||
+          h.includes('koin ditanggung penjual') ||
+          h.includes('promo gratis ongkir dari penjual') ||
+          h.includes('promo penjual') ||
+          h.includes('diskon penjual') ||
+          h.includes('biaya promo') ||
+          h === 'seller voucher'
+      );
+      const idxAdsCols = pickCols(
+        (h) =>
+          h.includes('biaya kampanye') ||
+          h.includes('biaya komisi ams') ||
+          h.includes('biaya isi saldo otomatis') ||
+          h.includes('biaya iklan') ||
+          h.includes('biaya ams') ||
+          h.includes('ads spend') ||
+          h === 'iklan' ||
+          h === 'ads'
+      );
+      const idxOtherCols = pickCols(
+        (h) =>
+          h.includes('biaya proses pesanan') ||
+          h.includes('biaya transaksi') ||
+          h.includes('biaya pembayaran') ||
+          h === 'premi' ||
+          h === 'fbs fee' ||
+          h === 'pph 22' ||
+          h.startsWith('pph ') ||
+          h.includes('biaya lainnya') ||
+          h.includes('komisi afiliasi') ||
+          h === 'other fee'
+      );
+
+      // Determine whether this table has explicit Order-level summary rows alongside Sku rows
+      let hasOrderLevelRows = false;
+      if (idxViewBy >= 0) {
+        for (let r = detailedIncomeHeaderIdx + 1; r < rows.length; r++) {
+          const v = String(rows[r]?.[idxViewBy] ?? '').trim().toLowerCase();
+          if (v === 'order' || v === 'pesanan') {
+            hasOrderLevelRows = true;
+            break;
+          }
+        }
+      }
+
+      const orderBuyerMap = new Map<string, string>();
+      const dailyOrdersSeen = new Map<string, Set<string>>();
+      const dailyBuyersSeen = new Map<string, Set<string>>();
+      const incomeSkuAgg = new Map<
+        string,
+        {
+          periodKey: string;
+          skuCode: string;
+          productName: string;
+          grossSales: number;
+          netSales: number;
+          qtyLines: number;
+          orders: Set<string>;
+          buyers: Set<string>;
+        }
+      >();
+
+      const sumFeeOutflow = (row: unknown[], cols: number[]) =>
+        cols.reduce((acc, ci) => {
+          const v = parseMarketplaceNumber(row[ci]);
+          // Fees in Shopee Income are negative numbers (or positive magnitudes in some exports)
+          return acc + Math.abs(v);
+        }, 0);
+
+      let importedOrderCount = 0;
+
+      for (let r = detailedIncomeHeaderIdx + 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row) || row.length < 6) continue;
+
+        const viewBy = idxViewBy >= 0 ? String(row[idxViewBy] ?? '').trim().toLowerCase() : '';
+        const isOrderRow =
+          !hasOrderLevelRows || viewBy === 'order' || viewBy === 'pesanan' || viewBy === '';
+        const isSkuRow = viewBy === 'sku';
+
+        const orderNo = idxOrderNo >= 0 ? String(row[idxOrderNo] ?? '').trim() : '';
+        if (!orderNo || orderNo === '-' || orderNo.toLowerCase().includes('no. pesanan')) continue;
+
+        const dateISO =
+          parseMarketplaceDateISO(idxReleaseDate >= 0 ? row[idxReleaseDate] : null) ??
+          parseMarketplaceDateISO(idxOrderDate >= 0 ? row[idxOrderDate] : null);
+        if (!dateISO) continue;
+        if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
+
+        const hargaProduk = idxProductPrice >= 0 ? Math.max(0, parseMarketplaceNumber(row[idxProductPrice])) : 0;
+        const refundAmt = idxRefund >= 0 ? Math.abs(parseMarketplaceNumber(row[idxRefund])) : 0;
+        const netOrderSales = Math.max(0, hargaProduk - refundAmt);
+        const buyerUser = idxBuyerUser >= 0 ? String(row[idxBuyerUser] ?? '').trim() : '';
+
+        if (isOrderRow) {
+          if (buyerUser && buyerUser !== '-') {
+            orderBuyerMap.set(orderNo, buyerUser);
+          }
+
+          const rec = ensureDay(dateISO);
+          rec.costs.hasImportedCosts = true;
+          hasIncomeStatementCosts = true;
+          importedOrderCount++;
+
+          const adminVal = sumFeeOutflow(row, idxAdminCols);
+          const xtraServiceVal = sumFeeOutflow(row, idxShipServiceCols);
+          const netShipFlow = shippingFlowCols.reduce(
+            (acc, ci) => acc + parseMarketplaceNumber(row[ci]),
+            0
+          );
+          const shipShortfall = netShipFlow < 0 ? Math.abs(netShipFlow) : 0;
+          const promoVal = sumFeeOutflow(row, idxPromoCols);
+          const adsVal = sumFeeOutflow(row, idxAdsCols);
+          const otherVal = sumFeeOutflow(row, idxOtherCols);
+          const settleVal = idxSettle >= 0 ? parseMarketplaceNumber(row[idxSettle]) : 0;
+
+          rec.costs.adminFee += adminVal;
+          rec.costs.shippingServiceFee += xtraServiceVal + shipShortfall;
+          rec.costs.promoVoucherFee += promoVal;
+          rec.costs.adsFee += adsVal;
+          rec.costs.otherFee += otherVal;
+          if (idxSettle >= 0) {
+            rec.costs.netSettlement += settleVal;
+          }
+
+          if (!shopStatsSalesDays.has(dateISO)) {
+            rec.grossSales += hargaProduk;
+            rec.netSales += netOrderSales;
+            if (refundAmt > 0) {
+              rec.returnedSales += refundAmt;
+              rec.returnedOrders += 1;
+            }
+            let ordSet = dailyOrdersSeen.get(dateISO);
+            if (!ordSet) {
+              ordSet = new Set<string>();
+              dailyOrdersSeen.set(dateISO, ordSet);
+            }
+            ordSet.add(orderNo);
+            rec.paidOrders = ordSet.size;
+            rec.grossOrders = ordSet.size;
+
+            if (buyerUser && buyerUser !== '-') {
+              let bSet = dailyBuyersSeen.get(dateISO);
+              if (!bSet) {
+                bSet = new Set<string>();
+                dailyBuyersSeen.set(dateISO, bSet);
+              }
+              bSet.add(buyerUser);
+              rec.buyers = bSet.size;
+            }
+          }
+        }
+
+        if (isSkuRow && !hasShopStatsSkuSheet) {
+          const prodId = idxProductId >= 0 ? String(row[idxProductId] ?? '').trim() : '';
+          const prodName = idxProductName >= 0 ? String(row[idxProductName] ?? '').trim() : '';
+          if ((prodId && prodId !== '-') || (prodName && prodName !== '-')) {
+            const skuCode = prodId && prodId !== '-' ? prodId : prodName.slice(0, 24);
+            const periodKey = dateISO.slice(0, 7);
+            const skuKey = `shopee::${periodKey}::${skuCode}`;
+            let agg = incomeSkuAgg.get(skuKey);
+            if (!agg) {
+              agg = {
+                periodKey,
+                skuCode,
+                productName: prodName && prodName !== '-' ? prodName : skuCode,
+                grossSales: 0,
+                netSales: 0,
+                qtyLines: 0,
+                orders: new Set<string>(),
+                buyers: new Set<string>(),
+              };
+              incomeSkuAgg.set(skuKey, agg);
+            }
+            agg.grossSales += hargaProduk;
+            agg.netSales += netOrderSales;
+            agg.qtyLines += 1;
+            agg.orders.add(orderNo);
+            const parentBuyer = orderBuyerMap.get(orderNo) || buyerUser;
+            if (parentBuyer && parentBuyer !== '-') agg.buyers.add(parentBuyer);
+          }
+        }
+      }
+
+      if (importedOrderCount > 0) {
+        parsedDetailedIncomeSheet = true;
+        detectedSheets.push(`${sheet.sheetName} (Laporan Penghasilan: ${importedOrderCount} order)`);
+
+        if (!hasShopStatsSkuSheet && incomeSkuAgg.size > 0) {
+          incomeSkuAgg.forEach((agg, skuKey) => {
+            if (skuMap.has(skuKey)) return;
+            const ordCount = Math.max(1, agg.orders.size);
+            skuMap.set(skuKey, {
+              id: skuKey,
+              channel: 'shopee',
+              periodKey: agg.periodKey,
+              dateISO: `${agg.periodKey}-15`,
+              skuCode: agg.skuCode,
+              productName: agg.productName,
+              status: 'Normal',
+              grossSales: Math.round(agg.grossSales),
+              netSales: Math.round(agg.netSales),
+              qtySold: Math.max(agg.qtyLines, ordCount),
+              orders: ordCount,
+              views: 0,
+              clicks: 0,
+              ctrPct: 0,
+              conversionRatePct: 0,
+              avgOrderValue: Math.round(agg.netSales / ordCount),
+              buyers: Math.max(agg.buyers.size, ordCount),
+            });
+          });
+        }
       }
       continue;
     }
 
-    // E. Shopee Income Statement / Laporan Penghasilan (Income.released.*.xlsx — Admin, Layanan/XTRA, Biaya Proses, Voucher, Iklan, Dana Dilepaskan)
+    // E2. Legacy Shopee Income Statement / Laporan Penghasilan (older format without Lihat berdasarkan/No. Pesanan)
     if (
-      sLower.includes('income') ||
-      sLower.includes('penghasilan') ||
-      sLower.includes('settlement') ||
-      sLower.includes('keuangan') ||
-      sLower.includes('dana') ||
-      sLower.includes('biaya') ||
-      sLower.includes('fee') ||
-      sLower.includes('rincian') ||
-      sLower === 'pesanan' ||
-      sLower === 'order' ||
-      sLower === 'orders'
+      !sLower.includes('penyesuaian') &&
+      !sLower.includes('adjustment') &&
+      !sLower.includes('ongkir') &&
+      (sLower.includes('income') ||
+        sLower.includes('penghasilan') ||
+        sLower.includes('settlement') ||
+        sLower.includes('keuangan') ||
+        sLower.includes('dana') ||
+        sLower.includes('biaya') ||
+        sLower.includes('fee') ||
+        sLower.includes('rincian') ||
+        sLower === 'pesanan' ||
+        sLower === 'order' ||
+        sLower === 'orders')
     ) {
       const hRowIdx = findHeaderRowIndex(
         rows,
@@ -1293,6 +1767,10 @@ export function parseShopeeExportSheets(
       );
       if (hRowIdx >= 0) {
         const hNorm = rows[hRowIdx].map(normColHeader);
+        const isAdjustmentTable = hNorm.some(
+          (h) => h.includes('alasan penyesuaian') || h.includes('tipe penyesuaian') || h.includes('biaya penyesuaian')
+        );
+        if (isAdjustmentTable) continue;
         const idxDate = findColIdx(hNorm, [
           'tanggal dana dilepaskan',
           'waktu dana dilepaskan',
@@ -1321,7 +1799,8 @@ export function parseShopeeExportSheets(
           .filter(
             ({ h }) =>
               h.includes('biaya layanan') ||
-              h.includes('gratis ongkir') ||
+              h.includes('biaya gratis ongkir xtra') ||
+              (h.includes('gratis ongkir') && !h.includes('dari shopee') && !h.includes('promo gratis ongkir')) ||
               h.includes('cashback xtra') ||
               h.includes('biaya program') ||
               h.includes('biaya ongkir') ||
@@ -1333,17 +1812,27 @@ export function parseShopeeExportSheets(
           .filter(
             ({ h }) =>
               h.includes('voucher ditanggung penjual') ||
+              h.includes('voucher disponsor oleh penjual') ||
               h.includes('voucher penjual') ||
               h.includes('promo penjual') ||
               h.includes('diskon penjual') ||
               h.includes('biaya promo') ||
               h.includes('koin ditanggung penjual') ||
+              h.includes('cashback koin disponsori penjual') ||
               h === 'voucher'
           )
           .map((x) => x.i);
         const idxAdsCols = hNorm
           .map((h, i) => ({ h, i }))
-          .filter(({ h }) => h.includes('biaya iklan') || h.includes('ads spend') || h === 'iklan' || h === 'ads')
+          .filter(
+            ({ h }) =>
+              h.includes('biaya iklan') ||
+              h.includes('biaya kampanye') ||
+              h.includes('biaya komisi ams') ||
+              h.includes('ads spend') ||
+              h === 'iklan' ||
+              h === 'ads'
+          )
           .map((x) => x.i);
         const idxOtherCols = hNorm
           .map((h, i) => ({ h, i }))
@@ -1355,6 +1844,7 @@ export function parseShopeeExportSheets(
               h.includes('biaya lainnya') ||
               h.includes('biaya ams') ||
               h.includes('komisi afiliasi') ||
+              h === 'pph 22' ||
               h.includes('penyesuaian')
           )
           .map((x) => x.i);
@@ -1366,6 +1856,7 @@ export function parseShopeeExportSheets(
           'penghasilan bersih',
         ]);
         const idxSales = findColIdx(hNorm, [
+          'harga produk',
           'harga asli produk',
           'harga asli',
           'total pembayaran pembeli',
@@ -1382,7 +1873,7 @@ export function parseShopeeExportSheets(
           idxOtherCols.length > 0 ||
           idxSettle >= 0;
 
-        if (hasAnyCostCol) {
+        if (hasAnyCostCol && idxDate >= 0) {
           detectedSheets.push(sheet.sheetName);
           hasIncomeStatementCosts = true;
           const sumColsAbs = (row: unknown[], cols: number[]) =>
@@ -1391,7 +1882,7 @@ export function parseShopeeExportSheets(
           for (let r = hRowIdx + 1; r < rows.length; r++) {
             const row = rows[r];
             if (!Array.isArray(row)) continue;
-            const dateISO = parseMarketplaceDateISO(idxDate >= 0 ? row[idxDate] : row[0]);
+            const dateISO = parseMarketplaceDateISO(row[idxDate]);
             if (!dateISO) continue;
             if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
             const rec = ensureDay(dateISO);
@@ -1404,12 +1895,34 @@ export function parseShopeeExportSheets(
             if (idxSettle >= 0) {
               rec.costs.netSettlement += parseMarketplaceNumber(row[idxSettle]);
             }
-            if (idxSales >= 0 && rec.netSales === 0) {
+            if (idxSales >= 0 && !shopStatsSalesDays.has(dateISO)) {
               rec.netSales += parseMarketplaceNumber(row[idxSales]);
             }
           }
         }
       }
+    }
+  }
+
+  // Fallback: if workbook only contained the "Ringkasan Penghasilan" summary sheet without detailed order rows
+  if (!parsedDetailedIncomeSheet && dailyMap.size === 0) {
+    const summaryFallback = tryParseShopeeIncomeSummaryFallback(sheets);
+    if (summaryFallback) {
+      hasIncomeStatementCosts = true;
+      detectedSheets.push(summaryFallback.sheetName);
+      anchorDateISO = summaryFallback.dateISO;
+      const rec = ensureDay(summaryFallback.dateISO);
+      rec.netSales = summaryFallback.netSales;
+      rec.grossSales = summaryFallback.netSales;
+      rec.costs = {
+        adminFee: summaryFallback.adminFee,
+        shippingServiceFee: summaryFallback.shippingServiceFee,
+        promoVoucherFee: summaryFallback.promoVoucherFee,
+        adsFee: summaryFallback.adsFee,
+        otherFee: summaryFallback.otherFee,
+        netSettlement: summaryFallback.netSettlement,
+        hasImportedCosts: true,
+      };
     }
   }
 
@@ -1481,6 +1994,49 @@ export function parseShopeeExportSheets(
 
 // ==================== 2. AUTO-PARSER TOKOPEDIA & TIKTOK SHOP SELLER CENTER ====================
 
+/**
+ * Detects the unified TikTok Shop & Tokopedia Seller Center Order Settlement / Finance export header
+ * (e.g. "ID Pesanan/Penyesuaian", "Jenis transaksi", "Waktu pembayaran pesanan",
+ * "Jumlah penyelesaian pembayaran", "Total Pendapatan", "Total Biaya", "Biaya komisi platform", ...).
+ */
+function findTokopediaTikTokSettlementHeaderRow(rows: unknown[][]): number {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    if (!Array.isArray(row) || row.length < 6) continue;
+    const hNorm = row.map(normColHeader);
+    const hasOrderId = hNorm.some(
+      (c) =>
+        c === 'id pesanan penyesuaian' ||
+        c === 'order adjustment id' ||
+        c === 'id pesanan' ||
+        c === 'order id'
+    );
+    if (!hasOrderId) continue;
+    const hasDateCol = hNorm.some(
+      (c) =>
+        c.includes('waktu pembayaran pesanan') ||
+        c.includes('waktu penyelesaian pesanan') ||
+        c.includes('waktu pesanan dibuat') ||
+        c.includes('order settled time') ||
+        c.includes('order created time') ||
+        c.includes('settlement time')
+    );
+    const hasSettlementMetric = hNorm.some(
+      (c) =>
+        c.includes('jumlah penyelesaian pembayaran') ||
+        c.includes('total settlement amount') ||
+        c === 'total pendapatan' ||
+        c === 'total revenue' ||
+        c.includes('biaya komisi platform') ||
+        c === 'total biaya'
+    );
+    if (hasDateCol && hasSettlementMetric) {
+      return r;
+    }
+  }
+  return -1;
+}
+
 export function parseTokopediaTikTokSheets(
   sheets: Array<{ sheetName: string; rows: unknown[][] }>,
   channel: 'tokopedia' | 'tiktok',
@@ -1492,12 +2048,14 @@ export function parseTokopediaTikTokSheets(
   const detectedSheets: string[] = [];
   let hasIncomeStatementCosts = false;
   let anchorDateISO = '';
+  const dataCompassSalesDays = new Set<string>();
 
-  const ensureDay = (dateISO: string) => {
-    let rec = dailyMap.get(dateISO);
+  const ensureDay = (dateISO: string, rowChannel: MarketplaceChannel = channel) => {
+    const key = `${rowChannel}::${dateISO}`;
+    let rec = dailyMap.get(key);
     if (!rec) {
-      rec = emptyDailyShell(channel, dateISO);
-      dailyMap.set(dateISO, rec);
+      rec = emptyDailyShell(rowChannel, dateISO);
+      dailyMap.set(key, rec);
     }
     return rec;
   };
@@ -1506,6 +2064,312 @@ export function parseTokopediaTikTokSheets(
     const sLower = sheet.sheetName.trim().toLowerCase();
     const rows = sheet.rows;
     if (!rows || rows.length < 2) continue;
+
+    // 0. NEW Unified TikTok Shop & Tokopedia Seller Center Settlement / Finance Export
+    const settlementHeaderIdx = findTokopediaTikTokSettlementHeaderRow(rows);
+    if (settlementHeaderIdx >= 0) {
+      const hNorm = rows[settlementHeaderIdx].map(normColHeader);
+      const idxOrderId = findColIdx(hNorm, [
+        'id pesanan penyesuaian',
+        'order adjustment id',
+        'id pesanan',
+        'order id',
+      ]);
+      const idxTxType = findColIdx(hNorm, ['jenis transaksi', 'type', 'transaction type']);
+      const idxSettleDate = findColIdx(hNorm, [
+        'waktu penyelesaian pesanan',
+        'order settled time',
+        'settlement time',
+      ]);
+      const idxPayDate = findColIdx(hNorm, [
+        'waktu pembayaran pesanan',
+        'waktu pesanan dibuat',
+        'order created time',
+        'order payment time',
+        'tanggal',
+        'date',
+      ]);
+      const idxSettlementAmt = findColIdx(hNorm, [
+        'jumlah penyelesaian pembayaran',
+        'total settlement amount',
+        'net settlement',
+      ]);
+      const idxTotalRevenue = findColIdx(hNorm, [
+        'total pendapatan',
+        'total revenue',
+        'subtotal setelah diskon penjual',
+        'subtotal after seller discounts',
+      ]);
+      const idxSubtotalBeforeDisc = findColIdx(hNorm, [
+        'subtotal sebelum diskon',
+        'subtotal before discounts',
+        'subtotal sebelum diskon penjual',
+      ]);
+      const idxRefundAfterDisc = findColIdx(hNorm, [
+        'total pengembalian dana setelah diskon',
+        'refund subtotal after seller discounts',
+      ]);
+      const idxTotalBiaya = findColIdx(hNorm, ['total biaya', 'total fees']);
+      const idxOrderSource = findColIdx(hNorm, ['sumber pesanan', 'order source']);
+
+      // Net shipping summary column (already equals sum of ALL ongkir sub-columns including Biaya layanan logistik)
+      const idxOngkirSummary = findColIdx(hNorm, ['ongkir', 'shipping fee', 'total shipping fee']);
+      const ongkirSubCols = hNorm
+        .map((h, i) => ({ h, i }))
+        .filter(
+          ({ h }) =>
+            h === 'ongkir yang ditalangi penyedia jasa logistik' ||
+            h === 'ongkir penggantian ditanggung pembeli' ||
+            h === 'ongkir penukaran ditanggung pembeli' ||
+            h === 'ongkir yang ditanggung platform' ||
+            h === 'ongkir yang ditanggung pembeli' ||
+            h === 'pengembalian ongkir yang dibayar pembeli' ||
+            h === 'ongkir pengembalian barang yang ditanggung pembeli' ||
+            h === 'subsidi ongkir' ||
+            h === 'biaya pengiriman sesuai jarak dari program horison' ||
+            h === 'biaya layanan logistik' ||
+            h === 'penggantian biaya asuransi' ||
+            h === 'actual shipping fee' ||
+            h === 'platform shipping fee discount' ||
+            h === 'customer shipping fee' ||
+            h === 'shipping fee subsidy'
+        )
+        .map((x) => x.i);
+
+      // Reserve non-fee, summary, and trailing reference columns so they are NEVER double-counted into fee buckets
+      const reservedCols = new Set<number>(
+        [
+          idxOrderId,
+          idxTxType,
+          idxSettleDate,
+          idxPayDate,
+          idxSettlementAmt,
+          idxTotalRevenue,
+          idxSubtotalBeforeDisc,
+          idxRefundAfterDisc,
+          idxTotalBiaya,
+          idxOrderSource,
+          idxOngkirSummary,
+          ...ongkirSubCols,
+        ].filter((i) => i >= 0)
+      );
+      hNorm.forEach((h, i) => {
+        if (
+          h === 'mata uang' ||
+          h === 'currency' ||
+          h === 'subtotal setelah diskon penjual' ||
+          h === 'diskon penjual' ||
+          h === 'total pengembalian dana sebelum diskon' ||
+          h === 'pengembalian dana diskon penjual' ||
+          h === 'jumlah penyesuaian' ||
+          h === 'id pesanan terkait' ||
+          h === 'pembayaran oleh pembeli' ||
+          h === 'pengembalian dana pembeli' ||
+          h.startsWith('diskon voucher') ||
+          h.startsWith('pengembalian dana diskon') ||
+          h === 'diskon platform' ||
+          h === 'diskon ongkir dari penjual' ||
+          h.includes('berat paket') ||
+          h === 'detail produk terjual'
+        ) {
+          reservedCols.add(i);
+        }
+      });
+
+      const pickCols = (pred: (h: string) => boolean): number[] => {
+        const res: number[] = [];
+        hNorm.forEach((h, i) => {
+          if (reservedCols.has(i) || !h) return;
+          if (pred(h)) {
+            reservedCols.add(i);
+            res.push(i);
+          }
+        });
+        return res;
+      };
+
+      const idxAdminCols = pickCols(
+        (h) =>
+          h.includes('biaya komisi platform') ||
+          h === 'komisi dinamis' ||
+          h.includes('dynamic commission') ||
+          h.includes('platform commission') ||
+          h.includes('biaya layanan mall') ||
+          h.includes('biaya layanan khusus platform') ||
+          h.includes('biaya layanan pre order') ||
+          h.includes('biaya layanan program eams') ||
+          h.includes('program layanan terkelola')
+      );
+
+      const idxShipServiceCols = pickCols(
+        (h) =>
+          h.includes('biaya layanan program bebas ongkir') ||
+          h.includes('biaya layanan program growth xtra') ||
+          h.includes('biaya layanan growth xtra') ||
+          h.includes('biaya layanan khusus live') ||
+          h.includes('biaya dilayani tokopedia') ||
+          h.includes('biaya penanganan dilayani tokopedia') ||
+          h.includes('ongkir pesanan gagal kirim') ||
+          h.includes('ongkir pengembalian barang karena kesalahan pembeli') ||
+          h.includes('shipping fee program') ||
+          h.includes('sfx')
+      );
+
+      const idxPromoCols = pickCols(
+        (h) =>
+          h.includes('brands crazy deal') ||
+          h.includes('flash sale') ||
+          h.includes('biaya sumber daya campaign') ||
+          h.includes('voucher gmv max') ||
+          h.includes('pajak penjualan atas voucher gmv max') ||
+          h.includes('campaign resource fee')
+      );
+
+      const idxAdsCols = pickCols(
+        (h) =>
+          h.includes('biaya iklan gmv max') ||
+          h.includes('biaya pemasaran autopilot') ||
+          h.includes('komisi afiliasi') ||
+          h.includes('komisi mitra afiliasi') ||
+          h.includes('komisi iklan toko') ||
+          h.includes('deposit komisi afiliasi') ||
+          h.includes('pengembalian dana komisi afiliasi') ||
+          h.includes('komisi mitra tiktok') ||
+          h.includes('affiliate commission') ||
+          h.includes('gmv max')
+      );
+
+      const idxOtherCols = pickCols(
+        (h) =>
+          h.includes('biaya pemrosesan pesanan') ||
+          h === 'biaya pembayaran' ||
+          h.includes('credit card installment') ||
+          h.includes('handling fee') ||
+          h.includes('biaya program paylater') ||
+          h.includes('pph pasal 22') ||
+          h.startsWith('pph ') ||
+          h.includes('biaya layanan penginstalan') ||
+          h.includes('biaya asuransi') ||
+          h.includes('biaya produk sesuai jarak') ||
+          h.includes('order processing fee') ||
+          h.includes('payment fee')
+      );
+
+      let importedTxCount = 0;
+      const countByChannel: Record<string, number> = {};
+
+      const sumSignedCols = (row: unknown[], cols: number[]) =>
+        cols.reduce((acc, ci) => acc + parseMarketplaceNumber(row[ci]), 0);
+
+      for (let r = settlementHeaderIdx + 1; r < rows.length; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row) || row.length < 5) continue;
+
+        const orderId = idxOrderId >= 0 ? String(row[idxOrderId] ?? '').trim() : '';
+        if (!orderId || orderId === '-' || orderId.toLowerCase().includes('id pesanan')) continue;
+
+        const dateISO =
+          parseMarketplaceDateISO(idxSettleDate >= 0 ? row[idxSettleDate] : null) ??
+          parseMarketplaceDateISO(idxPayDate >= 0 ? row[idxPayDate] : null);
+        if (!dateISO) continue;
+        if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
+
+        // Auto-route channel from "Sumber pesanan" column when present (TikTok Shop vs Tokopedia)
+        const sourceRaw =
+          idxOrderSource >= 0 ? String(row[idxOrderSource] ?? '').trim().toLowerCase() : '';
+        const rowChannel: 'tokopedia' | 'tiktok' = sourceRaw.includes('tokopedia')
+          ? 'tokopedia'
+          : sourceRaw.includes('tiktok')
+            ? 'tiktok'
+            : channel;
+
+        const txType = idxTxType >= 0 ? String(row[idxTxType] ?? '').trim().toLowerCase() : 'pesanan';
+        const isOrderTx =
+          !txType ||
+          txType.includes('pesanan') ||
+          txType.includes('order') ||
+          txType.includes('pengembalian') ||
+          txType.includes('refund');
+
+        const revVal = idxTotalRevenue >= 0 ? parseMarketplaceNumber(row[idxTotalRevenue]) : 0;
+        const grossVal =
+          idxSubtotalBeforeDisc >= 0 ? parseMarketplaceNumber(row[idxSubtotalBeforeDisc]) : revVal;
+        const refundVal =
+          idxRefundAfterDisc >= 0 ? Math.abs(parseMarketplaceNumber(row[idxRefundAfterDisc])) : 0;
+        const settleVal =
+          idxSettlementAmt >= 0 ? parseMarketplaceNumber(row[idxSettlementAmt]) : 0;
+        const totalBiayaRaw =
+          idxTotalBiaya >= 0 ? parseMarketplaceNumber(row[idxTotalBiaya]) : 0;
+
+        const adminSigned = sumSignedCols(row, idxAdminCols);
+        const shipSvcSigned = sumSignedCols(row, idxShipServiceCols);
+        const ongkirNet =
+          idxOngkirSummary >= 0
+            ? parseMarketplaceNumber(row[idxOngkirSummary])
+            : sumSignedCols(row, ongkirSubCols);
+        const promoSigned = sumSignedCols(row, idxPromoCols);
+        const adsSigned = sumSignedCols(row, idxAdsCols);
+        const otherSigned = sumSignedCols(row, idxOtherCols);
+
+        const adminFee = adminSigned < 0 ? Math.abs(adminSigned) : 0;
+        const shippingServiceFee =
+          (shipSvcSigned < 0 ? Math.abs(shipSvcSigned) : 0) +
+          (ongkirNet < 0 ? Math.abs(ongkirNet) : 0);
+        const promoVoucherFee = promoSigned < 0 ? Math.abs(promoSigned) : 0;
+        const adsFee = adsSigned < 0 ? Math.abs(adsSigned) : 0;
+        let otherFee = otherSigned < 0 ? Math.abs(otherSigned) : 0;
+
+        // Reconcile any newly introduced/unmapped fee column against official Total Biaya
+        if (idxTotalBiaya >= 0 && totalBiayaRaw < 0) {
+          const officialTotalFee = Math.abs(totalBiayaRaw);
+          const mappedSum = adminFee + shippingServiceFee + promoVoucherFee + adsFee + otherFee;
+          const diff = Math.round(officialTotalFee - mappedSum);
+          if (diff > 0) {
+            otherFee += diff;
+          }
+        }
+
+        const rec = ensureDay(dateISO, rowChannel);
+        rec.costs.hasImportedCosts = true;
+        hasIncomeStatementCosts = true;
+        importedTxCount++;
+        countByChannel[rowChannel] = (countByChannel[rowChannel] ?? 0) + 1;
+
+        rec.costs.adminFee += adminFee;
+        rec.costs.shippingServiceFee += shippingServiceFee;
+        rec.costs.promoVoucherFee += promoVoucherFee;
+        rec.costs.adsFee += adsFee;
+        rec.costs.otherFee += otherFee;
+        rec.costs.netSettlement += settleVal;
+
+        const compassKey = `${rowChannel}::${dateISO}`;
+        if (!dataCompassSalesDays.has(compassKey)) {
+          if (revVal > 0) rec.netSales += revVal;
+          if (grossVal > 0) rec.grossSales += grossVal;
+          else if (revVal > 0) rec.grossSales += revVal;
+          if (refundVal > 0) {
+            rec.returnedSales += refundVal;
+            rec.returnedOrders += 1;
+          }
+          if (isOrderTx) {
+            if (grossVal > 0 || revVal > 0) {
+              rec.grossOrders += 1;
+            }
+            if (revVal > 0) {
+              rec.paidOrders += 1;
+            }
+          }
+        }
+      }
+
+      if (importedTxCount > 0) {
+        const chParts = Object.entries(countByChannel).map(
+          ([k, cnt]) => `${cnt} ${k === 'tiktok' ? 'TikTok Shop' : 'Tokopedia'}`
+        );
+        detectedSheets.push(`${sheet.sheetName} (Settlement: ${chParts.join(', ')})`);
+        continue;
+      }
+    }
 
     // SKU sheet?
     if (sLower.includes('sku') || sLower.includes('produk') || sLower.includes('product')) {
@@ -1660,8 +2524,9 @@ export function parseTokopediaTikTokSheets(
       const dateISO = parseMarketplaceDateISO(idxDate >= 0 ? row[idxDate] : row[0]);
       if (!dateISO) continue;
       if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
+      dataCompassSalesDays.add(`${channel}::${dateISO}`);
 
-      const rec = ensureDay(dateISO);
+      const rec = ensureDay(dateISO, channel);
       const gmvVal = idxGmv >= 0 ? parseMarketplaceNumber(row[idxGmv]) : 0;
       const netVal = idxNet >= 0 ? parseMarketplaceNumber(row[idxNet]) : 0;
       const cancelAmt = idxCancelAmt >= 0 ? parseMarketplaceNumber(row[idxCancelAmt]) : 0;
@@ -1722,13 +2587,32 @@ export function parseTokopediaTikTokSheets(
           netSettlement: settleVal > 0 ? settleVal : Math.max(0, rec.netSales - totFee),
           hasImportedCosts: true,
         };
-      } else {
+      } else if (!rec.costs.hasImportedCosts) {
         rec.costs = estimateCostsForChannel(channel, rec.netSales, rec.dateISO, rec.paidOrders);
       }
     }
   }
 
   const dailyList = Array.from(dailyMap.values()).sort((a, b) => a.dateISO.localeCompare(b.dateISO));
+  dailyList.forEach((rec) => {
+    if (
+      rec.sources.productPage +
+        rec.sources.live +
+        rec.sources.video +
+        rec.sources.affiliate +
+        rec.sources.ads ===
+        0 &&
+      rec.netSales > 0
+    ) {
+      rec.sources.productPage = rec.netSales;
+    }
+    if (!rec.costs.hasImportedCosts) {
+      rec.costs = estimateCostsForChannel(channel, rec.netSales, rec.dateISO, rec.paidOrders);
+    } else if (rec.costs.netSettlement <= 0 && rec.netSales > 0) {
+      rec.costs.netSettlement = Math.max(0, rec.netSales - totalMarketplaceCost(rec.costs));
+    }
+  });
+
   return {
     channel,
     fileName,
@@ -1793,9 +2677,16 @@ export function upsertMarketplaceImport(
       dailyMap.set(inc.id, inc);
       return;
     }
-    // Smart Upsert: if incoming is Income Statement only (hasImportedCosts && paidOrders === 0),
-    // preserve existing daily sales/traffic and overwrite ONLY costs & settlement!
-    if (inc.costs.hasImportedCosts && inc.paidOrders === 0 && prev.paidOrders > 0) {
+    const prevHasTrafficStats =
+      prev.visitors > 0 || prev.productViews > 0 || prev.productClicks > 0;
+    const incIsIncomeOnly =
+      inc.costs.hasImportedCosts &&
+      inc.visitors === 0 &&
+      inc.productViews === 0 &&
+      inc.productClicks === 0;
+
+    // Smart Upsert Case 1: summary-only Income Statement (no order counts) merged onto existing sales day
+    if (inc.costs.hasImportedCosts && inc.paidOrders === 0 && inc.grossOrders === 0 && prev.paidOrders > 0) {
       const totFee = totalMarketplaceCost(inc.costs);
       dailyMap.set(inc.id, {
         ...prev,
@@ -1805,6 +2696,35 @@ export function upsertMarketplaceImport(
             inc.costs.netSettlement > 0
               ? inc.costs.netSettlement
               : Math.max(0, prev.netSales - totFee),
+          hasImportedCosts: true,
+        },
+      });
+      return;
+    }
+    // Smart Upsert Case 2: detailed Settlement / Laporan Penghasilan (has real sales, orders & actual costs,
+    // without traffic stats) merged onto existing day that already has traffic stats (visitors/views/clicks):
+    // apply the newly imported actual sales, orders & costs while preserving traffic metrics!
+    if (incIsIncomeOnly && prevHasTrafficStats) {
+      const totFee = totalMarketplaceCost(inc.costs);
+      dailyMap.set(inc.id, {
+        ...inc,
+        visitors: prev.visitors,
+        productClicks: prev.productClicks,
+        productViews: prev.productViews,
+        conversionRatePct: prev.conversionRatePct,
+        newBuyers: prev.newBuyers,
+        existingBuyers: prev.existingBuyers,
+        repeatBuyerRatePct: prev.repeatBuyerRatePct,
+        sources:
+          prev.sources.live + prev.sources.video + prev.sources.affiliate + prev.sources.ads > 0
+            ? prev.sources
+            : inc.sources,
+        costs: {
+          ...inc.costs,
+          netSettlement:
+            inc.costs.netSettlement > 0
+              ? inc.costs.netSettlement
+              : Math.max(0, inc.netSales - totFee),
           hasImportedCosts: true,
         },
       });
@@ -1830,7 +2750,14 @@ export function upsertMarketplaceImport(
 
   const skuMap = new Map<string, MarketplaceSkuRecord>();
   baseSkus.forEach((s) => skuMap.set(s.id, s));
-  incoming.skuRecords.forEach((s) => skuMap.set(s.id, s));
+  incoming.skuRecords.forEach((s) => {
+    const prevSku = skuMap.get(s.id);
+    // Preserve richer shop-stats SKU metrics (views/clicks/CTR/conversion) when an Income Statement SKU row arrives
+    if (prevSku && (prevSku.views > 0 || prevSku.clicks > 0) && s.views === 0 && s.clicks === 0) {
+      return;
+    }
+    skuMap.set(s.id, s);
+  });
 
   const contentMap = new Map<string, MarketplaceContentRecord>();
   baseContent.forEach((c) => contentMap.set(c.id, c));

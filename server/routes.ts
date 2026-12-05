@@ -48,6 +48,7 @@ import {
   verifySessionToken,
 } from './auth.ts';
 import { getPgWarning, getPool, isPgAvailable, isTransientPgError, withTransaction } from './db.ts';
+import { SERVER_ROLE_PRESETS } from './seedDefaults.ts';
 import { recomputeDailyPerfInPg } from './rebuildDailyPerf.ts';
 import {
   normalizeItemCodeExact,
@@ -111,6 +112,32 @@ interface DbUserRow {
   last_login_iso: string | null;
 }
 
+function normalizeDbPermissions(role: string, raw: unknown): UserPermissions {
+  const sanitized = sanitizePermissionsInput(raw);
+  const rawObj = (raw && typeof raw === 'object' ? raw : {}) as Partial<UserPermissions>;
+  const hasExplicitMenus = Array.isArray(rawObj.allowedMenus) && rawObj.allowedMenus.length > 0;
+  if (role === 'super_admin' && !hasExplicitMenus) {
+    const preset = SERVER_ROLE_PRESETS.super_admin.permissions;
+    return {
+      ...preset,
+      allowedMenus: [...preset.allowedMenus],
+      allowedNavIds: [...(preset.allowedNavIds ?? [])],
+      allowedBranchIds: Array.isArray(rawObj.allowedBranchIds) ? rawObj.allowedBranchIds : [],
+    };
+  }
+  return (
+    sanitized ?? {
+      allowedMenus: ['sales-perform'],
+      allowedBranchIds: [],
+      canExport: false,
+      canImport: false,
+      canEditMaster: false,
+      canClearData: false,
+      canManageUsers: false,
+    }
+  );
+}
+
 function mapDbUserToPublic(row: DbUserRow): PublicAuthUser {
   return {
     id: row.id,
@@ -120,7 +147,7 @@ function mapDbUserToPublic(row: DbUserRow): PublicAuthUser {
     role: row.role,
     ...(row.job_title ? { jobTitle: row.job_title } : {}),
     isActive: row.is_active,
-    permissions: row.permissions,
+    permissions: normalizeDbPermissions(row.role, row.permissions),
     createdAtISO: row.created_at_iso,
     ...(row.last_login_iso ? { lastLoginISO: row.last_login_iso } : {}),
   };

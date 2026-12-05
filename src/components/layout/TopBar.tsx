@@ -203,11 +203,11 @@ export const TopBar: React.FC<TopBarProps> = ({
     allowedMenus.includes('seting') ||
     (Array.isArray(allowedNavIds) && allowedNavIds.includes('seting'));
   const isSingleBranchRestricted =
-    Boolean(currentUser?.permissions.allowedBranchIds.length) &&
+    Boolean(currentUser?.permissions?.allowedBranchIds?.length) &&
     accessibleBranches.length === 1;
 
   const accessibleBranchIds = accessibleBranches.map((b) => b.id);
-  const allBranchesLabel = currentUser?.permissions.allowedBranchIds.length
+  const allBranchesLabel = currentUser?.permissions?.allowedBranchIds?.length
     ? `${t('allAccessStores')} (${accessibleBranches.length})`
     : t('allStores');
   const isAllBranchChecked = isAllBranchesSelected(filters.selectedBranchId);

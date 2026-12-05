@@ -816,15 +816,16 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
     return loaded;
   });
-  const sanitizePermissions = (p: UserPermissions): UserPermissions => {
-    const rawMenus = (p.allowedMenus || []) as string[];
+  const sanitizePermissions = (p?: Partial<UserPermissions> | null): UserPermissions => {
+    const safe = (p && typeof p === 'object' ? p : {}) as Partial<UserPermissions>;
+    const rawMenus = (Array.isArray(safe.allowedMenus) ? safe.allowedMenus : []) as string[];
     const hadReportSales = rawMenus.includes('report-sales');
     let cleaned = rawMenus.filter((m) => m !== 'report-sales') as MenuKey[];
     if (hadReportSales && !cleaned.includes('sales-perform')) {
       cleaned.unshift('sales-perform');
     }
-    const navIds = Array.isArray(p.allowedNavIds)
-      ? Array.from(new Set(p.allowedNavIds))
+    const navIds = Array.isArray(safe.allowedNavIds)
+      ? Array.from(new Set(safe.allowedNavIds))
       : undefined;
     const effectiveNavIds = Array.from(
       getEffectiveAllowedNavSet({
@@ -843,9 +844,14 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       }
     }
     return {
-      ...p,
       allowedMenus: Array.from(new Set(cleaned)),
       ...(navIds !== undefined ? { allowedNavIds: effectiveNavIds } : {}),
+      allowedBranchIds: Array.isArray(safe.allowedBranchIds) ? safe.allowedBranchIds : [],
+      canExport: Boolean(safe.canExport),
+      canImport: Boolean(safe.canImport),
+      canEditMaster: Boolean(safe.canEditMaster),
+      canClearData: Boolean(safe.canClearData),
+      canManageUsers: Boolean(safe.canManageUsers),
     };
   };
 
@@ -2257,10 +2263,13 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   // Branches accessible by the currently signed-in user
   const accessibleBranches = useMemo(() => {
-    if (!currentUser || currentUser.permissions.allowedBranchIds.length === 0) {
+    const allowedIds = Array.isArray(currentUser?.permissions?.allowedBranchIds)
+      ? currentUser.permissions.allowedBranchIds
+      : [];
+    if (!currentUser || allowedIds.length === 0) {
       return branches;
     }
-    const allowedSet = new Set(currentUser.permissions.allowedBranchIds);
+    const allowedSet = new Set(allowedIds);
     const filtered = branches.filter((b) => allowedSet.has(b.id));
     return filtered.length > 0 ? filtered : branches;
   }, [branches, currentUser]);
@@ -6302,8 +6311,11 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     setActiveModule(null);
     setActiveNavId(null);
     setActiveMenuRaw('menu-utama');
-    if (loggedUser.permissions.allowedBranchIds.length === 1) {
-      setSelectedBranchId(loggedUser.permissions.allowedBranchIds[0]);
+    const loggedBranchIds = Array.isArray(loggedUser.permissions?.allowedBranchIds)
+      ? loggedUser.permissions.allowedBranchIds
+      : [];
+    if (loggedBranchIds.length === 1) {
+      setSelectedBranchId(loggedBranchIds[0]);
     } else {
       setSelectedBranchId('all');
     }

@@ -3,11 +3,11 @@ import {
   ArrowUpDown,
   Calendar,
   ChevronDown,
-  Download,
   Eye,
+  FileDown,
   Filter,
   Globe,
-  Info,
+  Loader2,
   MapPin,
   MousePointerClick,
   Navigation,
@@ -28,16 +28,12 @@ import {
   CrmPeriodComparisonTable,
 } from '../common/CrmPeriodComparisonTable';
 import {
+  CrmComparisonPeriods,
   calcCrmGrowthPct,
   resolveCrmComparisonPeriods,
 } from '../../utils/crmComparisonHelper';
 import { globalLoading } from '../../utils/globalLoading';
-import {
-  MONTHS_ID,
-  exportWorkbookXLSX,
-  formatPeriodKey,
-  formatPeriodLabel,
-} from '../../utils/promoMerchEngine';
+import { formatPeriodKey, formatPeriodLabel } from '../../utils/promoMerchEngine';
 import {
   GooglePeriodData,
   GoogleSearchAdRecord,
@@ -62,13 +58,15 @@ import {
   RankBarItem,
 } from '../charts/DigitalMarketingCharts';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import { SingleCalendarRangePicker } from '../common/SingleCalendarRangePicker';
+import { exportVisibleViewToPdf } from '../../utils/visualPdfExport';
 
 const YEAR_OPTIONS = [2024, 2025, 2026, 2027];
 const PAGE_SIZE_OPTIONS = [10, 25, 50];
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
 
 type SubTab = 'all' | 'maps' | 'search';
 type MapsMetricMode = 'directionRequests' | 'totalViews' | 'mapsViews' | 'searchViews' | 'actions';
-type GmbDisplayMode = 'monthly' | 'raw90d';
 type SearchSortKey = 'campaign' | 'impressions' | 'clicks' | 'ctrPct' | 'avgCpc' | 'adSpend';
 type MapsSortKey =
   | 'outletName'
@@ -106,23 +104,92 @@ function getDefaultYearMonth(): { year: number; month: number } {
   };
 }
 
+function getMonthBoundsISO(year: number, month1Based: number): { startISO: string; endISO: string } {
+  const mm = String(month1Based).padStart(2, '0');
+  const lastDay = new Date(Date.UTC(year, month1Based, 0)).getUTCDate();
+  return {
+    startISO: `${year}-${mm}-01`,
+    endISO: `${year}-${mm}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+function enumeratePeriodKeysInRange(startISO: string, endISO: string): string[] {
+  const [sISO, eISO] = startISO <= endISO ? [startISO, endISO] : [endISO, startISO];
+  const sY = Number(sISO.slice(0, 4));
+  const sM = Number(sISO.slice(5, 7));
+  const eY = Number(eISO.slice(0, 4));
+  const eM = Number(eISO.slice(5, 7));
+  if (!sY || !sM || !eY || !eM) return [];
+  const keys: string[] = [];
+  let cy = sY;
+  let cm = sM;
+  let guard = 0;
+  while ((cy < eY || (cy === eY && cm <= eM)) && guard < 48) {
+    keys.push(formatPeriodKey(cy, cm));
+    cm += 1;
+    if (cm > 12) {
+      cm = 1;
+      cy += 1;
+    }
+    guard += 1;
+  }
+  return keys;
+}
+
+function shiftPeriodKeyByYears(key: string, deltaYears: number): string {
+  const [yStr, mStr] = key.split('-');
+  const y = Number(yStr) || 2026;
+  const m = Number(mStr) || 1;
+  return formatPeriodKey(y + deltaYears, m);
+}
+
+function formatShortPeriodKey(key: string): string {
+  const [yStr, mStr] = key.split('-');
+  const mIdx = (Number(mStr) || 1) - 1;
+  const mon = SHORT_MONTHS[mIdx] ?? mStr;
+  return `${mon} ${String(yStr).slice(-2)}`;
+}
+
+function mergeGooglePeriodDatasets(list: GooglePeriodData[], labelKey: string): GooglePeriodData {
+  if (list.length === 0) return buildDefaultGooglePeriodData(labelKey);
+  if (list.length === 1) return list[0];
+  return {
+    periodKey: labelKey,
+    savedAtISO: list[list.length - 1].savedAtISO,
+    isSeedData: list.every((d) => d.isSeedData),
+    clearedByUser: list.every((d) => Boolean(d.clearedByUser)),
+    searchAds: list.flatMap((d) => d.searchAds),
+    mapsOutlets: list.flatMap((d) => d.mapsOutlets),
+  };
+}
+
 export const DigitalMarketingGoogleView: React.FC = () => {
   const { pushToast } = useRetailStore();
   const defaults = useMemo(() => getDefaultYearMonth(), []);
-  const [selectedYear, setSelectedYear] = useState<number>(defaults.year);
-  const [selectedMonth, setSelectedMonth] = useState<number>(defaults.month);
+  const initialBounds = useMemo(
+    () => getMonthBoundsISO(defaults.year, defaults.month),
+    [defaults.year, defaults.month]
+  );
+  const initialPeriodKey = useMemo(
+    () => formatPeriodKey(defaults.year, defaults.month),
+    [defaults.year, defaults.month]
+  );
+
+  // Calendar Range + Multi-Select Saved Periods (synchronized)
+  const [rangeStartISO, setRangeStartISO] = useState<string>(initialBounds.startISO);
+  const [rangeEndISO, setRangeEndISO] = useState<string>(initialBounds.endISO);
+  const [selectedPeriodKeys, setSelectedPeriodKeys] = useState<string[]>([initialPeriodKey]);
   const [subTab, setSubTab] = useState<SubTab>('all');
 
-  // Standardized ExcelFilterPopover multi-select state for Toko
+  // Standardized ExcelFilterPopover states: Toko & Bulan Tersimpan
   const [selectedTokos, setSelectedTokos] = useState<string[]>([]);
   const [tokoPopoverOpen, setTokoPopoverOpen] = useState<boolean>(false);
+  const [storedPeriodsOpen, setStoredPeriodsOpen] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
 
-  // GMB 90-day import & display mode
-  const [importDurationDays, setImportDurationDays] = useState<90 | 30>(90);
-  const [gmbDisplayMode, setGmbDisplayMode] = useState<GmbDisplayMode>('monthly');
   const [gmbTableViewMode, setGmbTableViewMode] = useState<'compare' | 'detail'>('compare');
   const [mapsChartMetric, setMapsChartMetric] = useState<MapsMetricMode>('directionRequests');
+  const [isExportingPdf, setIsExportingPdf] = useState<boolean>(false);
   const [storedPeriods, setStoredPeriods] = useState<
     Array<{ periodKey: string; mapsCount: number; searchCount: number; sourcePeriodDays?: number }>
   >([]);
@@ -142,19 +209,43 @@ export const DigitalMarketingGoogleView: React.FC = () => {
   const [confirmClear, setConfirmClear] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tokoBtnRef = useRef<HTMLButtonElement | null>(null);
+  const storedPeriodsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const reportContainerRef = useRef<HTMLDivElement | null>(null);
 
-  const periodKey = useMemo(
-    () => formatPeriodKey(selectedYear, selectedMonth),
-    [selectedYear, selectedMonth]
-  );
+  const normalizedPeriodKeys = useMemo(() => {
+    const clean = Array.from(new Set(selectedPeriodKeys.filter((k) => /^\d{4}-\d{2}$/.test(k)))).sort();
+    return clean.length > 0 ? clean : [initialPeriodKey];
+  }, [selectedPeriodKeys, initialPeriodKey]);
 
-  const comparisonPeriods = useMemo(
-    () => resolveCrmComparisonPeriods(selectedYear, selectedMonth),
-    [selectedYear, selectedMonth]
-  );
+  const primaryPeriodKey = normalizedPeriodKeys[normalizedPeriodKeys.length - 1];
+  const isMultiPeriod = normalizedPeriodKeys.length > 1;
+
+  const anchorYear = Number(primaryPeriodKey.slice(0, 4)) || defaults.year;
+  const anchorMonth = Number(primaryPeriodKey.slice(5, 7)) || defaults.month;
+
+  const activePeriodLabel = useMemo(() => {
+    if (!isMultiPeriod) return formatPeriodLabel(primaryPeriodKey);
+    const firstShort = formatShortPeriodKey(normalizedPeriodKeys[0]);
+    const lastShort = formatShortPeriodKey(primaryPeriodKey);
+    return `${normalizedPeriodKeys.length} Periode (${firstShort}–${lastShort})`;
+  }, [isMultiPeriod, normalizedPeriodKeys, primaryPeriodKey]);
+
+  const comparisonPeriods = useMemo<CrmComparisonPeriods>(() => {
+    const base = resolveCrmComparisonPeriods(anchorYear, anchorMonth);
+    if (!isMultiPeriod) return base;
+    const firstShort = formatShortPeriodKey(normalizedPeriodKeys[0]);
+    const lastShort = formatShortPeriodKey(primaryPeriodKey);
+    const firstLyShort = formatShortPeriodKey(shiftPeriodKeyByYears(normalizedPeriodKeys[0], -1));
+    const lastLyShort = formatShortPeriodKey(shiftPeriodKeyByYears(primaryPeriodKey, -1));
+    return {
+      ...base,
+      currLabel: `${normalizedPeriodKeys.length} Bln (${firstShort}–${lastShort})`,
+      lyLabel: `${normalizedPeriodKeys.length} Bln LY (${firstLyShort}–${lastLyShort})`,
+    };
+  }, [anchorYear, anchorMonth, isMultiPeriod, normalizedPeriodKeys, primaryPeriodKey]);
 
   const [periodData, setPeriodData] = useState<GooglePeriodData>(() =>
-    buildDefaultGooglePeriodData(periodKey)
+    buildDefaultGooglePeriodData(primaryPeriodKey)
   );
   const [comparePeriodsData, setComparePeriodsData] = useState<{
     ly: GooglePeriodData;
@@ -171,45 +262,48 @@ export const DigitalMarketingGoogleView: React.FC = () => {
     setStoredPeriods(list);
   }, []);
 
-  const loadPeriod = useCallback(
-    async (targetKey: string) => {
-      const [yStr, mStr] = targetKey.split('-');
-      const cp = resolveCrmComparisonPeriods(Number(yStr) || selectedYear, Number(mStr) || selectedMonth);
+  const loadPeriods = useCallback(
+    async (keys: string[]) => {
+      const sortedKeys = Array.from(new Set(keys.filter((k) => /^\d{4}-\d{2}$/.test(k)))).sort();
+      const targetKeys = sortedKeys.length > 0 ? sortedKeys : [initialPeriodKey];
+      const latestKey = targetKeys[targetKeys.length - 1];
+      const [yStr, mStr] = latestKey.split('-');
+      const cp = resolveCrmComparisonPeriods(Number(yStr) || defaults.year, Number(mStr) || defaults.month);
+      const lyKeys = targetKeys.map((k) => shiftPeriodKeyByYears(k, -1));
+
       const result = await globalLoading.track('Memuat Data Google (GMB & Search)...', async (setProgress) => {
         setProgress(20);
         await purgeAllGoogleSeedData();
         setProgress(45);
-        const [curr, m1, m2, ly] = await Promise.all([
-          loadGooglePeriodData(targetKey),
+        const [currList, lyList, m1, m2] = await Promise.all([
+          Promise.all(targetKeys.map((k) => loadGooglePeriodData(k))),
+          Promise.all(lyKeys.map((k) => loadGooglePeriodData(k))),
           loadGooglePeriodData(cp.m1Key),
           loadGooglePeriodData(cp.m2Key),
-          loadGooglePeriodData(cp.lyKey),
         ]);
         setProgress(95);
-        return { curr, m1, m2, ly };
+        return {
+          curr: mergeGooglePeriodDatasets(currList, latestKey),
+          ly: mergeGooglePeriodDatasets(lyList, cp.lyKey),
+          m1,
+          m2,
+        };
       });
+
       setPeriodData(result.curr);
       setComparePeriodsData({ ly: result.ly, m2: result.m2, m1: result.m1 });
-      setGmbDisplayMode('monthly');
       setSearchPage(1);
       setMapsPage(1);
       setConfirmClear(false);
       await refreshStoredPeriods();
     },
-    [refreshStoredPeriods, selectedYear, selectedMonth]
+    [refreshStoredPeriods, defaults.year, defaults.month, initialPeriodKey]
   );
 
+  const periodKeysSignature = normalizedPeriodKeys.join(',');
   useEffect(() => {
-    void loadPeriod(periodKey);
-  }, [periodKey, loadPeriod]);
-
-  // Whether current period has raw 90-day GMB backup totals
-  const hasRaw90DayTotals = useMemo(
-    () => periodData.mapsOutlets.some((r) => Boolean(r.rawPeriodTotal)),
-    [periodData.mapsOutlets]
-  );
-
-  const isViewingRaw90d = gmbDisplayMode === 'raw90d' && hasRaw90DayTotals;
+    void loadPeriods(periodKeysSignature.split(','));
+  }, [periodKeysSignature, loadPeriods]);
 
   // Distinct Toko list for ExcelFilterPopover
   const tokoFilterOptions: ExcelFilterOption[] = useMemo(() => {
@@ -219,6 +313,31 @@ export const DigitalMarketingGoogleView: React.FC = () => {
     }
     return Array.from(set).map((t) => ({ value: t, label: t }));
   }, [periodData.mapsOutlets]);
+
+  // Stored Monthly Periods options for ExcelFilterPopover (single multi-select button)
+  const storedPeriodOptions: ExcelFilterOption[] = useMemo(() => {
+    const map = new Map<string, ExcelFilterOption>();
+    for (const sp of storedPeriods) {
+      map.set(sp.periodKey, {
+        value: sp.periodKey,
+        label: formatPeriodLabel(sp.periodKey),
+        rightText: `${sp.mapsCount} toko`,
+        searchText: `${sp.periodKey} ${formatPeriodLabel(sp.periodKey)} ${formatShortPeriodKey(sp.periodKey)}`,
+      });
+    }
+    // Ensure currently selected period keys remain selectable even if newly added
+    for (const k of normalizedPeriodKeys) {
+      if (!map.has(k)) {
+        map.set(k, {
+          value: k,
+          label: formatPeriodLabel(k),
+          rightText: '0 toko',
+          searchText: `${k} ${formatPeriodLabel(k)}`,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.value.localeCompare(a.value));
+  }, [storedPeriods, normalizedPeriodKeys]);
 
   // Filtered Search Ads
   const filteredSearchAds = useMemo(() => {
@@ -250,7 +369,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
     });
   }, [periodData.mapsOutlets, selectedTokos, searchQuery]);
 
-  // Aggregated GMB / Maps per Toko (supports Monthly auto-split OR raw 90-day inspection)
+  // Aggregated GMB / Maps per Toko (clean Monthly figures summed across selected period(s))
   const aggregatedMapsByToko: AggregatedMapsOutletRow[] = useMemo(() => {
     const map = new Map<
       string,
@@ -258,23 +377,21 @@ export const DigitalMarketingGoogleView: React.FC = () => {
     >();
 
     for (const r of filteredMapsRaw) {
-      const src = isViewingRaw90d && r.rawPeriodTotal ? r.rawPeriodTotal : null;
-      const searchMob = src ? src.searchMobileViews : r.searchMobileViews ?? 0;
-      const searchDesk = src ? src.searchDesktopViews : r.searchDesktopViews ?? 0;
-      const searchTotal = src ? src.searchViews : r.searchViews;
-      const mapsMob = src ? src.mapsMobileViews : r.mapsMobileViews ?? 0;
-      const mapsDesk = src ? src.mapsDesktopViews : r.mapsDesktopViews ?? 0;
-      const mapsTotal = src ? src.mapsViews : r.mapsViews;
-      const dirs = src ? src.directionRequests : r.directionRequests;
-      const calls = src ? src.callClicks : r.callClicks;
-      const web = src ? src.websiteClicks : r.websiteClicks;
-      const others = src
-        ? src.messages + src.bookings + src.foodOrders + src.foodMenuClicks + src.hotelBookings
-        : (r.messages ?? 0) +
-          (r.bookings ?? 0) +
-          (r.foodOrders ?? 0) +
-          (r.foodMenuClicks ?? 0) +
-          (r.hotelBookings ?? 0);
+      const searchMob = r.searchMobileViews ?? 0;
+      const searchDesk = r.searchDesktopViews ?? 0;
+      const searchTotal = r.searchViews;
+      const mapsMob = r.mapsMobileViews ?? 0;
+      const mapsDesk = r.mapsDesktopViews ?? 0;
+      const mapsTotal = r.mapsViews;
+      const dirs = r.directionRequests;
+      const calls = r.callClicks;
+      const web = r.websiteClicks;
+      const others =
+        (r.messages ?? 0) +
+        (r.bookings ?? 0) +
+        (r.foodOrders ?? 0) +
+        (r.foodMenuClicks ?? 0) +
+        (r.hotelBookings ?? 0);
 
       const cur = map.get(r.outletName) ?? {
         outletName: r.outletName,
@@ -334,7 +451,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
       rating: v.ratingCount > 0 ? Number((v.ratingSum / v.ratingCount).toFixed(1)) : 0,
       reviews: v.reviews,
     }));
-  }, [filteredMapsRaw, isViewingRaw90d]);
+  }, [filteredMapsRaw]);
 
   // Helper to aggregate any comparison period's Google data with active Toko & Search filters
   const summarizeGooglePeriod = useCallback(
@@ -561,15 +678,18 @@ export const DigitalMarketingGoogleView: React.FC = () => {
     };
   }, [filteredSearchAds, aggregatedMapsByToko]);
 
-  // Chart 1: Comparison per Toko (Google Penelusuran vs Google Maps Views, OR Search Clicks vs Rute when Search Ads exist)
+  // Chart 1: Comparison per Toko (Google Penelusuran LY vs TY side-by-side bars + Google Maps LY & TY lines)
   const chart1Data: {
     title: string;
     subtitle: string;
     primaryLabel: string;
+    primaryLyLabel: string;
     secondaryLabel: string;
+    secondaryLyLabel: string;
+    showLyComparison: boolean;
     points: DualTrendPoint[];
   } = useMemo(() => {
-    if (filteredSearchAds.length > 0) {
+    if (filteredSearchAds.length > 0 && subTab === 'search') {
       const map = new Map<string, { clicks: number; directions: number }>();
       for (const r of filteredSearchAds) {
         const k = r.dateISO.slice(0, 10);
@@ -586,8 +706,11 @@ export const DigitalMarketingGoogleView: React.FC = () => {
       return {
         title: 'Tren Search Clicks vs. Permintaan Rute Maps',
         subtitle: 'Hubungan trafik pencarian Google Ads terhadap permintaan arah ke Toko di Google Maps',
-        primaryLabel: 'Search Clicks',
-        secondaryLabel: 'Permintaan Rute Maps',
+        primaryLabel: 'Search Clicks (TY)',
+        primaryLyLabel: 'Search Clicks (LY)',
+        secondaryLabel: 'Permintaan Rute Maps (TY)',
+        secondaryLyLabel: 'Permintaan Rute Maps (LY)',
+        showLyComparison: false,
         points: Array.from(map.entries())
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([dateISO, v]) => ({
@@ -598,20 +721,54 @@ export const DigitalMarketingGoogleView: React.FC = () => {
       };
     }
 
-    // GMB-only mode: compare Google Penelusuran vs Google Maps Views across the 6 stores
-    const sorted = [...aggregatedMapsByToko].sort((a, b) => b.totalViews - a.totalViews);
+    // Compare Google Penelusuran (LY left bar, TY right bar) + Google Maps Views (LY dashed line & TY solid line)
+    const allOutletNames = new Set<string>(aggregatedMapsByToko.map((r) => r.outletName));
+    for (const lyOutlet of compLySummary.byToko.keys()) {
+      allOutletNames.add(lyOutlet);
+    }
+    const tyMap = new Map(aggregatedMapsByToko.map((r) => [r.outletName, r]));
+    const combined = Array.from(allOutletNames)
+      .map((outletName) => {
+        const ty = tyMap.get(outletName);
+        const ly = compLySummary.byToko.get(outletName);
+        return {
+          outletName,
+          searchTy: ty?.searchViews ?? 0,
+          searchLy: ly?.searchViews ?? 0,
+          mapsTy: ty?.mapsViews ?? 0,
+          mapsLy: ly?.mapsViews ?? 0,
+          totalSort: (ty?.totalViews ?? 0) || (ly?.totalViews ?? 0),
+        };
+      })
+      .sort((a, b) => b.totalSort - a.totalSort);
+
     return {
-      title: `Perbandingan Views Google Penelusuran vs. Google Maps (${isViewingRaw90d ? '90 Hari' : 'Bulanan'})`,
-      subtitle: 'Distribusi jangkauan pencarian (Seluler + Desktop) dan tampilan lokasi Maps di setiap toko',
-      primaryLabel: 'Google Penelusuran',
-      secondaryLabel: 'Google Maps',
-      points: sorted.map((row) => ({
+      title: `Perbandingan Views Google Penelusuran vs. Google Maps (${isMultiPeriod ? `${normalizedPeriodKeys.length} Periode` : 'Bulanan'})`,
+      subtitle: `Actual (${comparisonPeriods.currLabel}) vs. LY (${comparisonPeriods.lyLabel}) · Blok kiri–kanan (LY, TY) & garis Google Maps`,
+      primaryLabel: `Penelusuran TY (${comparisonPeriods.currLabel})`,
+      primaryLyLabel: `Penelusuran LY (${comparisonPeriods.lyLabel})`,
+      secondaryLabel: 'Maps TY',
+      secondaryLyLabel: 'Maps LY',
+      showLyComparison: true,
+      points: combined.map((row) => ({
         label: row.outletName,
-        primary: row.searchViews,
-        secondary: row.mapsViews,
+        primary: row.searchTy,
+        primaryLy: row.searchLy,
+        secondary: row.mapsTy,
+        secondaryLy: row.mapsLy,
       })),
     };
-  }, [filteredSearchAds, filteredMapsRaw, aggregatedMapsByToko, isViewingRaw90d]);
+  }, [
+    filteredSearchAds,
+    filteredMapsRaw,
+    aggregatedMapsByToko,
+    compLySummary.byToko,
+    subTab,
+    isMultiPeriod,
+    normalizedPeriodKeys.length,
+    comparisonPeriods.currLabel,
+    comparisonPeriods.lyLabel,
+  ]);
 
   // Chart 2: Ranking Per Toko
   const tokoComparisonItems: RankBarItem[] = useMemo(() => {
@@ -710,8 +867,8 @@ export const DigitalMarketingGoogleView: React.FC = () => {
     if (!file) return;
 
     try {
-      const parsed = await parseGoogleExportFile(file, periodKey, {
-        gmbDurationDays: importDurationDays,
+      const parsed = await parseGoogleExportFile(file, primaryPeriodKey, {
+        gmbDurationDays: 90,
       });
       if (parsed.searchAds.length === 0 && parsed.mapsOutlets.length === 0) {
         pushToast('Tidak ditemukan baris Google Business Profile (GMB) atau Google Ads yang valid.', 'warning');
@@ -724,31 +881,27 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           mapsOutlets: dp.mapsOutlets,
           gmbSourceMeta: dp.gmbSourceMeta,
           replaceMaps: true,
-          searchAds: dp.periodKey === periodKey && parsed.searchAds.length > 0 ? parsed.searchAds : undefined,
+          searchAds: dp.periodKey === primaryPeriodKey && parsed.searchAds.length > 0 ? parsed.searchAds : undefined,
         }));
         await saveGoogleMultiPeriodBatch(batches);
       } else {
+        const existingPrimary = await loadGooglePeriodData(primaryPeriodKey);
         const nextData: GooglePeriodData = {
-          periodKey,
+          periodKey: primaryPeriodKey,
           savedAtISO: new Date().toISOString(),
           isSeedData: false,
           clearedByUser: false,
           searchAds:
             parsed.searchAds.length > 0
-              ? [...parsed.searchAds, ...periodData.searchAds]
-              : periodData.searchAds,
+              ? [...parsed.searchAds, ...existingPrimary.searchAds]
+              : existingPrimary.searchAds,
           mapsOutlets:
-            parsed.mapsOutlets.length > 0 ? parsed.mapsOutlets : periodData.mapsOutlets,
+            parsed.mapsOutlets.length > 0 ? parsed.mapsOutlets : existingPrimary.mapsOutlets,
         };
         await saveGooglePeriodData(nextData);
       }
 
-      const reloaded = await loadGooglePeriodData(periodKey);
-      setPeriodData(reloaded);
-      setGmbDisplayMode('monthly');
-      setSearchPage(1);
-      setMapsPage(1);
-      await refreshStoredPeriods();
+      await loadPeriods(normalizedPeriodKeys);
       pushToast(`Berhasil import ${parsed.detectedLabel}`, 'success');
     } catch (err) {
       pushToast(
@@ -761,78 +914,88 @@ export const DigitalMarketingGoogleView: React.FC = () => {
   };
 
   const handleSave = async () => {
+    if (isMultiPeriod) {
+      pushToast('Mode multi-periode bersifat gabungan otomatis dari data tersimpan. Pilih 1 bulan untuk menyimpan perubahan.', 'info');
+      return;
+    }
     const nextData: GooglePeriodData = {
       ...periodData,
+      periodKey: primaryPeriodKey,
       isSeedData: false,
       savedAtISO: new Date().toISOString(),
     };
     await saveGooglePeriodData(nextData);
     setPeriodData(nextData);
     await refreshStoredPeriods();
-    pushToast(`Data Google (GMB & Search) periode ${formatPeriodLabel(periodKey)} berhasil disimpan.`, 'success');
+    pushToast(`Data Google (GMB & Search) periode ${formatPeriodLabel(primaryPeriodKey)} berhasil disimpan.`, 'success');
   };
 
   const handleDeletePeriod = async () => {
-    const cleared = await deleteGooglePeriodData(periodKey);
-    setPeriodData(cleared);
+    for (const k of normalizedPeriodKeys) {
+      await deleteGooglePeriodData(k);
+    }
     setConfirmClear(false);
-    setSearchPage(1);
-    setMapsPage(1);
-    await refreshStoredPeriods();
-    pushToast(`Data Google periode ${formatPeriodLabel(periodKey)} telah dihapus bersih.`, 'info');
+    await loadPeriods(normalizedPeriodKeys);
+    pushToast(`Data Google periode ${activePeriodLabel} telah dihapus bersih.`, 'info');
   };
 
-  const handleJumpToPeriod = (targetKey: string) => {
-    const [yStr, mStr] = targetKey.split('-');
-    const y = Number(yStr);
-    const m = Number(mStr);
-    if (y >= 2020 && m >= 1 && m <= 12) {
-      setSelectedYear(y);
-      setSelectedMonth(m);
+  const handleCalendarRangeChange = (startISO: string, endISO: string) => {
+    setRangeStartISO(startISO);
+    setRangeEndISO(endISO);
+    const keys = enumeratePeriodKeysInRange(startISO, endISO);
+    if (keys.length > 0) {
+      setSelectedPeriodKeys(keys);
     }
   };
 
-  const handleExportExcel = async () => {
-    const modeLabel = isViewingRaw90d ? '90_Hari' : 'Bulanan';
-    const mapsRows = sortedMapsRows.map((r) => ({
-      Toko: r.outletName,
-      Alamat: r.address || '-',
-      'Google Penelusuran - Seluler': r.searchMobileViews,
-      'Google Penelusuran - Desktop': r.searchDesktopViews,
-      'Total Penelusuran': r.searchViews,
-      'Google Maps - Seluler': r.mapsMobileViews,
-      'Google Maps - Desktop': r.mapsDesktopViews,
-      'Total Maps Views': r.mapsViews,
-      'Total Views GMB': r.totalViews,
-      'Permintaan Rute': r.directionRequests,
-      'Panggilan Telepon': r.callClicks,
-      'Klik Situs Web': r.websiteClicks,
-      'Pesan & Interaksi Lain': r.otherInteractions,
-    }));
+  const handleApplyStoredPeriods = (nextValues: string[], isAll: boolean) => {
+    const chosen =
+      nextValues.length > 0
+        ? nextValues
+        : isAll
+          ? storedPeriodOptions.map((o) => o.value)
+          : [primaryPeriodKey];
+    const sorted = Array.from(new Set(chosen.filter((k) => /^\d{4}-\d{2}$/.test(k)))).sort();
+    const finalKeys = sorted.length > 0 ? sorted : [primaryPeriodKey];
+    setSelectedPeriodKeys(finalKeys);
 
-    const sheets: Array<{ name: string; rows: Record<string, string | number>[] }> = [
-      { name: `GMB per Toko (${modeLabel})`, rows: mapsRows },
-    ];
+    const firstKey = finalKeys[0];
+    const lastKey = finalKeys[finalKeys.length - 1];
+    const [y1, m1] = firstKey.split('-').map(Number);
+    const [y2, m2] = lastKey.split('-').map(Number);
+    if (y1 && m1 && y2 && m2) {
+      setRangeStartISO(getMonthBoundsISO(y1, m1).startISO);
+      setRangeEndISO(getMonthBoundsISO(y2, m2).endISO);
+    }
+    setStoredPeriodsOpen(false);
+  };
 
-    if (sortedSearchAds.length > 0) {
-      sheets.push({
-        name: 'Google Search Ads',
-        rows: sortedSearchAds.map((r) => ({
-          Tanggal: r.dateISO,
-          'Nama Kampanye': r.campaign,
-          'Keyword Group': r.keywordGroup,
-          Impressions: r.impressions,
-          Clicks: r.clicks,
-          'CTR (%)': r.ctrPct,
-          'Avg. CPC (Rp)': r.avgCpc,
-          'Ad Spend (Rp)': r.adSpend,
-          'Search Impr. Share (%)': r.searchImprSharePct,
-        })),
+  const handleExportPdf = async () => {
+    if (!reportContainerRef.current || isExportingPdf) return;
+    setIsExportingPdf(true);
+    try {
+      const slug =
+        normalizedPeriodKeys.length === 1
+          ? primaryPeriodKey
+          : `${normalizedPeriodKeys[0]}_sd_${primaryPeriodKey}`;
+      await exportVisibleViewToPdf({
+        element: reportContainerRef.current,
+        fileName: `Report_Digital_Marketing_Google_${slug}.pdf`,
+        title: 'Digital Marketing — Google',
+        subtitle: `Periode: ${activePeriodLabel}`,
+        orientation: 'landscape',
       });
+      pushToast(`Laporan PDF (${activePeriodLabel}) berhasil diekspor sesuai tampilan aktif.`, 'success');
+    } catch (err) {
+      pushToast(
+        err instanceof Error
+          ? `Gagal ekspor PDF: ${err.message}`
+          : 'Gagal membuat file PDF dari tampilan saat ini.',
+        'warning'
+      );
+    } finally {
+      setIsExportingPdf(false);
     }
-
-    await exportWorkbookXLSX(`Report_GMB_Google_${periodKey}_${modeLabel}.xlsx`, sheets);
-    pushToast(`Laporan GMB/Google ${formatPeriodLabel(periodKey)} berhasil diexport ke Excel.`, 'success');
   };
 
   const showSearchTable = (subTab === 'all' || subTab === 'search') && sortedSearchAds.length > 0;
@@ -846,56 +1009,40 @@ export const DigitalMarketingGoogleView: React.FC = () => {
         ? `Toko: ${selectedTokos[0]}`
         : `Toko (${selectedTokos.length})`;
 
+  const storedPeriodsPillLabel =
+    normalizedPeriodKeys.length === 1
+      ? `Bulan Tersimpan: ${formatShortPeriodKey(primaryPeriodKey)}`
+      : `Bulan Tersimpan (${normalizedPeriodKeys.length})`;
+
   return (
-    <div className="space-y-5">
+    <div ref={reportContainerRef} className="space-y-5">
       <input
         ref={fileInputRef}
         type="file"
         accept=".csv,.xlsx,.xls"
         onChange={handleFileImport}
         className="hidden"
+        data-pdf-exclude="true"
       />
 
       {/* Clean Single-Row Header & Action Toolbar */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#5C4E0E] dark:text-white whitespace-nowrap">
-          Digital Marketing — Google
-        </h1>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1 className="font-display text-xl sm:text-2xl font-bold tracking-tight text-[#5C4E0E] dark:text-white whitespace-nowrap">
+            Digital Marketing — Google
+          </h1>
+          <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#FAF5E4] dark:bg-slate-800 text-[#7A6A22] dark:text-slate-300 border border-[#E8E2CC] dark:border-slate-700">
+            {activePeriodLabel}
+          </span>
+        </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          {/* Periode (Bulan, Tahun) */}
-          <div className="inline-flex items-center h-9 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 overflow-hidden divide-x divide-[#E8E2CC] dark:divide-slate-700">
-            <select
-              aria-label="Pilih Bulan"
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(Number(e.target.value))}
-              className="h-full px-3 bg-transparent text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none cursor-pointer [&>option]:text-slate-900"
-            >
-              {MONTHS_ID.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Pilih Tahun"
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="h-full px-2.5 bg-transparent text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none cursor-pointer [&>option]:text-slate-900"
-            >
-              {YEAR_OPTIONS.map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
-
+        <div className="flex flex-wrap items-center justify-end gap-2" data-pdf-exclude="true">
           {/* Simpan */}
           <button
             type="button"
-            disabled={isEmptyAll}
+            disabled={isEmptyAll || isMultiPeriod}
             onClick={() => void handleSave()}
+            title={isMultiPeriod ? 'Pilih 1 bulan untuk menyimpan data periode' : 'Simpan data periode aktif'}
             className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 disabled:opacity-50 text-[#5C4E0E] dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
@@ -906,25 +1053,30 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            title={`Import file CSV/Excel GMB (${importDurationDays === 90 ? 'Mode 90 Hari → otomatis dibagi 3 bulan' : 'Mode 30 Hari → 1 bulan'})`}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs"
+            title="Import file CSV/Excel Google Business Profile (GMB) atau Google Search Ads"
+            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white text-xs font-semibold transition-colors cursor-pointer shadow-xs"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Import</span>
           </button>
 
-          {/* Ekspor */}
+          {/* Ekspor PDF (sesuai tampilan jendela aktif) */}
           <button
             type="button"
-            disabled={isEmptyAll}
-            onClick={() => void handleExportExcel()}
+            disabled={isEmptyAll || isExportingPdf}
+            onClick={() => void handleExportPdf()}
+            title="Ekspor tampilan halaman saat ini ke PDF"
             className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 disabled:opacity-50 text-[#5C4E0E] dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
           >
-            <Download className="w-3.5 h-3.5" />
-            <span>Ekspor</span>
+            {isExportingPdf ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileDown className="w-3.5 h-3.5" />
+            )}
+            <span>{isExportingPdf ? 'Mengekspor...' : 'Ekspor PDF'}</span>
           </button>
 
-          <TableRefreshButton className="h-9" />
+          <TableRefreshButton className="h-9" onRefresh={() => loadPeriods(normalizedPeriodKeys)} />
 
           {!isEmptyAll &&
             (!confirmClear ? (
@@ -959,72 +1111,13 @@ export const DigitalMarketingGoogleView: React.FC = () => {
         </div>
       </div>
 
-      {/* Stored Monthly Periods Quick-Jump Strip + 90-Day Source Banner */}
-      {(storedPeriods.length > 0 || hasRaw90DayTotals) && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-2.5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#5C4E0E] dark:text-slate-200 mr-1">
-              <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400" />
-              <span>Bulan Tersimpan:</span>
-            </span>
-            {storedPeriods.map((sp) => {
-              const active = sp.periodKey === periodKey;
-              return (
-                <button
-                  key={sp.periodKey}
-                  type="button"
-                  onClick={() => handleJumpToPeriod(sp.periodKey)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602]'
-                      : 'bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-300 hover:bg-[#EDE4C7] dark:hover:bg-slate-700'
-                  }`}
-                >
-                  {formatPeriodLabel(sp.periodKey)} ({sp.mapsCount})
-                </button>
-              );
-            })}
-          </div>
-
-          {hasRaw90DayTotals && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 text-[11px] text-[#7A6A22] dark:text-slate-400">
-                <Info className="w-3.5 h-3.5 text-[#F9A602]" />
-                <span>Tampilan:</span>
-              </span>
-              <div className="inline-flex rounded-xl bg-[#FDF9EC] dark:bg-slate-800 p-0.5 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setGmbDisplayMode('monthly')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    gmbDisplayMode === 'monthly'
-                      ? 'bg-[#F9A602] text-white'
-                      : 'text-[#5C4E0E] dark:text-slate-300'
-                  }`}
-                >
-                  Bulanan (÷3)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setGmbDisplayMode('raw90d')}
-                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    gmbDisplayMode === 'raw90d'
-                      ? 'bg-[#F9A602] text-white'
-                      : 'text-[#5C4E0E] dark:text-slate-300'
-                  }`}
-                >
-                  Total 90 Hari
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Compact Sub-tabs, GMB Import Mode & Search Bar */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-3 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex rounded-xl bg-[#FDF9EC] dark:bg-slate-800/80 p-0.5 border border-[#E8E2CC] dark:border-slate-700">
+      {/* Compact Sub-tabs, Single Multi-Select Bulan Tersimpan, Calendar Periode & Search Bar */}
+      <div
+        className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 px-3 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5"
+        data-pdf-exclude="true"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-[#FAF8F2] dark:bg-slate-800/80 p-0.5 border border-[#EFE9D4] dark:border-slate-700">
             {(
               [
                 { id: 'all', label: 'Semua' },
@@ -1047,35 +1140,59 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             ))}
           </div>
 
-          <div className="inline-flex items-center gap-1.5 text-[11px]">
-            <span className="text-slate-500 dark:text-slate-400 font-medium">Format File GMB:</span>
-            <div className="inline-flex rounded-xl bg-[#FDF9EC] dark:bg-slate-800/80 p-0.5 border border-[#E8E2CC] dark:border-slate-700 font-semibold">
+          {/* 1 Tombol Pilihan Bulan Tersimpan (Multi-Periode) */}
+          <div className="relative flex items-center gap-1.5">
+            <button
+              ref={storedPeriodsBtnRef}
+              type="button"
+              onClick={() => setStoredPeriodsOpen((v) => !v)}
+              className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                isMultiPeriod || storedPeriodsOpen
+                  ? 'border-[#5E5CE6] bg-indigo-50/90 dark:bg-indigo-950/60 text-[#5E5CE6] dark:text-indigo-300 font-semibold'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5 shrink-0" />
+              <span>{storedPeriodsPillLabel}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 opacity-70 transition-transform ${
+                  storedPeriodsOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {storedPeriodsOpen && (
+              <ExcelFilterPopover
+                options={storedPeriodOptions}
+                selectedValues={normalizedPeriodKeys}
+                emptyMeansAll={false}
+                ignoreOutsideRef={storedPeriodsBtnRef}
+                onApply={handleApplyStoredPeriods}
+                onCancel={() => setStoredPeriodsOpen(false)}
+              />
+            )}
+
+            {isMultiPeriod && (
               <button
                 type="button"
-                onClick={() => setImportDurationDays(90)}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                  importDurationDays === 90
-                    ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602]'
-                    : 'text-[#7A6A22] dark:text-slate-300'
-                }`}
-                title="File GMB 90 Hari otomatis dibagi rata ke 3 report bulanan"
+                onClick={() => handleApplyStoredPeriods([primaryPeriodKey], false)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-[#5E5CE6] dark:text-indigo-400 hover:underline cursor-pointer"
+                title="Kembali ke 1 bulan terakhir"
               >
-                90 Hari (÷3 Bln)
+                <X className="w-3.5 h-3.5" />
+                <span>Reset</span>
               </button>
-              <button
-                type="button"
-                onClick={() => setImportDurationDays(30)}
-                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                  importDurationDays === 30
-                    ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602]'
-                    : 'text-[#7A6A22] dark:text-slate-300'
-                }`}
-                title="File GMB 30 Hari langsung disimpan sebagai 1 bulan penuh"
-              >
-                30 Hari (1 Bln)
-              </button>
-            </div>
+            )}
           </div>
+
+          {/* Pilihan Periode Kalender (di samping kanan tombol Bulan Tersimpan) */}
+          <SingleCalendarRangePicker
+            startDate={rangeStartISO}
+            endDate={rangeEndISO}
+            onChangeRange={handleCalendarRangeChange}
+            align="left"
+            buttonClassName="inline-flex items-center gap-1.5 h-8 px-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          />
         </div>
 
         <div className="relative w-full lg:w-64">
@@ -1089,14 +1206,14 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               setMapsPage(1);
             }}
             placeholder="Cari toko, alamat, atau kampanye..."
-            className="w-full h-8 pl-8 pr-3 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs text-[#5C4E0E] dark:text-slate-100 placeholder:text-[#7A6A22]/60 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-indigo-500/40"
+            className="w-full h-8 pl-8 pr-3 rounded-xl bg-[#FAF8F2] dark:bg-slate-800 border border-[#EFE9D4] dark:border-slate-700 text-xs text-[#5C4E0E] dark:text-slate-100 placeholder:text-[#7A6A22]/60 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-indigo-500/40"
           />
         </div>
       </div>
 
       {/* 6 Primary KPI Cards — Real GMB Metrics + MoM & LY Growth */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
             <span>Google Penelusuran</span>
             <Search className="w-3.5 h-3.5" />
@@ -1116,7 +1233,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           />
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
             <span>Google Maps Views</span>
             <MapPin className="w-3.5 h-3.5" />
@@ -1136,7 +1253,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           />
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
             <span>Total Views GMB</span>
             <Eye className="w-3.5 h-3.5" />
@@ -1145,7 +1262,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             {formatIntId(kpis.totalGmbViews)}
           </div>
           <div className="text-[11px] font-mono-num text-[#7A6A22] dark:text-slate-400">
-            {isViewingRaw90d ? 'Akumulasi 90 Hari' : `Report Bulanan (${formatPeriodLabel(periodKey)})`}
+            {isMultiPeriod ? `Akumulasi ${activePeriodLabel}` : `Report Bulanan (${activePeriodLabel})`}
           </div>
           <CrmKpiDeltaStrip
             curr={kpis.totalGmbViews}
@@ -1166,7 +1283,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             {formatIntId(kpis.directionRequests)}
           </div>
           <div className="text-[11px] font-semibold text-[#7A6A22] dark:text-indigo-300">
-            Indikator kunjungan 6 toko
+            Indikator kunjungan {aggregatedMapsByToko.length || 6} toko
           </div>
           <CrmKpiDeltaStrip
             curr={kpis.directionRequests}
@@ -1177,7 +1294,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           />
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
             <span>Panggilan Telepon</span>
             <PhoneCall className="w-3.5 h-3.5" />
@@ -1197,7 +1314,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           />
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 space-y-1.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 space-y-1.5">
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
             <span>Klik Situs Web</span>
             <Globe className="w-3.5 h-3.5" />
@@ -1221,7 +1338,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
       {/* Optional Google Search Ads Summary Strip (only shown if Search Ads were imported) */}
       {kpis.searchClicks > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 flex items-center justify-between">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
                 Google Ads — Search Clicks
@@ -1232,7 +1349,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             </div>
             <MousePointerClick className="w-5 h-5 text-[#7A6A22] dark:text-indigo-400" />
           </div>
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 flex items-center justify-between">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
                 Impressions &amp; CTR
@@ -1243,7 +1360,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             </div>
             <Eye className="w-5 h-5 text-[#7A6A22] dark:text-indigo-400" />
           </div>
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 flex items-center justify-between">
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-4 flex items-center justify-between">
             <div>
               <div className="text-[11px] font-semibold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
                 Ad Spend &amp; Avg. CPC
@@ -1259,24 +1376,24 @@ export const DigitalMarketingGoogleView: React.FC = () => {
 
       {/* Clean Empty State — ZERO Sample Data */}
       {isEmptyAll && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-10 text-center space-y-3">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-10 text-center space-y-3">
           <div className="w-12 h-12 mx-auto rounded-2xl bg-[#FAF5E4] dark:bg-slate-800 flex items-center justify-center text-[#7A6A22] dark:text-indigo-400">
             <MapPin className="w-6 h-6" />
           </div>
           <p className="text-sm font-bold text-[#5C4E0E] dark:text-slate-100">
-            Belum ada data Google Business Profile (GMB) untuk periode {formatPeriodLabel(periodKey)}.
+            Belum ada data Google Business Profile (GMB) untuk periode {activePeriodLabel}.
           </p>
           <p className="text-xs text-[#7A6A22] dark:text-slate-400 max-w-xl mx-auto leading-relaxed">
             Seluruh data contoh/simulasi telah dibersihkan agar tidak terjadi kontraksi data. Silakan import file{' '}
-            <strong>CSV/Excel export asli Google Business Profile (GMB)</strong> 6 toko (periode 90 hari atau 30 hari) —
+            <strong>CSV/Excel export asli Google Business Profile (GMB)</strong> 6 toko —
             sistem otomatis mengenali 6 toko (Ngagel, Malang, Nyamplungan, Gresik, Sidoarjo, Gayungsari) dan menyusun{' '}
             <strong>Report Bulanan</strong> secara otomatis.
           </p>
-          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2" data-pdf-exclude="true">
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold cursor-pointer shadow-xs"
+              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white text-xs font-semibold cursor-pointer shadow-xs"
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Import File GMB (.csv / .xlsx)</span>
@@ -1288,7 +1405,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
       {/* 2 Charts */}
       {!isEmptyAll && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 space-y-3">
+          <div className="lg:col-span-7 bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-5 space-y-3">
             <div>
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 {chart1Data.title}
@@ -1298,23 +1415,31 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             <DualAxisTrendChart
               data={chart1Data.points}
               primaryLabel={chart1Data.primaryLabel}
+              primaryLyLabel={chart1Data.primaryLyLabel}
               secondaryLabel={chart1Data.secondaryLabel}
-              primaryColor="#7A6A22"
+              secondaryLyLabel={chart1Data.secondaryLyLabel}
+              showLyComparison={chart1Data.showLyComparison}
+              primaryColor="#9A852A"
+              primaryLyColor="#64748B"
               secondaryColor="#F9A602"
+              secondaryLyColor="#38BDF8"
             />
           </div>
 
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 space-y-3.5">
+          <div className="lg:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800 p-5 space-y-3.5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                   Performa GMB per Toko
                 </h2>
                 <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-                  Perbandingan {aggregatedMapsByToko.length} Toko fisik ({isViewingRaw90d ? '90 Hari' : 'Bulanan'})
+                  Perbandingan {aggregatedMapsByToko.length} Toko fisik ({activePeriodLabel})
                 </p>
               </div>
-              <div className="inline-flex rounded-lg bg-[#FDF9EC] dark:bg-slate-800 p-0.5 border border-[#E8E2CC] dark:border-slate-700 text-[10.5px] font-semibold">
+              <div
+                className="inline-flex rounded-lg bg-[#FAF8F2] dark:bg-slate-800 p-0.5 border border-[#EFE9D4] dark:border-slate-700 text-[10.5px] font-semibold"
+                data-pdf-exclude="true"
+              >
                 {(
                   [
                     { id: 'directionRequests', label: 'Rute' },
@@ -1448,28 +1573,27 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             title="Perbandingan Tren 3 Bulan & LY — Google (GMB & Search)"
             periods={comparisonPeriods}
             rows={googleSummaryRows}
-            onRefresh={() => loadPeriod(periodKey)}
+            onRefresh={() => loadPeriods(normalizedPeriodKeys)}
           />
         );
       })()}
 
       {/* Table 1: Performa Google Business Profile (GMB) per Toko */}
       {!isEmptyAll && showMapsTable && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/70 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800/80 shadow-xs overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#EFE9D4]/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
-                Report Google Business Profile (GMB) per Toko —{' '}
-                {isViewingRaw90d ? 'Total 90 Hari Asli' : `Bulanan (${formatPeriodLabel(periodKey)})`}
+                Report Google Business Profile (GMB) per Toko — {activePeriodLabel}
               </h2>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+              <p className="text-[11px] text-[#7A6A22]/85 dark:text-slate-400">
                 {gmbTableViewMode === 'compare'
                   ? `Pembanding 3 bulan (${comparisonPeriods.m2Label} → ${comparisonPeriods.m1Label} → ${comparisonPeriods.currLabel}) & ${comparisonPeriods.lyLabel} per toko`
                   : 'Breakdown Google Penelusuran (Seluler & Desktop), Google Maps (Seluler & Desktop), Permintaan Rute, Panggilan Telepon & Klik Situs Web'}
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex rounded-xl bg-white dark:bg-slate-800 p-0.5 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold">
+            <div className="flex flex-wrap items-center gap-2" data-pdf-exclude="true">
+              <div className="inline-flex rounded-xl bg-[#FAF8F2] dark:bg-slate-800 p-0.5 border border-[#EFE9D4] dark:border-slate-700 text-[11px] font-semibold">
                 <button
                   type="button"
                   onClick={() => setGmbTableViewMode('compare')}
@@ -1496,14 +1620,17 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               <span className="text-xs font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-300">
                 {formatIntId(sortedMapsRows.length)} Toko
               </span>
-              <TableRefreshButton size="xs" onRefresh={() => loadPeriod(periodKey)} />
+              <TableRefreshButton size="xs" onRefresh={() => loadPeriods(normalizedPeriodKeys)} />
             </div>
           </div>
 
           {/* Mandatory Standardized Excel Filter Bar Above Table Header */}
-          <div className="px-4 py-2.5 bg-slate-50 dark:bg-slate-800/70 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-2">
+          <div
+            className="px-4 py-2 bg-[#FAF8F2]/60 dark:bg-slate-900/70 border-b border-[#EFE9D4]/80 dark:border-slate-800/80 flex flex-wrap items-center gap-2"
+            data-pdf-exclude="true"
+          >
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
-              <Filter className="w-3 h-3 text-[#F9A602]" />
+              <Filter className="w-3 h-3 text-[#5E5CE6]" />
               <span>Filter:</span>
             </span>
 
@@ -1514,7 +1641,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                 onClick={() => setTokoPopoverOpen((v) => !v)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   selectedTokos.length > 0 || tokoPopoverOpen
-                    ? 'border-[#F9A602] bg-indigo-50/90 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-300 font-semibold'
+                    ? 'border-[#5E5CE6] bg-indigo-50/90 dark:bg-indigo-950/60 text-[#5E5CE6] dark:text-indigo-300 font-semibold'
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
                 }`}
               >
@@ -1551,7 +1678,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   setMapsPage(1);
                   setSearchPage(1);
                 }}
-                className="inline-flex items-center gap-1 ml-1 text-xs font-semibold text-[#F9A602] dark:text-indigo-400 hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1 ml-1 text-xs font-semibold text-[#5E5CE6] dark:text-indigo-400 hover:underline cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>Reset Filter</span>
@@ -1576,11 +1703,11 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               return (
                 <table className="w-full text-xs border-separate border-spacing-0">
                   <thead>
-                    <tr className="bg-[#DDD5B8]/65 dark:bg-slate-800/95">
+                    <tr className="bg-[#FAF8F2]/90 dark:bg-slate-800/50">
                       <th
                         rowSpan={2}
                         onClick={() => toggleMapsSort('outletName')}
-                        className="sticky left-0 z-20 bg-[#E7DFC5] dark:bg-slate-800 px-3.5 py-2 text-left text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-200 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap select-none cursor-pointer min-w-[170px] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                        className="sticky left-0 z-20 bg-[#FAF8F2] dark:bg-slate-900 px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap select-none cursor-pointer min-w-[165px]"
                       >
                         <span className="inline-flex items-center gap-1">
                           Toko
@@ -1592,7 +1719,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                           key={grp.key}
                           colSpan={6}
                           onClick={() => toggleMapsSort(grp.key)}
-                          className="px-2.5 py-1.5 text-center text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap select-none cursor-pointer"
+                          className="px-2.5 py-2 text-center text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-200 border-b border-r border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap select-none cursor-pointer"
                         >
                           <span className="inline-flex items-center justify-center gap-1">
                             {grp.label}
@@ -1601,25 +1728,25 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                         </th>
                       ))}
                     </tr>
-                    <tr className="bg-[#EFE8CE] dark:bg-slate-800/80 text-[10.5px]">
+                    <tr className="bg-[#FDFBF5] dark:bg-slate-900/60 text-[10.5px]">
                       {gmbMetricGroups.map((grp) => (
                         <React.Fragment key={`${grp.key}-sub`}>
-                          <th className="px-2 py-1.5 text-right font-semibold text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#DED5B8]/70 dark:border-slate-700/70 whitespace-nowrap">
+                          <th className="px-2.5 py-2 text-right font-medium text-[#7A6A22]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                             {comparisonPeriods.lyLabel}
                           </th>
-                          <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#DED5B8]/50 dark:border-slate-700/50 whitespace-nowrap">
+                          <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                             {comparisonPeriods.m2Label}
                           </th>
-                          <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#DED5B8]/50 dark:border-slate-700/50 whitespace-nowrap">
+                          <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                             {comparisonPeriods.m1Label}
                           </th>
-                          <th className="px-2 py-1.5 text-right font-bold text-[#3B2314] dark:text-[#F9A602] bg-[#FAF5E4]/80 dark:bg-[#F9A602]/10 border-b border-r border-[#DED5B8] dark:border-slate-700/70 whitespace-nowrap">
+                          <th className="px-2.5 py-2 text-right font-semibold text-[#3B2314] dark:text-[#F9A602] bg-[#FAF5E4]/50 dark:bg-[#F9A602]/10 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                             {comparisonPeriods.currLabel}
                           </th>
-                          <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#DED5B8]/50 dark:border-slate-700/50 whitespace-nowrap">
+                          <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                             Grt MoM
                           </th>
-                          <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap">
+                          <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-r border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                             Grt LY
                           </th>
                         </React.Fragment>
@@ -1634,14 +1761,14 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                       return (
                         <tr
                           key={row.outletName}
-                          className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/40 transition-colors"
+                          className="group hover:bg-[#FAF8F2]/70 dark:hover:bg-slate-800/30 transition-colors"
                         >
-                          <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-[#FDF9EC] dark:group-hover:bg-slate-800/80 px-3.5 py-2 border-b border-r border-[#E8E2CC] dark:border-slate-700/80 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)]">
-                            <div className="font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                          <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-[#FAF8F2] dark:group-hover:bg-slate-800/70 px-3.5 py-2.5 border-b border-r border-[#F3EEE0] dark:border-slate-800/80">
+                            <div className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                               {row.outletName}
                             </div>
                             {row.address && (
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[180px]" title={row.address}>
+                              <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate max-w-[175px]" title={row.address}>
                                 {row.address}
                               </div>
                             )}
@@ -1653,22 +1780,22 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                             const currVal = row[grp.key];
                             return (
                               <React.Fragment key={`${row.outletName}-${grp.key}`}>
-                                <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#F0E9D6] dark:border-slate-800/70 whitespace-nowrap">
+                                <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                                   {formatIntId(lyVal)}
                                 </td>
-                                <td className="px-2 py-2 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300 border-b border-r border-[#F5F0E0] dark:border-slate-800/50 whitespace-nowrap">
+                                <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                                   {formatIntId(m2Val)}
                                 </td>
-                                <td className="px-2 py-2 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300 border-b border-r border-[#F5F0E0] dark:border-slate-800/50 whitespace-nowrap">
+                                <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                                   {formatIntId(m1Val)}
                                 </td>
-                                <td className="px-2 py-2 text-right font-mono-num tabular-nums font-bold text-slate-900 dark:text-[#F9A602] bg-[#FAF5E4]/40 dark:bg-[#F9A602]/5 border-b border-r border-[#EFE9D4] dark:border-slate-800/70 whitespace-nowrap">
+                                <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums font-semibold text-slate-900 dark:text-[#F9A602] bg-[#FAF5E4]/30 dark:bg-[#F9A602]/5 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                                   {formatIntId(currVal)}
                                 </td>
-                                <td className="px-2 py-2 text-right border-b border-r border-[#F5F0E0] dark:border-slate-800/50 whitespace-nowrap">
+                                <td className="px-2.5 py-2.5 text-right border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                                   <CrmGrowthCell value={calcCrmGrowthPct(currVal, m1Val)} compact />
                                 </td>
-                                <td className="px-2 py-2 text-right border-b border-r border-[#E8E2CC] dark:border-slate-700/80 whitespace-nowrap">
+                                <td className="px-2.5 py-2.5 text-right border-b border-r border-[#EFE9D4] dark:border-slate-800/80 whitespace-nowrap">
                                   <CrmGrowthCell value={calcCrmGrowthPct(currVal, lyVal)} compact />
                                 </td>
                               </React.Fragment>
@@ -1680,8 +1807,8 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   </tbody>
                   {sortedMapsRows.length > 0 && (
                     <tfoot>
-                      <tr className="bg-[#FAF5E4] dark:bg-slate-800/95 font-bold text-slate-900 dark:text-white">
-                        <td className="sticky left-0 z-20 bg-[#FAF5E4] dark:bg-slate-800 px-3.5 py-2.5 border-t-2 border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                      <tr className="bg-[#FAF8F2] dark:bg-slate-800/60 font-semibold text-slate-900 dark:text-white">
+                        <td className="sticky left-0 z-20 bg-[#FAF8F2] dark:bg-slate-800 px-3.5 py-2.5 border-t border-r border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                           GRAND TOTAL ({sortedMapsRows.length} Toko)
                         </td>
                         {gmbMetricGroups.map((grp) => {
@@ -1691,22 +1818,22 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                           const currTot = Number((kpis as Record<string, number>)[grp.totalKey] ?? 0);
                           return (
                             <React.Fragment key={`tot-${grp.key}`}>
-                              <td className="px-2 py-2.5 text-right font-mono-num tabular-nums font-semibold text-[#7A6A22] dark:text-slate-400 border-t-2 border-r border-[#DED5B8] dark:border-slate-700/70 whitespace-nowrap">
+                              <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums font-medium text-[#7A6A22] dark:text-slate-400 border-t border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                                 {formatIntId(lyTot)}
                               </td>
-                              <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#DED5B8]/60 dark:border-slate-700/60 whitespace-nowrap">
+                              <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums border-t border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                                 {formatIntId(m2Tot)}
                               </td>
-                              <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#DED5B8]/60 dark:border-slate-700/60 whitespace-nowrap">
+                              <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums border-t border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                                 {formatIntId(m1Tot)}
                               </td>
-                              <td className="px-2 py-2.5 text-right font-mono-num tabular-nums text-slate-900 dark:text-[#F9A602] border-t-2 border-r border-[#DED5B8] dark:border-slate-700/70 whitespace-nowrap">
+                              <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums font-bold text-slate-900 dark:text-[#F9A602] border-t border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                                 {formatIntId(currTot)}
                               </td>
-                              <td className="px-2 py-2.5 text-right border-t-2 border-r border-[#DED5B8]/60 dark:border-slate-700/60 whitespace-nowrap">
+                              <td className="px-2.5 py-2.5 text-right border-t border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                                 <CrmGrowthCell value={calcCrmGrowthPct(currTot, m1Tot)} compact />
                               </td>
-                              <td className="px-2 py-2.5 text-right border-t-2 border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap">
+                              <td className="px-2.5 py-2.5 text-right border-t border-r border-[#DDD5B8] dark:border-slate-700 whitespace-nowrap">
                                 <CrmGrowthCell value={calcCrmGrowthPct(currTot, lyTot)} compact />
                               </td>
                             </React.Fragment>
@@ -1719,41 +1846,41 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               );
             })() : (
             <table className="w-full text-xs border-collapse">
-              <thead className="bg-[#DDD5B8]/55 dark:bg-slate-800/80 border-b border-[#E8E2CC] dark:border-slate-800">
+              <thead className="bg-[#FAF8F2]/90 dark:bg-slate-800/50 border-b border-[#EFE9D4] dark:border-slate-800">
                 <tr>
                   <th
                     onClick={() => toggleMapsSort('outletName')}
-                    className="px-3.5 py-2.5 text-left text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-1">
                       Toko
                       <ArrowUpDown className={`w-3 h-3 ${mapsSortKey === 'outletName' ? 'opacity-100' : 'opacity-40'}`} />
                     </span>
                   </th>
-                  <th className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
+                  <th className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
                     Search Seluler
                   </th>
-                  <th className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
+                  <th className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
                     Search Desk
                   </th>
                   <th
                     onClick={() => toggleMapsSort('searchViews')}
-                    className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       Total Search
                       <ArrowUpDown className={`w-3 h-3 ${mapsSortKey === 'searchViews' ? 'opacity-100' : 'opacity-40'}`} />
                     </span>
                   </th>
-                  <th className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
+                  <th className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
                     Maps Seluler
                   </th>
-                  <th className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
+                  <th className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap">
                     Maps Desk
                   </th>
                   <th
                     onClick={() => toggleMapsSort('mapsViews')}
-                    className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       Total Maps
@@ -1762,7 +1889,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   </th>
                   <th
                     onClick={() => toggleMapsSort('totalViews')}
-                    className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       Total Views
@@ -1771,7 +1898,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   </th>
                   <th
                     onClick={() => toggleMapsSort('directionRequests')}
-                    className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       Rute
@@ -1780,7 +1907,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   </th>
                   <th
                     onClick={() => toggleMapsSort('callClicks')}
-                    className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       Telepon
@@ -1789,7 +1916,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   </th>
                   <th
                     onClick={() => toggleMapsSort('websiteClicks')}
-                    className="px-3 py-2.5 text-right text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
+                    className="px-3 py-2.5 text-right text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 whitespace-nowrap select-none cursor-pointer"
                   >
                     <span className="inline-flex items-center justify-end gap-1">
                       Situs Web
@@ -1798,35 +1925,35 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#F0E9D6] dark:divide-slate-800/80">
+              <tbody className="divide-y divide-[#F3EEE0] dark:divide-slate-800/70">
                 {paginatedMapsRows.map((row) => (
                   <tr
                     key={row.outletName}
-                    className="hover:bg-[#FDF9EC] dark:hover:bg-slate-800/40 transition-colors"
+                    className="hover:bg-[#FAF8F2]/70 dark:hover:bg-slate-800/30 transition-colors"
                   >
-                    <td className="px-3.5 py-2.5 min-w-[180px]">
-                      <div className="font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                    <td className="px-3.5 py-2.5 min-w-[175px]">
+                      <div className="font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                         {row.outletName}
                       </div>
                       {row.address && (
-                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate max-w-[230px]" title={row.address}>
+                        <div className="text-[10.5px] text-slate-400 dark:text-slate-500 truncate max-w-[230px]" title={row.address}>
                           {row.address}
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300">
+                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300">
                       {formatIntId(row.searchMobileViews)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300">
+                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300">
                       {formatIntId(row.searchDesktopViews)}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono-num tabular-nums font-semibold text-slate-900 dark:text-slate-100">
                       {formatIntId(row.searchViews)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300">
+                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300">
                       {formatIntId(row.mapsMobileViews)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300">
+                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300">
                       {formatIntId(row.mapsDesktopViews)}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono-num tabular-nums font-semibold text-slate-900 dark:text-slate-100">
@@ -1838,10 +1965,10 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                     <td className="px-3 py-2.5 text-right font-mono-num tabular-nums font-bold text-slate-900 dark:text-indigo-300">
                       {formatIntId(row.directionRequests)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-900 dark:text-slate-200">
+                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-800 dark:text-slate-200">
                       {formatIntId(row.callClicks)}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-900 dark:text-slate-200">
+                    <td className="px-3 py-2.5 text-right font-mono-num tabular-nums text-slate-800 dark:text-slate-200">
                       {formatIntId(row.websiteClicks)}
                     </td>
                   </tr>
@@ -1849,7 +1976,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               </tbody>
               {sortedMapsRows.length > 0 && (
                 <tfoot>
-                  <tr className="bg-[#FAF5E4] dark:bg-slate-800/90 border-t-2 border-[#DDD5B8] dark:border-slate-700 font-bold text-slate-900 dark:text-white">
+                  <tr className="bg-[#FAF8F2] dark:bg-slate-800/60 border-t border-[#DDD5B8] dark:border-slate-700 font-semibold text-slate-900 dark:text-white">
                     <td className="px-3.5 py-2.5 whitespace-nowrap">
                       GRAND TOTAL ({sortedMapsRows.length} Toko)
                     </td>
@@ -1890,7 +2017,10 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             )}
           </div>
 
-          <div className="px-4 py-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-[#7A6A22] dark:text-slate-400">
+          <div
+            className="px-4 py-2.5 border-t border-[#EFE9D4]/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-[#7A6A22] dark:text-slate-400"
+            data-pdf-exclude="true"
+          >
             <div className="flex items-center gap-2">
               <span>
                 Menampilkan{' '}
@@ -1911,7 +2041,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   setMapsPageSize(Number(e.target.value));
                   setMapsPage(1);
                 }}
-                className="h-7 px-2 rounded-lg bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200"
+                className="h-7 px-2 rounded-lg bg-[#FAF8F2] dark:bg-slate-800 border border-[#EFE9D4] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200"
               >
                 {PAGE_SIZE_OPTIONS.map((sz) => (
                   <option key={sz} value={sz}>
@@ -1925,7 +2055,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                 type="button"
                 disabled={safeMapsPage <= 1}
                 onClick={() => setMapsPage((p) => Math.max(1, p - 1))}
-                className="px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
+                className="px-2.5 py-1 rounded-lg border border-[#EFE9D4] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
               >
                 Prev
               </button>
@@ -1936,7 +2066,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                 type="button"
                 disabled={safeMapsPage >= mapsTotalPages}
                 onClick={() => setMapsPage((p) => Math.min(mapsTotalPages, p + 1))}
-                className="px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
+                className="px-2.5 py-1 rounded-lg border border-[#EFE9D4] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
               >
                 Next
               </button>
@@ -1947,27 +2077,29 @@ export const DigitalMarketingGoogleView: React.FC = () => {
 
       {/* Table 2: Google Search Ads (only displayed when real Google Search Ads data is imported) */}
       {!isEmptyAll && showSearchTable && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/70 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#EFE9D4] dark:border-slate-800/80 shadow-xs overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-[#EFE9D4]/80 dark:border-slate-800/80 bg-white dark:bg-slate-900 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 Tabel Google Search Ads ({formatIntId(sortedSearchAds.length)} baris)
               </h2>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+              <p className="text-[11px] text-[#7A6A22]/85 dark:text-slate-400">
                 Auto-mapping dari export Google Ads Search Campaigns · Metrik Impressions, Clicks, CTR, CPC &amp; Ad Spend
               </p>
             </div>
-            <TableRefreshButton size="xs" onRefresh={() => loadPeriod(periodKey)} />
+            <div data-pdf-exclude="true">
+              <TableRefreshButton size="xs" onRefresh={() => loadPeriods(normalizedPeriodKeys)} />
+            </div>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-xs border-separate border-spacing-0">
               <thead>
-                <tr className="bg-[#DDD5B8]/65 dark:bg-slate-800/95">
+                <tr className="bg-[#FAF8F2]/90 dark:bg-slate-800/50">
                   <th
                     rowSpan={2}
                     onClick={() => toggleSearchSort('campaign')}
-                    className="sticky left-0 z-20 bg-[#E7DFC5] dark:bg-slate-800 px-3.5 py-2 text-left text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-200 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap select-none cursor-pointer min-w-[230px]"
+                    className="sticky left-0 z-20 bg-[#FAF8F2] dark:bg-slate-900 px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap select-none cursor-pointer min-w-[220px]"
                   >
                     <span className="inline-flex items-center gap-1">
                       Nama Kampanye / Keyword Group
@@ -1987,7 +2119,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                       key={col.key}
                       colSpan={6}
                       onClick={() => toggleSearchSort(col.key)}
-                      className="px-2.5 py-1.5 text-center text-[11px] font-bold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap select-none cursor-pointer"
+                      className="px-2.5 py-2 text-center text-[11px] font-semibold uppercase tracking-wider text-[#5C4E0E] dark:text-slate-200 border-b border-r border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap select-none cursor-pointer"
                     >
                       <span className="inline-flex items-center justify-center gap-1">
                         {col.label}
@@ -1996,25 +2128,25 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                     </th>
                   ))}
                 </tr>
-                <tr className="bg-[#EFE8CE] dark:bg-slate-800/80 text-[10.5px]">
+                <tr className="bg-[#FDFBF5] dark:bg-slate-900/60 text-[10.5px]">
                   {[0, 1, 2, 3, 4].map((gi) => (
                     <React.Fragment key={`sa-sub-${gi}`}>
-                      <th className="px-2 py-1.5 text-right font-semibold text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#DED5B8]/70 dark:border-slate-700/70 whitespace-nowrap">
+                      <th className="px-2.5 py-2 text-right font-medium text-[#7A6A22]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                         {comparisonPeriods.lyLabel}
                       </th>
-                      <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#DED5B8]/50 dark:border-slate-700/50 whitespace-nowrap">
+                      <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                         {comparisonPeriods.m2Label}
                       </th>
-                      <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#DED5B8]/50 dark:border-slate-700/50 whitespace-nowrap">
+                      <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                         {comparisonPeriods.m1Label}
                       </th>
-                      <th className="px-2 py-1.5 text-right font-bold text-[#3B2314] dark:text-[#F9A602] bg-[#FAF5E4]/80 dark:bg-[#F9A602]/10 border-b border-r border-[#DED5B8] dark:border-slate-700/70 whitespace-nowrap">
+                      <th className="px-2.5 py-2 text-right font-semibold text-[#3B2314] dark:text-[#F9A602] bg-[#FAF5E4]/50 dark:bg-[#F9A602]/10 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                         {comparisonPeriods.currLabel}
                       </th>
-                      <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#DED5B8]/50 dark:border-slate-700/50 whitespace-nowrap">
+                      <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                         Grt MoM
                       </th>
-                      <th className="px-2 py-1.5 text-right font-semibold text-[#5C4E0E] dark:text-slate-300 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap">
+                      <th className="px-2.5 py-2 text-right font-medium text-[#5C4E0E]/85 dark:text-slate-400 border-b border-r border-[#EFE9D4] dark:border-slate-800 whitespace-nowrap">
                         Grt LY
                       </th>
                     </React.Fragment>
@@ -2045,34 +2177,34 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   return (
                     <tr
                       key={r.id}
-                      className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/40 transition-colors"
+                      className="group hover:bg-[#FAF8F2]/70 dark:hover:bg-slate-800/30 transition-colors"
                     >
-                      <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-[#FDF9EC] dark:group-hover:bg-slate-800/80 px-3.5 py-2 border-b border-r border-[#E8E2CC] dark:border-slate-700/80 min-w-[230px]">
+                      <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-[#FAF8F2] dark:group-hover:bg-slate-800/70 px-3.5 py-2.5 border-b border-r border-[#F3EEE0] dark:border-slate-800/80 min-w-[220px]">
                         <div className="font-semibold text-slate-900 dark:text-slate-100">
                           {r.campaign}
                         </div>
-                        <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        <div className="text-[10.5px] text-slate-400 dark:text-slate-500">
                           {r.keywordGroup} · {r.dateISO}
                         </div>
                       </td>
                       {groups.map((g) => (
                         <React.Fragment key={`${r.id}-${g.k}`}>
-                          <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#F0E9D6] dark:border-slate-800/70 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                             {g.fmt(g.ly)}
                           </td>
-                          <td className="px-2 py-2 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300 border-b border-r border-[#F5F0E0] dark:border-slate-800/50 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                             {g.fmt(g.m2)}
                           </td>
-                          <td className="px-2 py-2 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300 border-b border-r border-[#F5F0E0] dark:border-slate-800/50 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums text-slate-600 dark:text-slate-300 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                             {g.fmt(g.m1)}
                           </td>
-                          <td className="px-2 py-2 text-right font-mono-num tabular-nums font-bold text-slate-900 dark:text-[#F9A602] bg-[#FAF5E4]/40 dark:bg-[#F9A602]/5 border-b border-r border-[#EFE9D4] dark:border-slate-800/70 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right font-mono-num tabular-nums font-semibold text-slate-900 dark:text-[#F9A602] bg-[#FAF5E4]/30 dark:bg-[#F9A602]/5 border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                             {g.fmt(g.curr)}
                           </td>
-                          <td className="px-2 py-2 text-right border-b border-r border-[#F5F0E0] dark:border-slate-800/50 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right border-b border-[#F3EEE0] dark:border-slate-800/60 whitespace-nowrap">
                             <CrmGrowthCell value={calcCrmGrowthPct(g.curr, g.m1)} inverseColor={g.inv} compact />
                           </td>
-                          <td className="px-2 py-2 text-right border-b border-r border-[#E8E2CC] dark:border-slate-700/80 whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-right border-b border-r border-[#EFE9D4] dark:border-slate-800/80 whitespace-nowrap">
                             <CrmGrowthCell value={calcCrmGrowthPct(g.curr, g.ly)} inverseColor={g.inv} compact />
                           </td>
                         </React.Fragment>
@@ -2084,7 +2216,10 @@ export const DigitalMarketingGoogleView: React.FC = () => {
             </table>
           </div>
 
-          <div className="px-4 py-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs text-[#7A6A22] dark:text-slate-400">
+          <div
+            className="px-4 py-2.5 border-t border-[#EFE9D4]/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs text-[#7A6A22] dark:text-slate-400"
+            data-pdf-exclude="true"
+          >
             <div className="flex items-center gap-2">
               <span>
                 Menampilkan{' '}
@@ -2104,7 +2239,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                   setSearchPageSize(Number(e.target.value));
                   setSearchPage(1);
                 }}
-                className="h-7 px-2 rounded-lg bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200"
+                className="h-7 px-2 rounded-lg bg-[#FAF8F2] dark:bg-slate-800 border border-[#EFE9D4] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200"
               >
                 {PAGE_SIZE_OPTIONS.map((sz) => (
                   <option key={sz} value={sz}>
@@ -2118,7 +2253,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                 type="button"
                 disabled={safeSearchPage <= 1}
                 onClick={() => setSearchPage((p) => Math.max(1, p - 1))}
-                className="px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
+                className="px-2.5 py-1 rounded-lg border border-[#EFE9D4] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
               >
                 Prev
               </button>
@@ -2129,7 +2264,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                 type="button"
                 disabled={safeSearchPage >= searchTotalPages}
                 onClick={() => setSearchPage((p) => Math.min(searchTotalPages, p + 1))}
-                className="px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
+                className="px-2.5 py-1 rounded-lg border border-[#EFE9D4] dark:border-slate-700 disabled:opacity-40 font-semibold cursor-pointer disabled:cursor-not-allowed"
               >
                 Next
               </button>
