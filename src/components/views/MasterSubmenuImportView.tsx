@@ -909,9 +909,6 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
             <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
               {meta.title}
             </h1>
-            <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-              {meta.subtitle}
-            </p>
           </div>
         </div>
 
@@ -932,9 +929,6 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
                 Import {meta.title} (.xlsx / .xls / .csv)
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {meta.expectedHint}
-              </p>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">

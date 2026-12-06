@@ -936,7 +936,6 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
               <h1 className="font-display text-lg sm:text-xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
                 {headerMeta.title}
               </h1>
-              <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">{headerMeta.subtitle}</p>
             </div>
           </div>
 

@@ -60,16 +60,11 @@ export const RfmSegmentationChart: React.FC<RfmSegmentationChartProps> = ({
   return (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <PieChart className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-            <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
-              Segmentasi Member (Master Segment)
-            </h3>
-          </div>
-          <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Otomatis berdasarkan kriteria Master Segment — klik segmen untuk memfilter daftar member
-          </p>
+        <div className="flex items-center gap-2">
+          <PieChart className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
+          <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
+            Segmentasi Member (Master Segment)
+          </h3>
         </div>
 
         {hasActiveFilter && (
@@ -271,16 +266,11 @@ export const MemberTrendChart: React.FC<MemberTrendChartProps> = ({ trend, granu
   return (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 flex flex-col gap-3.5">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <BarChart3 className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-            <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
-              Tren Omzet Member vs. Non-Member
-            </h3>
-          </div>
-          <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Agregasi {granularity === 'daily' ? 'harian' : 'bulanan'} — memantau konversi belanja member
-          </p>
+        <div className="flex items-center gap-2">
+          <BarChart3 className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
+          <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
+            Tren Omzet Member vs. Non-Member
+          </h3>
         </div>
 
         <div className="inline-flex items-center rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 p-0.5 text-[11px] font-semibold">
@@ -556,16 +546,11 @@ export const TopDepartmentFamilyChart: React.FC<TopDepartmentFamilyChartProps> =
   return (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <Tags className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-            <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
-              Top Item Department / Family per Segmen
-            </h3>
-          </div>
-          <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Kategori produk terlaris — menuntun penawaran promo sesuai selera segmen
-          </p>
+        <div className="flex items-center gap-2">
+          <Tags className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
+          <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
+            Top Item Department / Family per Segmen
+          </h3>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -692,16 +677,11 @@ export const DiscountSensitivityChart: React.FC<DiscountSensitivityChartProps> =
   return (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <Percent className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-            <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
-              Discount Sensitivity Analysis
-            </h3>
-          </div>
-          <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Rasio <code className="font-mono-num">Discount / Amount</code> membedakan Full-Price Buyer vs. Promo Hunter
-          </p>
+        <div className="flex items-center gap-2">
+          <Percent className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
+          <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
+            Discount Sensitivity Analysis
+          </h3>
         </div>
         <span className="font-mono-num tabular-nums text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-300">
           {totalActiveMembers.toLocaleString('id-ID')} Member Aktif

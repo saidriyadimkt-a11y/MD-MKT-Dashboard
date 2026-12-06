@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  Calendar,
   ChevronDown,
   ChevronRight,
   Download,
@@ -11,12 +10,6 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
-import {
-  SingleCalendarRangePicker,
-  extractYearMonthFromISO,
-  monthYearToRangeISO,
-  yearToRangeISO,
-} from '../common/SingleCalendarRangePicker';
 import {
   exportToCSV,
   formatDateID,
@@ -42,22 +35,6 @@ import {
   SlideshowTriggerButton,
 } from '../common/ReportSlideshow';
 import { DailySalesMarginReportCard } from './DailySalesMarginReportCard';
-
-const CHART_MONTH_OPTIONS = [
-  { value: 'ALL', label: 'Semua Bulan' },
-  { value: '01', label: 'Jan' },
-  { value: '02', label: 'Feb' },
-  { value: '03', label: 'Mar' },
-  { value: '04', label: 'Apr' },
-  { value: '05', label: 'Mei' },
-  { value: '06', label: 'Jun' },
-  { value: '07', label: 'Jul' },
-  { value: '08', label: 'Agu' },
-  { value: '09', label: 'Sep' },
-  { value: '10', label: 'Okt' },
-  { value: '11', label: 'Nov' },
-  { value: '12', label: 'Des' },
-] as const;
 
 const SHORT_MONTH_3 = [
   'Jan',
@@ -93,6 +70,10 @@ function shiftMonthDateISO(baseISO: string, deltaMonths: number): string {
   )
     .toISOString()
     .slice(0, 10);
+}
+
+function shiftYearDateISO(baseISO: string, deltaYears: number): string {
+  return shiftMonthDateISO(baseISO, deltaYears * 12);
 }
 
 type DailyTreeLevel = 'year' | 'quarter' | 'month' | 'week' | 'date' | 'store';
@@ -193,6 +174,18 @@ function collectExpandedKeysUpToDepth(
   return acc;
 }
 
+function isExcludedUubBranch(branch: { code?: string; name?: string }): boolean {
+  const code = (branch.code ?? '').trim().toUpperCase();
+  const name = (branch.name ?? '').trim().toUpperCase();
+  return (
+    code === 'UUB' ||
+    name === 'UUB' ||
+    /\bUUB\b/.test(code) ||
+    /\bUUB\b/.test(name) ||
+    name.includes('USAHA UTAMA BERSAUDARA')
+  );
+}
+
 export const ReportSpdStdApcView: React.FC = () => {
   const {
     accessibleBranches,
@@ -219,6 +212,11 @@ export const ReportSpdStdApcView: React.FC = () => {
     pushToast,
   } = useRetailStore();
 
+  const reportBranches = useMemo(
+    () => accessibleBranches.filter((b) => !isExcludedUubBranch(b)),
+    [accessibleBranches]
+  );
+
   const canEditTarget =
     (currentUser?.permissions.allowedMenus.includes('master') ?? false) &&
     (currentUser?.permissions.canEditMaster ?? false);
@@ -226,59 +224,57 @@ export const ReportSpdStdApcView: React.FC = () => {
 
   const [sortBy, setSortBy] = useState<'spd' | 'std' | 'apc' | 'achievement'>('achievement');
   const [chartMetric, setChartMetric] = useState<OutletComparisonMetric>('spd');
-  const [chartYear, setChartYear] = useState<string>(
-    () => dateBounds.endISO.slice(0, 4) || String(new Date().getFullYear())
-  );
-  const [chartMonth, setChartMonth] = useState<string>(
-    () => dateBounds.endISO.slice(5, 7) || 'ALL'
-  );
   // Default open down to Tgl (expand year=0, quarter=1, month=2, week=3 -> Tgl rows visible; click Tgl to expand Nama toko)
   const [dailyExpandLevel, setDailyExpandLevel] = useState<number>(3);
   const [expandedDailyKeys, setExpandedDailyKeys] = useState<Set<string>>(() => new Set());
   const [slideshowOpen, setSlideshowOpen] = useState(false);
 
-  const availableChartYears = useMemo<string[]>(() => {
-    const yearSet = new Set<string>();
-    const addDateYear = (iso?: string) => {
-      if (iso && /^\d{4}/.test(iso)) {
-        yearSet.add(iso.slice(0, 4));
-      }
+  // Chart period automatically follows global TopBar header dateBounds
+  const chartPeriodMeta = useMemo(() => {
+    const endISO = dateBounds.endISO || '2026-12-31';
+    const startISO = dateBounds.startISO || endISO;
+    const yearNum = Number(endISO.slice(0, 4)) || 2026;
+    const isFullYear =
+      startISO.slice(0, 4) === endISO.slice(0, 4) &&
+      startISO.slice(5, 10) === '01-01' &&
+      endISO.slice(5, 10) === '12-31';
+    const isSameMonth = startISO.slice(0, 7) === endISO.slice(0, 7);
+    const monthNum = isFullYear ? 0 : Number(endISO.slice(5, 7)) || 1;
+    const lastDayOfEndMonth =
+      monthNum >= 1 && monthNum <= 12
+        ? new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate()
+        : 31;
+    const isFullSingleMonth =
+      !isFullYear &&
+      isSameMonth &&
+      startISO.slice(8, 10) === '01' &&
+      Number(endISO.slice(8, 10)) === lastDayOfEndMonth;
+
+    let label: string;
+    if (isFullYear) {
+      label = `Semua Bulan ${yearNum}`;
+    } else if (isFullSingleMonth && monthNum >= 1 && monthNum <= 12) {
+      label = `${SHORT_MONTH_3[monthNum - 1]} ${yearNum}`;
+    } else {
+      label = `${formatDateID(startISO)} — ${formatDateID(endISO)}`;
+    }
+
+    return {
+      startISO,
+      endISO,
+      yearNum,
+      monthNum,
+      isFullYear,
+      isSameMonth,
+      label,
     };
-    addDateYear(dateBounds.endISO);
-    addDateYear(dateBounds.startISO);
-    dailyPerfRecords.forEach((r) => addDateYear(r.dateISO));
-    transactions.forEach((t) => addDateYear(t.dateISO));
-
-    if (yearSet.size === 0) {
-      yearSet.add(String(new Date().getFullYear()));
-    }
-    const maxYear = Math.max(...Array.from(yearSet).map(Number));
-    if (
-      yearSet.size === 1 &&
-      (histBaselines.length > 0 || dailyPerfRecords.some((r) => r.spdLy > 0))
-    ) {
-      yearSet.add(String(maxYear - 1));
-    }
-
-    return Array.from(yearSet).sort((a, b) => Number(b) - Number(a));
-  }, [dateBounds.endISO, dateBounds.startISO, dailyPerfRecords, transactions, histBaselines]);
-
-  const effectiveChartYear = availableChartYears.includes(chartYear)
-    ? chartYear
-    : availableChartYears[0];
-
-  const selectedMonthOption = useMemo(
-    () => CHART_MONTH_OPTIONS.find((m) => m.value === chartMonth) ?? CHART_MONTH_OPTIONS[0],
-    [chartMonth]
-  );
+  }, [dateBounds.startISO, dateBounds.endISO]);
 
   const outletChartItems = useMemo<SpdComparisonItem[]>(() => {
-    const yearNum = Number(effectiveChartYear) || 2026;
-    const isAllMonths = chartMonth === 'ALL';
-    const monthNum = isAllMonths ? 0 : Number(chartMonth);
+    const { startISO, endISO, yearNum, monthNum, isFullYear } = chartPeriodMeta;
 
     const activeBranches = filterBranchesBySelection(
-      accessibleBranches,
+      reportBranches,
       filters.selectedBranchId
     );
 
@@ -286,11 +282,14 @@ export const ReportSpdStdApcView: React.FC = () => {
 
     const targetByBranchId = new Map(targets.map((t) => [t.branchId, t]));
 
-    const actPrefix = isAllMonths ? `${yearNum}-` : `${yearNum}-${chartMonth}-`;
-    const lmYear = monthNum === 1 ? yearNum - 1 : yearNum;
-    const lmMonthStr = String(monthNum === 1 ? 12 : Math.max(1, monthNum - 1)).padStart(2, '0');
-    const lmPrefix = isAllMonths ? '' : `${lmYear}-${lmMonthStr}-`;
-    const lyPrefix = isAllMonths ? `${yearNum - 1}-` : `${yearNum - 1}-${chartMonth}-`;
+    const lmStartISO = shiftMonthDateISO(startISO, -1);
+    const lmEndISO = shiftMonthDateISO(endISO, -1);
+    const lyStartISO = shiftYearDateISO(startISO, -1);
+    const lyEndISO = shiftYearDateISO(endISO, -1);
+    const nextYearStartISO = shiftYearDateISO(startISO, 1);
+    const nextYearEndISO = shiftYearDateISO(endISO, 1);
+
+    const inRange = (iso: string, s: string, e: string) => iso >= s && iso <= e;
 
     const dedupedPerfs = buildCanonicalDailyPerfRecords(dailyPerfRecords, transactions, {
       loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
@@ -349,7 +348,7 @@ export const ReportSpdStdApcView: React.FC = () => {
         const recByDate = new Map<string, (typeof allRecs)[number]>();
         allRecs.forEach((r) => recByDate.set(r.dateISO, r));
 
-        const actRecs = allRecs.filter((r) => r.dateISO.startsWith(actPrefix));
+        const actRecs = allRecs.filter((r) => inRange(r.dateISO, startISO, endISO));
         const actDates = Array.from(new Set(actRecs.map((r) => r.dateISO))).sort();
         const actDays = Math.max(1, actDates.length);
 
@@ -421,11 +420,10 @@ export const ReportSpdStdApcView: React.FC = () => {
                 : 0;
         } else if (!globalLiveYears.has(yearNum)) {
           // Only fallback to next-year explicit LY column when no live history exists for yearNum anywhere
-          const nextYearPrefix = isAllMonths ? `${yearNum + 1}-` : `${yearNum + 1}-${chartMonth}-`;
           const nextYearRecs = allRecs.filter(
             (r) =>
               r.source !== 'tx-aggregated' &&
-              r.dateISO.startsWith(nextYearPrefix) &&
+              inRange(r.dateISO, nextYearStartISO, nextYearEndISO) &&
               (r.spdLy > 0 || r.stdLy > 0)
           );
           if (nextYearRecs.length > 0) {
@@ -444,11 +442,11 @@ export const ReportSpdStdApcView: React.FC = () => {
           }
         }
 
-        // LM fallback: if specific month is chosen and LM still 0, read entire previous calendar month
+        // LM fallback: if specific range is chosen and LM still 0, read shifted previous month range
         let lmSalesDays = lmSalesDates.size > 0 ? lmSalesDates.size : actDays;
         let lmTxDays = lmTxDates.size > 0 ? lmTxDates.size : actDays;
-        if ((lmSales === 0 || lmTx === 0) && !isAllMonths && lmPrefix) {
-          const prevMonthRecs = allRecs.filter((r) => r.dateISO.startsWith(lmPrefix));
+        if ((lmSales === 0 || lmTx === 0) && !isFullYear) {
+          const prevMonthRecs = allRecs.filter((r) => inRange(r.dateISO, lmStartISO, lmEndISO));
           const prevMonthDates = new Set(prevMonthRecs.map((r) => r.dateISO));
           const prevSales = prevMonthRecs.reduce((s, r) => s + resolvePerfNetSales(r), 0);
           const prevTx = prevMonthRecs.reduce((s, r) => s + r.stdActual, 0);
@@ -512,7 +510,7 @@ export const ReportSpdStdApcView: React.FC = () => {
             lyTx = 0;
           }
         } else {
-          const lyRecs = allRecs.filter((r) => r.dateISO.startsWith(lyPrefix));
+          const lyRecs = allRecs.filter((r) => inRange(r.dateISO, lyStartISO, lyEndISO));
           const lyFoundDates = new Set(lyRecs.map((r) => r.dateISO));
           if (lyFoundDates.size > 0) {
             lySales = lyRecs.reduce((s, r) => s + resolvePerfNetSales(r), 0);
@@ -539,13 +537,13 @@ export const ReportSpdStdApcView: React.FC = () => {
                 : 0;
       } else {
         const dateMap = txByBranchDate.get(branch.id) ?? new Map();
-        const aggPrefix = (prefix: string) => {
+        const aggRange = (sISO: string, eISO: string) => {
           let sales = 0;
           let tx = 0;
           let days = 0;
           const dates: string[] = [];
           dateMap.forEach((v, d) => {
-            if (d.startsWith(prefix)) {
+            if (inRange(d, sISO, eISO)) {
               sales += v.sales;
               tx += v.tx;
               days += 1;
@@ -563,13 +561,13 @@ export const ReportSpdStdApcView: React.FC = () => {
           };
         };
 
-        const actAgg = aggPrefix(actPrefix);
+        const actAgg = aggRange(startISO, endISO);
         spdAct = actAgg.spd;
         stdAct = actAgg.std;
         apcAct = actAgg.apc;
 
-        if (!isAllMonths && lmPrefix) {
-          const lmAgg = aggPrefix(lmPrefix);
+        if (!isFullYear) {
+          const lmAgg = aggRange(lmStartISO, lmEndISO);
           spdLm = lmAgg.spd;
           stdLm = lmAgg.std;
           apcLm = lmAgg.apc;
@@ -620,7 +618,7 @@ export const ReportSpdStdApcView: React.FC = () => {
         }
 
         if (spdLy === 0 && stdLy === 0) {
-          const lyAgg = aggPrefix(lyPrefix);
+          const lyAgg = aggRange(lyStartISO, lyEndISO);
           spdLy = lyAgg.spd;
           stdLy = lyAgg.std;
           apcLy = lyAgg.apc;
@@ -633,14 +631,14 @@ export const ReportSpdStdApcView: React.FC = () => {
       if (histBaselines.length > 0) {
         const bHist = histBaselines.filter((h) => h.branchId === branch.id);
         if (bHist.length > 0) {
-          const denomDays = isAllMonths
+          const denomDays = isFullYear
             ? 365
             : new Date(Date.UTC(yearNum, monthNum, 0)).getUTCDate() || 30;
           if (yearNum === 2025 && !hasLiveActYear && spdAct === 0 && stdAct === 0) {
-            const act25Ns = isAllMonths
+            const act25Ns = isFullYear
               ? bHist.reduce((s, h) => s + h.ytd2025Ns, 0)
               : bHist.reduce((s, h) => s + h.mtdLy1Ns, 0);
-            const act25Tx = isAllMonths
+            const act25Tx = isFullYear
               ? bHist.reduce(
                   (s, h) => s + (h.ytd2025TxCount ?? Math.round(h.ytd2025Ns / 262000)),
                   0
@@ -659,15 +657,15 @@ export const ReportSpdStdApcView: React.FC = () => {
           if (!hasLiveLyYear && spdLy === 0 && stdLy === 0) {
             const useLy2 = yearNum <= 2025;
             const baseNs = useLy2
-              ? isAllMonths
+              ? isFullYear
                 ? bHist.reduce((s, h) => s + h.ytd2024Ns, 0)
                 : bHist.reduce((s, h) => s + h.mtdLy2Ns, 0)
-              : isAllMonths
+              : isFullYear
                 ? bHist.reduce((s, h) => s + h.ytd2025Ns, 0)
                 : bHist.reduce((s, h) => s + h.mtdLy1Ns, 0);
             const baseTx = useLy2
               ? Math.round(baseNs / 258000)
-              : isAllMonths
+              : isFullYear
                 ? bHist.reduce(
                     (s, h) => s + (h.ytd2025TxCount ?? Math.round(h.ytd2025Ns / 262000)),
                     0
@@ -689,7 +687,7 @@ export const ReportSpdStdApcView: React.FC = () => {
       const target = targetByBranchId.get(branch.id);
       let resolvedMonthlySpd: number | null = null;
       if (target?.monthlyTargets) {
-        if (!isAllMonths && monthNum >= 1 && monthNum <= 12) {
+        if (!isFullYear && monthNum >= 1 && monthNum <= 12) {
           const mKey = `${yearNum}-${String(monthNum).padStart(2, '0')}`;
           const mt = target.monthlyTargets[mKey];
           if (mt && mt.targetNs > 0) {
@@ -747,6 +745,11 @@ export const ReportSpdStdApcView: React.FC = () => {
         targetSpd,
         std: stdAct,
         apc: apcAct,
+        _spdLy: spdLy,
+        _spdLm: spdLm,
+        _stdLy: stdLy,
+        _stdLm: stdLm,
+        _targetStd: targetStd,
       };
     });
 
@@ -758,13 +761,69 @@ export const ReportSpdStdApcView: React.FC = () => {
       return a.label.localeCompare(b.label);
     });
 
-    return items;
+    const resultItems: SpdComparisonItem[] = items.map(
+      ({ _spdLy: _1, _spdLm: _2, _stdLy: _3, _stdLm: _4, _targetStd: _5, ...rest }) => rest
+    );
+
+    // Append rightmost Average/Toko summary column
+    if (items.length > 0) {
+      const count = items.length;
+      const avgAll = (vals: number[]) => vals.reduce((s, v) => s + v, 0) / count;
+      const avgPos = (vals: number[]) => {
+        const pos = vals.filter((v) => v > 0);
+        return pos.length > 0 ? pos.reduce((s, v) => s + v, 0) / pos.length : 0;
+      };
+
+      const avgSpdAct = avgAll(items.map((i) => i.spd));
+      const avgSpdTrgt = avgAll(items.map((i) => i.targetSpd));
+      const avgSpdLy = avgPos(items.map((i) => i._spdLy));
+      const avgSpdLm = avgPos(items.map((i) => i._spdLm));
+
+      const avgStdAct = avgAll(items.map((i) => i.std));
+      const avgStdTrgt = avgAll(items.map((i) => i._targetStd));
+      const avgStdLy = avgPos(items.map((i) => i._stdLy));
+      const avgStdLm = avgPos(items.map((i) => i._stdLm));
+
+      const avgApcAct =
+        avgStdAct > 0 && avgSpdAct > 0 ? avgSpdAct / avgStdAct : avgPos(items.map((i) => i.apc));
+      const avgApcTrgt =
+        avgStdTrgt > 0 && avgSpdTrgt > 0
+          ? avgSpdTrgt / avgStdTrgt
+          : avgPos(items.map((i) => i.trgt));
+      const avgApcLy =
+        avgStdLy > 0 && avgSpdLy > 0 ? avgSpdLy / avgStdLy : avgPos(items.map((i) => i.ly));
+      const avgApcLm =
+        avgStdLm > 0 && avgSpdLm > 0 ? avgSpdLm / avgStdLm : avgPos(items.map((i) => i.lm));
+
+      const avgSeries =
+        chartMetric === 'std'
+          ? { ly: avgStdLy, lm: avgStdLm, act: avgStdAct, trgt: avgStdTrgt }
+          : chartMetric === 'apc'
+            ? { ly: avgApcLy, lm: avgApcLm, act: avgApcAct, trgt: avgApcTrgt }
+            : { ly: avgSpdLy, lm: avgSpdLm, act: avgSpdAct, trgt: avgSpdTrgt };
+
+      resultItems.push({
+        id: '__avg_per_toko__',
+        label: 'AVERAGE/TOKO',
+        fullName: `Average / Toko (${count} Toko)`,
+        ly: avgSeries.ly,
+        lm: avgSeries.lm,
+        act: avgSeries.act,
+        trgt: avgSeries.trgt,
+        spd: avgSpdAct,
+        targetSpd: avgSpdTrgt,
+        std: avgStdAct,
+        apc: avgApcAct,
+        isSummary: true,
+      });
+    }
+
+    return resultItems;
   }, [
-    effectiveChartYear,
-    chartMonth,
+    chartPeriodMeta,
     chartMetric,
     filters.selectedBranchId,
-    accessibleBranches,
+    reportBranches,
     targets,
     dailyPerfRecords,
     transactions,
@@ -777,7 +836,7 @@ export const ReportSpdStdApcView: React.FC = () => {
   ]);
 
   const sortedBranches = useMemo(() => {
-    const copy = [...branchPerformance];
+    const copy = branchPerformance.filter((item) => !isExcludedUubBranch(item.branch));
     copy.sort((a, b) => {
       if (sortBy === 'spd') return b.spd - a.spd;
       if (sortBy === 'std') return b.std - a.std;
@@ -818,11 +877,11 @@ export const ReportSpdStdApcView: React.FC = () => {
   // 6-Level Collapsible Hierarchy: Tahun -> Qrt -> Bulan -> Week -> Tgl -> Nama toko
   const { dailyTreeRoots, dailyDistinctDateCount, dailyMatrixSummary } = useMemo(() => {
     const scopedBranches = filterBranchesBySelection(
-      accessibleBranches,
+      reportBranches,
       filters.selectedBranchId
     );
     const scopeBranchIds = new Set(scopedBranches.map((b) => b.id));
-    const branchNameById = new Map(accessibleBranches.map((b) => [b.id, b.name]));
+    const branchNameById = new Map(reportBranches.map((b) => [b.id, b.name]));
     const targetByBranchId = new Map(targets.map((t) => [t.branchId, t]));
 
     const resolveBranchTarget = (branchId: string, dateISO?: string) => {
@@ -1417,7 +1476,7 @@ export const ReportSpdStdApcView: React.FC = () => {
       },
     };
   }, [
-    accessibleBranches,
+    reportBranches,
     filters.selectedBranchId,
     targets,
     dailyPerfRecords,
@@ -1680,15 +1739,6 @@ export const ReportSpdStdApcView: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             Report SPD, STD, APC
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Analisa Sales Per Day (SPD), Struk Per Day (STD), &amp; Average Purchase per Customer (APC) ·{' '}
-            <span className="font-medium text-slate-700 dark:text-slate-300">
-              {hasExplicitImportedPerf
-                ? `Sumber: Import DAILY SALES PERFORMANCE (${filteredPerfRecords.filter((r) => r.source !== 'tx-aggregated').length} baris · ${kpiSummary.storeCount} toko · ${kpiSummary.workingDays} hari)`
-                : `Sumber: Transaksi Invoice (${kpiSummary.storeCount} toko · ${kpiSummary.workingDays} hari)`}{' '}
-              · Pembanding LY: {calendarComparisonMode === 'hijriyah' ? 'Hijriyah' : 'Masehi'}
-            </span>
-          </p>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
@@ -1737,14 +1787,16 @@ export const ReportSpdStdApcView: React.FC = () => {
           <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono-num">
             {formatIDR(kpiSummary.spd)}
           </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span>Target: {formatIDR(kpiSummary.targetSpd)}</span>
-            {kpiSummary.spdGrowthLmPct !== null && (
-              <span>· LM {renderGrowth(kpiSummary.spdGrowthLmPct)}</span>
-            )}
-            {kpiSummary.spdGrowthLyPct !== null && (
-              <span>· LY {renderGrowth(kpiSummary.spdGrowthLyPct)}</span>
-            )}
+          <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div>Target: {formatIDR(kpiSummary.targetSpd)}</div>
+            <div className="flex items-center gap-3">
+              <span>LM : {kpiSummary.lmSpd > 0 ? formatIDR(kpiSummary.lmSpd) : '-'}</span>
+              {kpiSummary.spdGrowthLmPct !== null && renderGrowth(kpiSummary.spdGrowthLmPct)}
+            </div>
+            <div className="flex items-center gap-3">
+              <span>LY : {kpiSummary.lySpd > 0 ? formatIDR(kpiSummary.lySpd) : '-'}</span>
+              {kpiSummary.spdGrowthLyPct !== null && renderGrowth(kpiSummary.spdGrowthLyPct)}
+            </div>
           </div>
         </div>
 
@@ -1757,16 +1809,16 @@ export const ReportSpdStdApcView: React.FC = () => {
             {kpiSummary.std.toFixed(1)}{' '}
             <span className="text-sm font-normal text-slate-400">struk/hr/toko</span>
           </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span>
-              Total {kpiSummary.totalTransactions.toLocaleString('id-ID')} struk
-            </span>
-            {kpiSummary.stdGrowthLmPct !== null && (
-              <span>· LM {renderGrowth(kpiSummary.stdGrowthLmPct)}</span>
-            )}
-            {kpiSummary.stdGrowthLyPct !== null && (
-              <span>· LY {renderGrowth(kpiSummary.stdGrowthLyPct)}</span>
-            )}
+          <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div>Total {kpiSummary.totalTransactions.toLocaleString('id-ID')} struk</div>
+            <div className="flex items-center gap-3">
+              <span>LM : {kpiSummary.lmStd > 0 ? kpiSummary.lmStd.toFixed(1) : '-'}</span>
+              {kpiSummary.stdGrowthLmPct !== null && renderGrowth(kpiSummary.stdGrowthLmPct)}
+            </div>
+            <div className="flex items-center gap-3">
+              <span>LY : {kpiSummary.lyStd > 0 ? kpiSummary.lyStd.toFixed(1) : '-'}</span>
+              {kpiSummary.stdGrowthLyPct !== null && renderGrowth(kpiSummary.stdGrowthLyPct)}
+            </div>
           </div>
         </div>
 
@@ -1778,14 +1830,16 @@ export const ReportSpdStdApcView: React.FC = () => {
           <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono-num">
             {formatIDR(kpiSummary.apc)}
           </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-mono-num flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span>Target {formatIDR(kpiSummary.targetApc)}</span>
-            {kpiSummary.apcGrowthLmPct !== null && (
-              <span>· LM {renderGrowth(kpiSummary.apcGrowthLmPct)}</span>
-            )}
-            {kpiSummary.apcGrowthLyPct !== null && (
-              <span>· LY {renderGrowth(kpiSummary.apcGrowthLyPct)}</span>
-            )}
+          <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div>Target: {formatIDR(kpiSummary.targetApc)}</div>
+            <div className="flex items-center gap-3">
+              <span>LM : {kpiSummary.lmApc > 0 ? formatIDR(kpiSummary.lmApc) : '-'}</span>
+              {kpiSummary.apcGrowthLmPct !== null && renderGrowth(kpiSummary.apcGrowthLmPct)}
+            </div>
+            <div className="flex items-center gap-3">
+              <span>LY : {kpiSummary.lyApc > 0 ? formatIDR(kpiSummary.lyApc) : '-'}</span>
+              {kpiSummary.apcGrowthLyPct !== null && renderGrowth(kpiSummary.apcGrowthLyPct)}
+            </div>
           </div>
         </div>
 
@@ -1812,7 +1866,7 @@ export const ReportSpdStdApcView: React.FC = () => {
       <ReportSlide
         id="grafik-spd-outlet"
         title={`Grafik ${chartMetric.toUpperCase()} Perbandingan per Toko`}
-        subtitle={`Perbandingan LY, LM, Act, dan Target per toko (${selectedMonthOption.label} ${effectiveChartYear})`}
+        subtitle={`Perbandingan LY, LM, Act, dan Target per toko (${chartPeriodMeta.label})`}
       >
       {/* Interactive Branch Comparison Chart (LY, LM, Act, Trgt) + Attached Numeric Table */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 print-break-avoid">
@@ -1821,42 +1875,10 @@ export const ReportSpdStdApcView: React.FC = () => {
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
               Perbandingan {chartMetric.toUpperCase()} Aktual vs Target per Toko
             </h2>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-              Periode {selectedMonthOption.label} {effectiveChartYear} · Urutan seri: LY, LM, Act, Trgt · Arahkan kursor untuk rincian SPD, STD, dan APC
-            </p>
           </div>
 
-          {/* Top Filter Controls: Periode Kalender & Pilihan Metrik (SPD / STD / APC) */}
+          {/* Pilihan Metrik: SPD / STD / APC (periode mengikuti header paling atas) */}
           <div className="flex flex-wrap items-center gap-2">
-            {(() => {
-              const yrNum = Number(effectiveChartYear) || 2026;
-              const isAllMonths = chartMonth === 'ALL';
-              const range = isAllMonths
-                ? yearToRangeISO(yrNum)
-                : monthYearToRangeISO(yrNum, Number(chartMonth) || 1);
-              return (
-                <SingleCalendarRangePicker
-                  startDate={range.startDate}
-                  endDate={range.endDate}
-                  displayLabel={isAllMonths ? `Semua Bulan · ${yrNum}` : undefined}
-                  extraActionLabel="Semua Bulan"
-                  onExtraAction={() => setChartMonth('ALL')}
-                  onChangeRange={(startISO, endISO) => {
-                    const s = extractYearMonthFromISO(startISO);
-                    const e = extractYearMonthFromISO(endISO);
-                    setChartYear(String(e.year));
-                    if (s.year === e.year && s.month === 1 && e.month === 12) {
-                      setChartMonth('ALL');
-                    } else {
-                      setChartMonth(String(e.month).padStart(2, '0'));
-                    }
-                  }}
-                  buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-[#7A6A22] dark:hover:border-[#F9A602] px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                />
-              );
-            })()}
-
-            {/* Pilihan Metrik: SPD / STD / APC */}
             <div
               role="group"
               aria-label="Pilihan Metrik Grafik Outlet"
@@ -1889,7 +1911,7 @@ export const ReportSpdStdApcView: React.FC = () => {
         <SpdStdApcComboChart
           items={outletChartItems}
           metric={chartMetric}
-          periodLabel={`${selectedMonthOption.label} ${effectiveChartYear}`}
+          periodLabel={chartPeriodMeta.label}
           lyModeLabel={calendarComparisonMode === 'hijriyah' ? 'Hijriyah' : 'Masehi'}
         />
       </div>
@@ -2220,7 +2242,7 @@ export const ReportSpdStdApcView: React.FC = () => {
         subtitle="Rincian HPP, Sales Net, Qty, STD, APC, dan Gross Margin harian & akumulasi s/d hari ini"
       >
         <DailySalesMarginReportCard
-          accessibleBranches={accessibleBranches}
+          accessibleBranches={reportBranches}
           globalSelectedBranchId={filters.selectedBranchId}
           dateBounds={dateBounds}
           transactions={transactions}
@@ -2245,9 +2267,6 @@ export const ReportSpdStdApcView: React.FC = () => {
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
               Rincian Harian SPD, STD &amp; APC ({dailyDistinctDateCount} Hari Kerja)
             </h2>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-              Hierarki: Tahun → Qrt → Bulan → Week → Tgl → Nama toko (klik baris untuk buka/tutup rincian)
-            </p>
           </div>
           <div className="no-print flex flex-wrap items-center gap-2">
             <TableRefreshButton size="xs" />

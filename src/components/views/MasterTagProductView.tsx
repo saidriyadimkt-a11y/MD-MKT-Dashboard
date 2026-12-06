@@ -315,9 +315,6 @@ export const MasterTagProductView: React.FC = () => {
             <h2 className="text-sm font-bold text-[#5C4E0E] dark:text-white">
               Role of Category Group &amp; Target GM% (Budget)
             </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-              Terhubung otomatis dengan kolom Role Group pada tabel Master Tag Product dan Report GM%.
-            </p>
           </div>
           {canEditMaster && (
             <div className="flex flex-wrap items-center gap-2 shrink-0">

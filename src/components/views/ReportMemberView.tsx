@@ -980,17 +980,12 @@ export const ReportMemberView: React.FC = () => {
 
   const recommendationsContent = (
     <section className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 space-y-4">
-      <div>
         <div className="flex items-center gap-2">
           <Lightbulb className="w-4 h-4 text-[#7A6A22] dark:text-amber-400" />
           <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
             Rekomendasi Program Marketing
           </h2>
         </div>
-        <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-          Actionable insights otomatis dari poin aktif, recency &gt;60 hari, porsi NONMEMBER, dan pasangan produk per struk
-        </p>
-      </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {analytics.recommendations.map((rec) => {
@@ -1067,9 +1062,6 @@ export const ReportMemberView: React.FC = () => {
           <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
             Daftar Detail Member &amp; Aksi Campaign
           </h2>
-          <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Klik header kolom untuk mengurutkan atau <strong>Detail &amp; Campaign</strong> untuk riwayat produk &amp; simulasi pesan
-          </p>
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -1300,9 +1292,6 @@ export const ReportMemberView: React.FC = () => {
           <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
             Report Member
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Analisa kontribusi member, segmentasi RFM, sensitivitas promo, &amp; retensi pelanggan
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">

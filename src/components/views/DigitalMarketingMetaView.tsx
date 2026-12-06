@@ -480,9 +480,6 @@ export const DigitalMarketingMetaView: React.FC = () => {
           <h1 className="font-display text-2xl font-bold tracking-tight text-[#5C4E0E] dark:text-white">
             Digital Marketing — Meta (FB &amp; IG)
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Monitoring Awareness, Reach, Impressions, Engagement (Saves &amp; Shares), Profile Visits, dan Ad Spend Meta · {formatPeriodLabel(periodKey)}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -733,9 +730,6 @@ export const DigitalMarketingMetaView: React.FC = () => {
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Tren Reach vs. Engagement
             </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-              Pergerakan jangkauan harian dibanding total interaksi (Likes, Comments, Shares, Saves)
-            </p>
           </div>
           <DualAxisTrendChart
             data={trendData}
@@ -751,9 +745,6 @@ export const DigitalMarketingMetaView: React.FC = () => {
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Perbandingan Format Konten
             </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-              Distribusi Reach &amp; Engagement Rate antara Reels, Carousel, Photo, dan Kampanye
-            </p>
           </div>
           <HorizontalRankBarChart items={formatComparison} />
         </div>
@@ -766,9 +757,6 @@ export const DigitalMarketingMetaView: React.FC = () => {
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Detail Konten &amp; Kampanye Meta ({formatIntId(sortedRecords.length)} baris)
             </h2>
-            <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              Auto-mapping kolom dari Meta Business Suite &amp; Meta Ads Manager · Tanpa metrik omzet/ROAS
-            </p>
           </div>
           <div className="flex items-center gap-2 text-xs text-[#7A6A22] dark:text-slate-400">
             <Heart className="w-3.5 h-3.5" />

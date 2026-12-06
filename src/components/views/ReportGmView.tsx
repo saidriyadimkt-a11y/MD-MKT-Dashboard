@@ -1349,12 +1349,6 @@ export const ReportGmView: React.FC = () => {
           <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
             Report GM%
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Periode {formatDateID(model.tyStartISO)} — {formatDateID(model.tyEndISO)} · {activeBranchName}
-            {calendarComparisonMode === 'hijriyah'
-              ? ` · LY Hijriyah: ${formatDateID(model.lyStartISO)} – ${formatDateID(model.lyEndISO)}`
-              : ` · Pembanding LY: ${model.lyYear} vs ${model.tyYear}`}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 no-print">
@@ -1704,9 +1698,6 @@ export const ReportGmView: React.FC = () => {
               <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white leading-tight">
                 Report GM% per Toko
               </h2>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                Klik tanda (+) pada nama toko atau header periode (Tahun &rarr; QTR &rarr; Bulan &rarr; Tanggal) untuk expand
-              </p>
             </div>
           </div>
 
@@ -1790,11 +1781,6 @@ export const ReportGmView: React.FC = () => {
               <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white leading-tight">
                 Detail GM% per {activeDetailLevelMeta.label}
               </h2>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                Periode {detailPeriodData.tyLabel} vs {detailPeriodData.lyLabel} ·{' '}
-                {formatNumber(detailTable.rows.length, 0)} baris ·{' '}
-                {formatNumber(detailTable.grandTotal.itemCount, 0)} SKU aktif
-              </p>
             </div>
           </div>
 

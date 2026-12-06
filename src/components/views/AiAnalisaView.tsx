@@ -1240,9 +1240,6 @@ export const AiAnalisaView: React.FC = () => {
             </span>
             <span>AI Analisa Data Retail</span>
           </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Asisten analis multi-turn terhubung ke data penjualan, %GM, SPD/STD/APC, OOS/DSI, dan Google Search.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

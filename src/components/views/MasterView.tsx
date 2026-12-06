@@ -1467,15 +1467,6 @@ export const MasterView: React.FC = () => {
                   ? 'Master Data Produk & Target'
                   : 'Master Data & Import'}
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            {activeScope === 'sales'
-              ? 'Import & kelola transaksi penjualan (Customer Invoices), data harian SPD/STD/APC, serta Master Outlet.'
-              : activeScope === 'stok'
-                ? 'Import snapshot stok harian per tanggal, outlet, dan SKU untuk analisa Inventory (OOS & DSI).'
-                : activeScope === 'product'
-                  ? 'Kelola daftar produk, pemetaan kategori, target item (GM%), dan import Master Produk via Excel/CSV.'
-                  : 'Master Produk menentukan pemetaan otomatis Dept / Subdept / Category / Subcategory untuk semua file upload'}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

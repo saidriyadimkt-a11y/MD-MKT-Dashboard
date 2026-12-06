@@ -450,9 +450,6 @@ export const MarketingDashboardView: React.FC = () => {
           <h1 className="font-display text-2xl font-bold tracking-tight text-[#5C4E0E] dark:text-white">
             Marketing Dashboard
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Ringkasan performa Promosi, Membership, dan kanal Digital Marketing (Awareness, Engagement &amp; Indikator Kunjungan Toko) — {formatPeriodLabel(periodKey)}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -614,9 +611,6 @@ export const MarketingDashboardView: React.FC = () => {
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 Tren Awareness &amp; Engagement Lintas Kanal Digital
               </h2>
-              <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                Perbandingan performa Meta (FB &amp; IG), TikTok, serta Google Search &amp; Maps sepanjang periode
-              </p>
             </div>
             <div className="inline-flex rounded-xl bg-[#FDF9EC] dark:bg-slate-800 p-0.5 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold">
               <button
@@ -668,9 +662,6 @@ export const MarketingDashboardView: React.FC = () => {
                 <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                   Permintaan Rute Google Maps per Toko
                 </h2>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                  Indikator niat kunjungan langsung ke 6 Toko fisik
-                </p>
               </div>
               <button
                 type="button"

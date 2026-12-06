@@ -1410,7 +1410,6 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 {chart1Data.title}
               </h2>
-              <p className="text-xs text-[#7A6A22] dark:text-slate-400">{chart1Data.subtitle}</p>
             </div>
             <DualAxisTrendChart
               data={chart1Data.points}
@@ -1432,9 +1431,6 @@ export const DigitalMarketingGoogleView: React.FC = () => {
                 <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                   Performa GMB per Toko
                 </h2>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-                  Perbandingan {aggregatedMapsByToko.length} Toko fisik ({activePeriodLabel})
-                </p>
               </div>
               <div
                 className="inline-flex rounded-lg bg-[#FAF8F2] dark:bg-slate-800 p-0.5 border border-[#EFE9D4] dark:border-slate-700 text-[10.5px] font-semibold"
@@ -1586,11 +1582,6 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 Report Google Business Profile (GMB) per Toko — {activePeriodLabel}
               </h2>
-              <p className="text-[11px] text-[#7A6A22]/85 dark:text-slate-400">
-                {gmbTableViewMode === 'compare'
-                  ? `Pembanding 3 bulan (${comparisonPeriods.m2Label} → ${comparisonPeriods.m1Label} → ${comparisonPeriods.currLabel}) & ${comparisonPeriods.lyLabel} per toko`
-                  : 'Breakdown Google Penelusuran (Seluler & Desktop), Google Maps (Seluler & Desktop), Permintaan Rute, Panggilan Telepon & Klik Situs Web'}
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2" data-pdf-exclude="true">
               <div className="inline-flex rounded-xl bg-[#FAF8F2] dark:bg-slate-800 p-0.5 border border-[#EFE9D4] dark:border-slate-700 text-[11px] font-semibold">
@@ -2083,9 +2074,6 @@ export const DigitalMarketingGoogleView: React.FC = () => {
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 Tabel Google Search Ads ({formatIntId(sortedSearchAds.length)} baris)
               </h2>
-              <p className="text-[11px] text-[#7A6A22]/85 dark:text-slate-400">
-                Auto-mapping dari export Google Ads Search Campaigns · Metrik Impressions, Clicks, CTR, CPC &amp; Ad Spend
-              </p>
             </div>
             <div data-pdf-exclude="true">
               <TableRefreshButton size="xs" onRefresh={() => loadPeriods(normalizedPeriodKeys)} />

@@ -381,15 +381,6 @@ export const MonthlyReportPptxView: React.FC = () => {
             <h1 className="font-display text-xl sm:text-2xl font-bold text-white tracking-tight">
               Monthly Report PPTX — {PPT_MONTHS_ID[selectedMonth - 1]} {selectedYear}
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
-              Generate otomatis presentasi PowerPoint (<code className="text-[#FFD700]">.pptx</code>)
-              berstandar branding Lawang Agung lengkap dengan perbandingan{' '}
-              <span className="text-[#FFD700] font-semibold">LM</span>,{' '}
-              <span className="text-[#FFD700] font-semibold">LY ({selectedYear - 1})</span>,{' '}
-              <span className="text-[#FFD700] font-semibold">LY-2 ({selectedYear - 2})</span>,{' '}
-              <span className="text-[#FFD700] font-semibold">Target</span>, dan{' '}
-              <span className="text-[#FFD700] font-semibold">YTD</span>.
-            </p>
           </div>
 
           {/* Period Picker & Primary Download Button */}

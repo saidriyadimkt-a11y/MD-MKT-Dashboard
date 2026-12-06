@@ -265,18 +265,57 @@ export const TopBar: React.FC<TopBarProps> = ({
   const activeTrail =
     activeModule && activeNavId ? findNavTrailById(activeModule, activeNavId) : [];
 
-  const breadcrumbParts: string[] = useMemo(() => {
-    if (isLauncher) return [t('mainMenu')];
-    if (activeMenu === 'seting') return [tModule('master').title, t('settingsAccess')];
-    if (activeModule) {
-      const parts = [tModule(activeModule).title];
-      for (const tr of activeTrail) {
-        parts.push(tNav(tr.id, tr.label));
-      }
-      return parts;
+  const breadcrumbItems = useMemo<
+    Array<{ key: string; label: string; onClick: () => void }>
+  >(() => {
+    if (isLauncher) {
+      return [{ key: 'launcher', label: t('mainMenu'), onClick: returnToLauncher }];
     }
-    return [t('mainMenu')];
-  }, [isLauncher, activeMenu, activeModule, activeTrail, t, tModule, tNav]);
+    if (activeMenu === 'seting') {
+      return [
+        {
+          key: 'mod-master',
+          label: tModule('master').title,
+          onClick: () => openModule('master'),
+        },
+        {
+          key: 'seting',
+          label: t('settingsAccess'),
+          onClick: () => setActiveMenu('seting'),
+        },
+      ];
+    }
+    if (activeModule) {
+      const items: Array<{ key: string; label: string; onClick: () => void }> = [
+        {
+          key: `mod-${activeModule}`,
+          label: tModule(activeModule).title,
+          onClick: () => openModule(activeModule),
+        },
+      ];
+      for (const tr of activeTrail) {
+        items.push({
+          key: `nav-${tr.id}`,
+          label: tNav(tr.id, tr.label),
+          onClick: () => selectNavNode(activeModule, tr.id),
+        });
+      }
+      return items;
+    }
+    return [{ key: 'launcher', label: t('mainMenu'), onClick: returnToLauncher }];
+  }, [
+    isLauncher,
+    activeMenu,
+    activeModule,
+    activeTrail,
+    t,
+    tModule,
+    tNav,
+    returnToLauncher,
+    openModule,
+    selectNavNode,
+    setActiveMenu,
+  ]);
 
   const showDataFilters =
     !isLauncher &&
@@ -437,25 +476,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                 : 'hidden sm:flex'
             }`}
           >
-            {breadcrumbParts.map((part, idx) => {
-              const isLast = idx === breadcrumbParts.length - 1;
+            {breadcrumbItems.map((item, idx) => {
+              const isLast = idx === breadcrumbItems.length - 1;
               return (
-                <React.Fragment key={`${part}-${idx}`}>
+                <React.Fragment key={item.key}>
                   {idx > 0 && (
                     <ChevronRight
                       className="w-3.5 h-3.5 text-[#7A6A22]/70 dark:text-slate-500 shrink-0"
                       aria-hidden="true"
                     />
                   )}
-                  <span
-                    className={`truncate ${
+                  <button
+                    type="button"
+                    onClick={item.onClick}
+                    title={item.label}
+                    className={`truncate rounded-md px-1 py-0.5 transition-colors cursor-pointer ${
                       isLast
-                        ? 'font-semibold text-[#5C4E0E] dark:text-white max-w-[200px]'
-                        : 'font-medium text-[#7A6A22] dark:text-slate-400 max-w-[130px]'
+                        ? 'font-semibold text-[#5C4E0E] dark:text-white hover:bg-[#CEC4A3]/60 dark:hover:bg-slate-800 max-w-[200px]'
+                        : 'font-medium text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-white hover:bg-[#CEC4A3]/60 dark:hover:bg-slate-800 max-w-[130px]'
                     }`}
                   >
-                    {part}
-                  </span>
+                    {item.label}
+                  </button>
                 </React.Fragment>
               );
             })}

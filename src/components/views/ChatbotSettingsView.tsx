@@ -74,9 +74,6 @@ export const ChatbotSettingsView: React.FC = () => {
             <h1 className="font-display text-xl font-bold text-[#3B2314] dark:text-white tracking-tight">
               {t('chatbotSettingsTitle')}
             </h1>
-            <p className="text-xs sm:text-sm text-[#6B4E31] dark:text-slate-400 mt-0.5">
-              {t('chatbotSettingsSubtitle')}
-            </p>
           </div>
         </div>
 

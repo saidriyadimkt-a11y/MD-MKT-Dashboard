@@ -1829,14 +1829,6 @@ export const SalesPerformView: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             Sales Perform
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Periode {formatDateID(dateBounds.startISO)} — {formatDateID(dateBounds.endISO)} ·{' '}
-            {kpiSummary.storeCount} toko · {kpiSummary.workingDays} hari kerja
-            {usingImportedDailyPerf ? ' · Sumber: Import SPD/STD/APC' : ''}
-            {calendarComparisonMode === 'hijriyah'
-              ? ` · Pembanding LY (Hijriyah): ${formatDateID(activePeriod.ly1MtdStartISO)} – ${formatDateID(activePeriod.ly1MtdEndISO)}`
-              : ' · Pembanding LY: Masehi'}
-          </p>
         </div>
 
         <div className="no-print flex items-center gap-2.5">
@@ -2086,18 +2078,6 @@ export const SalesPerformView: React.FC = () => {
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
               Ringkasan Totalan MTD &amp; YTD (All / Same / New Store)
             </h2>
-            <p className="text-xs text-slate-400 dark:text-slate-500 mt-0.5">
-              Periode MTD {formatDateID(activePeriod.mtdStartISO)} s.d. {formatDateID(activePeriod.mtdEndISO)} · Pembanding{' '}
-              {activePeriod.lmMonthLabel} &amp; {activePeriod.ly2YearLabel}–{activePeriod.ly1YearLabel}{' '}
-              {calendarComparisonMode === 'hijriyah'
-                ? `(Convert Hijriyah: ${formatDateID(activePeriod.ly1MtdStartISO)} – ${formatDateID(activePeriod.ly1MtdEndISO)}) `
-                : ''}
-              {unit === 'billion'
-                ? '(dalam Miliyaran Rp)'
-                : unit === 'million'
-                  ? '(dalam Jutaan Rp)'
-                  : '(Rupiah Penuh)'}
-            </p>
           </div>
           <TableRefreshButton size="xs" />
         </div>

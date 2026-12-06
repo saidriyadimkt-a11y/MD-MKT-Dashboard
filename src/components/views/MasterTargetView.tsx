@@ -1259,13 +1259,6 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
                   {channelLabel}
                 </span>
               </div>
-              <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                Budget bulanan All Store, Same Store, New Store, &amp; Detail per Toko ({channelLabel}) — import langsung dari Excel atau klik sel mana saja untuk input manual. Target NS otomatis terhubung ke{' '}
-                <strong className="text-[#5C4E0E] dark:text-slate-200">
-                  Target › Simulasi Target › {channelLabel}
-                </strong>
-                .
-              </p>
             </div>
           </div>
 
@@ -1457,9 +1450,6 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
                 4. Detail Target per Toko — Tahun {selectedYear}
               </h2>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                Perubahan di masing-masing toko otomatis terakumulasi ke Same Store, New Store, dan All Store.
-              </p>
             </div>
           </div>
 

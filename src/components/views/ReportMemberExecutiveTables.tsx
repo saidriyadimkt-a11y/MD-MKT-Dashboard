@@ -100,9 +100,6 @@ export const ReportMemberExecutiveTables: React.FC<ReportMemberExecutiveTablesPr
             <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
               Cont. MBR Terhadap STD &amp; NS ({data.currMonthShortLabel})
             </h2>
-            <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              Pembanding 3 bulan ({data.prev2MonthShortLabel} → {data.prevMonthShortLabel} → {data.currMonthShortLabel}) &amp; LY ({data.lyMonthShortLabel})
-            </p>
           </div>
           <div className="flex items-center gap-2">
             <div className="inline-flex items-center rounded-xl border border-[#DED5B8] dark:border-slate-700 bg-[#FAF5E4]/60 dark:bg-slate-800 p-0.5 text-[11px]">
@@ -348,9 +345,6 @@ export const ReportMemberExecutiveTables: React.FC<ReportMemberExecutiveTablesPr
               <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
                 Pertumbuhan New Member/ OT {data.currMonthShortLabel}
               </h2>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                Kolom <strong>Target</strong> dan <strong>JML VOC</strong> dapat diedit langsung di dalam sel tabel
-              </p>
             </div>
             <div className="flex items-center gap-2">
               {hasOverrides && (
@@ -827,9 +821,6 @@ export const ReportMemberExecutiveTables: React.FC<ReportMemberExecutiveTablesPr
             <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
               Perbandingan Frekuensi Belanja &amp; APC ({data.lyMonthShortLabel} LY · {data.prev2MonthShortLabel} → {data.prevMonthShortLabel} → {data.currMonthShortLabel})
             </h2>
-            <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              Tren 3 bulan &amp; perbandingan tahun lalu (LY) untuk jumlah member aktif dan rata-rata belanja (APC)
-            </p>
           </div>
           <TableRefreshButton size="xs" />
         </div>

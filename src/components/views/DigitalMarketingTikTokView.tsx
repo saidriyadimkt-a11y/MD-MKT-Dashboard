@@ -454,9 +454,6 @@ export const DigitalMarketingTikTokView: React.FC = () => {
           <h1 className="font-display text-2xl font-bold tracking-tight text-[#5C4E0E] dark:text-white">
             Digital Marketing — TikTok
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Monitoring Video Views, Retensi Tontonan (Avg. Watch Time &amp; Full Video %), Engagement, dan Pertumbuhan Followers · {formatPeriodLabel(periodKey)}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -691,9 +688,6 @@ export const DigitalMarketingTikTokView: React.FC = () => {
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Tren Video Views vs. New Followers
             </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-              Korelasi lonjakan tayangan video terhadap pertumbuhan pengikut baru TikTok
-            </p>
           </div>
           <DualAxisTrendChart
             data={trendData}
@@ -709,9 +703,6 @@ export const DigitalMarketingTikTokView: React.FC = () => {
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Top 5 Video Terbaik
             </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-              Peringkat konten tertinggi berdasarkan Video Views &amp; Full Video Watched (%)
-            </p>
           </div>
           <HorizontalRankBarChart items={topVideos} />
         </div>
@@ -724,9 +715,6 @@ export const DigitalMarketingTikTokView: React.FC = () => {
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Detail Video &amp; Kampanye TikTok ({formatIntId(sortedRecords.length)} baris)
             </h2>
-            <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              Auto-mapping kolom dari TikTok Studio &amp; TikTok Ads Manager · Fokus awareness &amp; retensi
-            </p>
           </div>
           <TableRefreshButton size="xs" />
         </div>

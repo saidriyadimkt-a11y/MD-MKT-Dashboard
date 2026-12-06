@@ -39,10 +39,14 @@ export interface ServerTargetItemRow {
   historyHpp?: number;
   targetQty: number;
   unitPrice: number;
+  baseSellPrice?: number;
+  promoDiscountRp?: number;
   hpp: number;
   targetGmPct: number;
   isPromoLocked: boolean;
   dasarAlokasi: string;
+  allocatedTargetDpp?: number;
+  allocatedTargetNs?: number;
 }
 
 export interface ServerDimensionSummaryRow {
@@ -231,27 +235,13 @@ function mapBranchToStoreColServer(branch: BranchRow): 'GYS' | 'GRS' | 'MLG' | '
 }
 
 function pickLatestPositiveMapValue(
-  map: Record<string, number> | null | undefined,
-  periodKey?: string
+  map: Record<string, number> | null | undefined
 ): number {
   if (!map || typeof map !== 'object') return 0;
   const keys = Object.keys(map);
   if (keys.length === 0) return 0;
-  const prefix = periodKey ? `${periodKey}-` : '';
   let bestDate = '';
   let bestVal = 0;
-  if (prefix) {
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (!k.startsWith(prefix)) continue;
-      const v = Number(map[k]);
-      if (Number.isFinite(v) && v > 0 && k > bestDate) {
-        bestDate = k;
-        bestVal = v;
-      }
-    }
-    if (bestVal > 0) return bestVal;
-  }
   for (let i = 0; i < keys.length; i++) {
     const k = keys[i];
     const v = Number(map[k]);
@@ -288,16 +278,22 @@ function resolveTargetUnitPriceIncPpnServer(params: {
 
   const histUnitDpp = histQty > 0 && histDpp > 0 ? histDpp / histQty : 0;
   const histUnitGross = histQty > 0 && histGross > 0 ? histGross / histQty : 0;
-  if (histUnitDpp > 0) {
-    return histUnitGross > histUnitDpp * 1.005 ? histUnitGross : histUnitDpp * PPN_DIVISOR;
-  }
 
   if (masterSellPrice > 0) {
-    if (!hasDailySellPrice) return Math.round(masterSellPrice * PPN_DIVISOR);
-    if (hpp > 0 && masterSellPrice > hpp && masterSellPrice / PPN_DIVISOR < hpp) {
+    if (hasDailySellPrice) return masterSellPrice;
+    if (
+      hpp > 0 &&
+      masterSellPrice > hpp &&
+      masterSellPrice / PPN_DIVISOR < hpp &&
+      histUnitGross > masterSellPrice * 1.05
+    ) {
       return Math.round(masterSellPrice * PPN_DIVISOR);
     }
     return masterSellPrice;
+  }
+
+  if (histUnitDpp > 0) {
+    return histUnitGross > histUnitDpp * 1.005 ? histUnitGross : histUnitDpp * PPN_DIVISOR;
   }
 
   if (hpp > 0) {
@@ -305,6 +301,22 @@ function resolveTargetUnitPriceIncPpnServer(params: {
     return Math.round((hpp / (1 - safeGmFrac)) * PPN_DIVISOR);
   }
   return 0;
+}
+
+function computeHistoryMonthSpanServer(startISO: string, endISO: string): number {
+  const [sy, sm, sd] = String(startISO || '').split('-').map(Number);
+  const [ey, em, ed] = String(endISO || '').split('-').map(Number);
+  if (!sy || !sm || !sd || !ey || !em || !ed) return 1;
+  const startMs = Date.UTC(sy, sm - 1, sd);
+  const endMs = Date.UTC(ey, em - 1, ed);
+  if (endMs < startMs) return 1;
+  const lastDayOfEndMonth = new Date(Date.UTC(ey, em, 0)).getUTCDate();
+  if (sd === 1 && ed === lastDayOfEndMonth) {
+    return Math.max(1, (ey - sy) * 12 + (em - sm) + 1);
+  }
+  const inclusiveDays = Math.floor((endMs - startMs) / 86400000) + 1;
+  if (inclusiveDays <= 35) return 1;
+  return Math.max(2, Math.round(inclusiveDays / 30.4375));
 }
 
 function medianOf(nums: number[]): number {
@@ -347,7 +359,17 @@ function allocateTargetForScope(params: {
   scope: 'same-store' | 'new-store';
   targetNetSales: number;
   baseItems: ServerTargetItemRow[];
-  postedPromoQtyByCode: Map<string, { qty: number; fixPrice: number; programName: string }>;
+  postedPromoQtyByCode: Map<
+    string,
+    {
+      qty: number;
+      sameStoreQty: number;
+      newStoreQty: number;
+      fixPrice: number;
+      programName: string;
+      promoDiscountRp: number;
+    }
+  >;
   stockRules: ServerTargetStockRule[];
   tagRules: ServerTargetTagRule[];
   masterRules: TagRuleRecord[];
@@ -361,138 +383,207 @@ function allocateTargetForScope(params: {
     tagRules,
     masterRules,
   } = params;
-  const scopeShare = scope === 'new-store' ? 0.22 : 0.78;
+  // Parameter Target Net Sales (Rp) IS Target NS DPP (Exc-PPN 11%)
+  const targetBudgetDpp = Math.max(0, Math.round(Number(targetNetSales) || 0));
 
-  // Step 1: Lock Priority 1 Program Promo items
+  // Step 1: Lock Priority 1 Program Promo items using exact Same Store / New Store Target Qty from Promo Worksheet
   const working: ServerTargetItemRow[] = baseItems.map((it) => {
     const promo =
       postedPromoQtyByCode.get(normalizeItemCodeExact(it.itemCode)) ??
       postedPromoQtyByCode.get(it.itemCode.trim().toLowerCase());
-    if (promo && promo.qty > 0) {
-      const lockedQty = Math.max(1, Math.round(promo.qty * scopeShare));
+    const basePrice = Math.max(0, Number(it.baseSellPrice) || Number(it.unitPrice) || 0);
+    const scopePromoQty = promo
+      ? scope === 'new-store'
+        ? Math.max(0, Math.round(promo.newStoreQty))
+        : Math.max(0, Math.round(promo.sameStoreQty))
+      : 0;
+
+    if (promo && scopePromoQty > 0) {
+      let promoDisc = Math.max(0, Number(promo.promoDiscountRp) || 0);
+      if (promoDisc === 0 && promo.fixPrice > 0 && basePrice > promo.fixPrice) {
+        promoDisc = basePrice - promo.fixPrice;
+      }
+      const netUnitPrice =
+        basePrice > promoDisc
+          ? basePrice - promoDisc
+          : promo.fixPrice > 0
+            ? promo.fixPrice
+            : basePrice;
+      const netUnitDpp = netUnitPrice / PPN_DIVISOR;
+      const lockedQty = scopePromoQty;
+      const initialPromoDpp = lockedQty * netUnitDpp;
       return {
         ...it,
+        baseSellPrice: basePrice > 0 ? basePrice : netUnitPrice + promoDisc,
+        promoDiscountRp: promoDisc,
+        unitPrice: netUnitPrice,
+        allocatedTargetDpp: initialPromoDpp,
+        allocatedTargetNs: undefined,
         targetQty: lockedQty,
-        unitPrice: promo.fixPrice > 0 ? promo.fixPrice : it.unitPrice,
         isPromoLocked: true,
         dasarAlokasi: `Priority 1: Promo (${promo.programName})`,
       };
     }
+
+    const existingPromoDisc = Math.max(0, Number(it.promoDiscountRp) || 0);
+    const netUnitPrice =
+      basePrice > existingPromoDisc
+        ? basePrice - existingPromoDisc
+        : Math.max(0, Number(it.unitPrice) || 0);
     return {
       ...it,
+      baseSellPrice: basePrice > 0 ? basePrice : netUnitPrice + existingPromoDisc,
+      promoDiscountRp: existingPromoDisc,
+      unitPrice: netUnitPrice,
+      allocatedTargetDpp: 0,
+      allocatedTargetNs: undefined,
+      targetQty: 0,
       isPromoLocked: false,
       dasarAlokasi: 'Alokasi Non-Promo',
     };
   });
 
-  const promoTotalNs = working
-    .filter((i) => i.isPromoLocked)
-    .reduce((s, i) => s + i.targetQty * i.unitPrice, 0);
-  const remainingTargetNs = Math.max(0, targetNetSales - promoTotalNs);
+  if (targetBudgetDpp <= 0) {
+    for (let i = 0; i < working.length; i++) {
+      working[i].allocatedTargetDpp = 0;
+      working[i].targetQty = 0;
+    }
+    return { items: working, redistributionNotice: '' };
+  }
+
+  const noticeParts: string[] = [];
+  const promoItems = working.filter((i) => i.isPromoLocked);
+  let promoTotalDpp = promoItems.reduce((s, i) => s + (i.allocatedTargetDpp ?? 0), 0);
+  let remainingTargetDpp = Math.max(0, targetBudgetDpp - promoTotalDpp);
+
+  if (promoTotalDpp > targetBudgetDpp && promoTotalDpp > 0) {
+    const scale = targetBudgetDpp / promoTotalDpp;
+    for (let i = 0; i < promoItems.length; i++) {
+      promoItems[i].allocatedTargetDpp = (promoItems[i].allocatedTargetDpp ?? 0) * scale;
+    }
+    promoTotalDpp = targetBudgetDpp;
+    remainingTargetDpp = 0;
+    noticeParts.push(
+      `Total target promo melebihi Target Net Sales (DPP) parameter, sehingga alokasi promo disesuaikan proporsional agar total sama dengan Target Net Sales (Rp ${targetBudgetDpp.toLocaleString('id-ID')}).`
+    );
+  }
 
   // Step 2: Apply Tag OUT upfront
   const nonPromoActive = working.filter((it) => {
     if (it.isPromoLocked) return false;
     const tagAct = resolveTagActionForItem(it.tag, tagRules, masterRules);
     if (tagAct === 'OUT') {
+      it.allocatedTargetDpp = 0;
       it.targetQty = 0;
       it.dasarAlokasi = 'Tag Rule: OUT (Target 0)';
+      return false;
+    }
+    if (it.unitPrice <= 0) {
+      it.allocatedTargetDpp = 0;
+      it.targetQty = 0;
+      it.dasarAlokasi = 'Harga Jual 0 (Target 0)';
       return false;
     }
     return true;
   });
 
+  const getItemHistDpp = (it: ServerTargetItemRow): number =>
+    Math.max(0, it.historyDpp !== undefined ? it.historyDpp : it.historyNs / PPN_DIVISOR);
+
   // Group by Subcategory
   const bySubcat = new Map<string, ServerTargetItemRow[]>();
+  const catPeerHistDppMap = new Map<string, number[]>();
   for (let i = 0; i < nonPromoActive.length; i++) {
     const it = nonPromoActive[i];
     const arr = bySubcat.get(it.subcategory);
     if (arr) arr.push(it);
     else bySubcat.set(it.subcategory, [it]);
+    const hDpp = getItemHistDpp(it);
+    if (it.historyQty > 0 && hDpp > 0) {
+      const cArr = catPeerHistDppMap.get(it.category);
+      if (cArr) cArr.push(hDpp);
+      else catPeerHistDppMap.set(it.category, [hDpp]);
+    }
   }
 
-  let totalHistNs = 0;
-  let totalWeightStock = 0;
+  let totalHistDpp = 0;
+  let totalWeightStockDpp = 0;
   for (let i = 0; i < nonPromoActive.length; i++) {
-    totalHistNs += nonPromoActive[i].historyNs;
-    totalWeightStock += Math.max(0, nonPromoActive[i].totalStok) * nonPromoActive[i].unitPrice;
+    totalHistDpp += getItemHistDpp(nonPromoActive[i]);
+    totalWeightStockDpp +=
+      Math.max(0, nonPromoActive[i].totalStok) * (nonPromoActive[i].unitPrice / PPN_DIVISOR);
   }
 
-  const subcatTargetNsMap = new Map<string, number>();
+  const subcatTargetDppMap = new Map<string, number>();
   bySubcat.forEach((items, subcat) => {
-    let subHistNs = 0;
+    let subHistDpp = 0;
     let subStockVal = 0;
     for (let i = 0; i < items.length; i++) {
-      subHistNs += items[i].historyNs;
-      subStockVal += Math.max(0, items[i].totalStok) * items[i].unitPrice;
+      subHistDpp += getItemHistDpp(items[i]);
+      subStockVal += Math.max(0, items[i].totalStok) * (items[i].unitPrice / PPN_DIVISOR);
     }
     let share = 0;
-    if (totalHistNs > 0) share = subHistNs / totalHistNs;
-    else if (totalWeightStock > 0) share = subStockVal / totalWeightStock;
+    if (totalHistDpp > 0) share = subHistDpp / totalHistDpp;
+    else if (totalWeightStockDpp > 0) share = subStockVal / totalWeightStockDpp;
     else share = items.length / Math.max(1, nonPromoActive.length);
-    subcatTargetNsMap.set(subcat, remainingTargetNs * share);
+    subcatTargetDppMap.set(subcat, remainingTargetDpp * share);
   });
 
-  // Step 3: Allocate item-level Target Qty inside each Subcategory
-  const catPeerCache = new Map<string, number[]>();
+  // Step 3: Allocate item-level Target NS DPP inside each Subcategory so SUM === subTargetDpp
   bySubcat.forEach((items, subcat) => {
-    const subTargetNs = subcatTargetNsMap.get(subcat) ?? 0;
-    let subHistNs = 0;
-    for (let i = 0; i < items.length; i++) subHistNs += items[i].historyNs;
-    const factor = subHistNs > 0 ? subTargetNs / subHistNs : 1;
-
-    const peerTargetQtys: number[] = [];
+    const subTargetDpp = subcatTargetDppMap.get(subcat) ?? 0;
+    const peerHistDppValues: number[] = [];
     for (let i = 0; i < items.length; i++) {
-      const it = items[i];
-      if (it.historyQty > 0) {
-        const calcQty = Math.max(0, Math.round(it.historyQty * factor));
-        it.targetQty = calcQty;
-        it.dasarAlokasi = 'History Sales × Faktor Subcategory';
-        peerTargetQtys.push(calcQty);
-        if (calcQty > 0) {
-          const arr = catPeerCache.get(it.category);
-          if (arr) arr.push(calcQty);
-          else catPeerCache.set(it.category, [calcQty]);
-        }
+      const hDpp = getItemHistDpp(items[i]);
+      if (items[i].historyQty > 0 && hDpp > 0) {
+        peerHistDppValues.push(hDpp);
       }
     }
 
-    let peerMedian = medianOf(peerTargetQtys);
-    if (peerMedian === 0) {
+    let peerMedianDpp = medianOf(peerHistDppValues);
+    if (peerMedianDpp === 0) {
       const cat = items[0]?.category ?? '';
-      const catPeers = catPeerCache.get(cat) ?? [];
-      peerMedian = medianOf(catPeers);
-      if (peerMedian === 0 && subTargetNs > 0) {
-        let sumPrice = 0;
-        for (let i = 0; i < items.length; i++) sumPrice += items[i].unitPrice;
-        const avgPrice = sumPrice / Math.max(1, items.length);
-        peerMedian = Math.max(
-          1,
-          Math.round(subTargetNs / Math.max(1, items.length) / Math.max(1, avgPrice))
-        );
-      }
+      peerMedianDpp = medianOf(catPeerHistDppMap.get(cat) ?? []);
     }
 
+    const rawWeights = new Array<number>(items.length).fill(0);
+    let sumRawWeight = 0;
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
-      if (it.historyQty === 0) {
-        if (it.totalStok > 0) {
-          const rawNewQty = Math.round(peerMedian * 0.8);
-          const cappedNewQty = Math.min(Math.round(peerMedian * 1.2), Math.max(1, rawNewQty));
-          it.targetQty = cappedNewQty;
-          it.dasarAlokasi = 'New Item (80% Median Peer, max 120%)';
-        } else {
-          it.targetQty = 0;
-          it.dasarAlokasi = 'History 0 & Stok 0';
-        }
+      const hDpp = getItemHistDpp(it);
+      if (it.historyQty > 0 && hDpp > 0) {
+        rawWeights[i] = hDpp;
+        it.dasarAlokasi = 'History Sales × Faktor Subcategory';
+      } else if (it.totalStok > 0) {
+        const stockCapVal = Math.max(1, it.totalStok * (it.unitPrice / PPN_DIVISOR));
+        rawWeights[i] =
+          peerMedianDpp > 0
+            ? Math.min(stockCapVal, Math.max(1, peerMedianDpp * 0.8))
+            : stockCapVal;
+        it.dasarAlokasi = 'New Item (Proporsional Median Peer)';
+      } else {
+        rawWeights[i] = 0;
+        it.dasarAlokasi = 'History 0 & Stok 0';
+      }
+      sumRawWeight += rawWeights[i];
+    }
+
+    if (sumRawWeight > 0 && subTargetDpp > 0) {
+      for (let i = 0; i < items.length; i++) {
+        items[i].allocatedTargetDpp = subTargetDpp * (rawWeights[i] / sumRawWeight);
+      }
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        items[i].allocatedTargetDpp = 0;
       }
     }
   });
 
-  // Step 4: Apply Tag FLUSH & Master Stock Cap Rules with Deficit Redistribution within Category
+  // Step 4: Apply Tag FLUSH & Master Stock Cap Rules (in NS DPP) with Deficit Redistribution
   let totalDeficitRedistributed = 0;
   let uncappedShortage = 0;
   const subcatDeficitByCategory = new Map<string, number>();
+  const cappedItems = new Set<ServerTargetItemRow>();
   const cappedSubcats = new Set<string>();
 
   for (let i = 0; i < nonPromoActive.length; i++) {
@@ -501,74 +592,176 @@ function allocateTargetForScope(params: {
     const stockCap = resolveStockCapForItem(it, stockRules);
     const shouldCapToStock = tagAct === 'FLUSH' || stockCap;
 
-    if (shouldCapToStock && it.targetQty > it.totalStok) {
-      const preNs = it.targetQty * it.unitPrice;
-      it.targetQty = Math.max(0, it.totalStok);
-      const postNs = it.targetQty * it.unitPrice;
-      const deficit = Math.max(0, preNs - postNs);
-      if (deficit > 0) {
-        subcatDeficitByCategory.set(
-          it.category,
-          (subcatDeficitByCategory.get(it.category) ?? 0) + deficit
-        );
-      }
-      if (stockCap) {
-        cappedSubcats.add(it.subcategory);
-        it.dasarAlokasi = 'Dibatasi Master Stok (Cap)';
-      } else {
-        it.dasarAlokasi = 'Tag Rule: FLUSH (Max Total Stok)';
+    if (shouldCapToStock) {
+      const maxAllowedDpp = Math.max(0, it.totalStok) * (it.unitPrice / PPN_DIVISOR);
+      const preDpp = it.allocatedTargetDpp ?? 0;
+      if (preDpp > maxAllowedDpp) {
+        it.allocatedTargetDpp = maxAllowedDpp;
+        cappedItems.add(it);
+        const deficit = Math.max(0, preDpp - maxAllowedDpp);
+        if (deficit > 0) {
+          subcatDeficitByCategory.set(
+            it.category,
+            (subcatDeficitByCategory.get(it.category) ?? 0) + deficit
+          );
+        }
+        if (stockCap) {
+          cappedSubcats.add(it.subcategory);
+          it.dasarAlokasi = 'Dibatasi Master Stok (Cap)';
+        } else {
+          it.dasarAlokasi = 'Tag Rule: FLUSH (Max Total Stok)';
+        }
       }
     }
   }
 
-  subcatDeficitByCategory.forEach((deficitNs, category) => {
+  subcatDeficitByCategory.forEach((deficitDpp, category) => {
     const eligibleItems = nonPromoActive.filter(
       (it) =>
         it.category === category &&
+        !cappedItems.has(it) &&
         !cappedSubcats.has(it.subcategory) &&
         resolveTagActionForItem(it.tag, tagRules, masterRules) === 'IN' &&
         it.unitPrice > 0 &&
         (it.historyQty > 0 || it.totalStok > 0)
     );
     const baseWeightSum = eligibleItems.reduce(
-      (s, it) => s + Math.max(1, it.targetQty * it.unitPrice),
+      (s, it) => s + Math.max(1, it.allocatedTargetDpp ?? 0),
       0
     );
     if (eligibleItems.length === 0 || baseWeightSum <= 0) {
-      uncappedShortage += deficitNs;
+      uncappedShortage += deficitDpp;
       return;
     }
 
     for (let i = 0; i < eligibleItems.length; i++) {
       const it = eligibleItems[i];
-      const weight = Math.max(1, it.targetQty * it.unitPrice) / baseWeightSum;
-      const addNs = deficitNs * weight;
-      const addQty = Math.round(addNs / it.unitPrice);
-      if (addQty > 0) {
-        it.targetQty += addQty;
-        it.dasarAlokasi = `${it.dasarAlokasi} + Redistribusi Defisit`;
+      const weight = Math.max(1, it.allocatedTargetDpp ?? 0) / baseWeightSum;
+      const addDpp = deficitDpp * weight;
+      if (addDpp > 0) {
+        it.allocatedTargetDpp = (it.allocatedTargetDpp ?? 0) + addDpp;
+        if (!it.dasarAlokasi.includes('Redistribusi Defisit')) {
+          it.dasarAlokasi = `${it.dasarAlokasi} + Redistribusi Defisit`;
+        }
       }
     }
-    totalDeficitRedistributed += deficitNs;
+    totalDeficitRedistributed += deficitDpp;
   });
 
-  let notice = '';
-  if (totalDeficitRedistributed > 0 || uncappedShortage > 0) {
-    const parts: string[] = [];
-    if (totalDeficitRedistributed > 0) {
-      parts.push(
-        `Defisit stok sebesar Rp ${Math.round(totalDeficitRedistributed).toLocaleString('id-ID')} berhasil diredistribusi secara proporsional ke Subcategory lain dalam Category yang sama.`
-      );
+  if (uncappedShortage > 0) {
+    const globalEligible = nonPromoActive.filter(
+      (it) =>
+        !cappedItems.has(it) &&
+        !cappedSubcats.has(it.subcategory) &&
+        resolveTagActionForItem(it.tag, tagRules, masterRules) === 'IN' &&
+        it.unitPrice > 0 &&
+        (it.historyQty > 0 || it.totalStok > 0)
+    );
+    const globalWeightSum = globalEligible.reduce(
+      (s, it) => s + Math.max(1, it.allocatedTargetDpp ?? 0),
+      0
+    );
+    if (globalEligible.length > 0 && globalWeightSum > 0) {
+      for (let i = 0; i < globalEligible.length; i++) {
+        const it = globalEligible[i];
+        const weight = Math.max(1, it.allocatedTargetDpp ?? 0) / globalWeightSum;
+        it.allocatedTargetDpp = (it.allocatedTargetDpp ?? 0) + uncappedShortage * weight;
+        if (!it.dasarAlokasi.includes('Redistribusi Defisit')) {
+          it.dasarAlokasi = `${it.dasarAlokasi} + Redistribusi Defisit`;
+        }
+      }
+      totalDeficitRedistributed += uncappedShortage;
+      uncappedShortage = 0;
     }
-    if (uncappedShortage > 0) {
-      parts.push(
-        `Sisa defisit Rp ${Math.round(uncappedShortage).toLocaleString('id-ID')} belum terserap karena seluruh Subcategory dalam Category tersebut dibatasi stok.`
-      );
-    }
-    notice = parts.join(' ');
   }
 
-  return { items: working, redistributionNotice: notice };
+  // Step 5: Exact Final Reconciliation so SUM(allocatedTargetDpp) === targetBudgetDpp
+  const currentTotalDpp = working.reduce((s, it) => s + (it.allocatedTargetDpp ?? 0), 0);
+  if (Math.abs(targetBudgetDpp - currentTotalDpp) > 0.01) {
+    const uncappedNonPromo = nonPromoActive.filter(
+      (it) => !cappedItems.has(it) && it.unitPrice > 0 && (it.allocatedTargetDpp ?? 0) > 0
+    );
+    const fallbackNonPromo = nonPromoActive.filter((it) => !cappedItems.has(it) && it.unitPrice > 0);
+    const poolToScale =
+      uncappedNonPromo.length > 0
+        ? uncappedNonPromo
+        : fallbackNonPromo.length > 0
+          ? fallbackNonPromo
+          : working.filter((it) => it.unitPrice > 0);
+
+    if (poolToScale.length > 0) {
+      const poolSet = new Set(poolToScale);
+      const lockedSum = working.reduce(
+        (s, it) => s + (poolSet.has(it) ? 0 : (it.allocatedTargetDpp ?? 0)),
+        0
+      );
+      const desiredPoolSum = Math.max(0, targetBudgetDpp - lockedSum);
+      const currentPoolSum = poolToScale.reduce((s, it) => s + (it.allocatedTargetDpp ?? 0), 0);
+      if (currentPoolSum > 0) {
+        const ratio = desiredPoolSum / currentPoolSum;
+        for (let i = 0; i < poolToScale.length; i++) {
+          poolToScale[i].allocatedTargetDpp = (poolToScale[i].allocatedTargetDpp ?? 0) * ratio;
+        }
+      } else if (desiredPoolSum > 0) {
+        const eq = desiredPoolSum / poolToScale.length;
+        for (let i = 0; i < poolToScale.length; i++) {
+          poolToScale[i].allocatedTargetDpp = eq;
+        }
+      }
+    }
+  }
+
+  let roundedSum = 0;
+  let residualTargetItem: ServerTargetItemRow | null = null;
+  let residualBestDpp = -1;
+  for (let i = 0; i < working.length; i++) {
+    const it = working[i];
+    const r = Math.max(0, Math.round(it.allocatedTargetDpp ?? 0));
+    it.allocatedTargetDpp = r;
+    roundedSum += r;
+    if (it.unitPrice > 0 && !it.isPromoLocked && !cappedItems.has(it) && r > residualBestDpp) {
+      residualBestDpp = r;
+      residualTargetItem = it;
+    }
+  }
+  if (!residualTargetItem) {
+    for (let i = 0; i < working.length; i++) {
+      const it = working[i];
+      const r = it.allocatedTargetDpp ?? 0;
+      if (it.unitPrice > 0 && r > residualBestDpp) {
+        residualBestDpp = r;
+        residualTargetItem = it;
+      }
+    }
+  }
+  const diffRp = targetBudgetDpp - roundedSum;
+  if (residualTargetItem && diffRp !== 0) {
+    residualTargetItem.allocatedTargetDpp = Math.max(
+      0,
+      (residualTargetItem.allocatedTargetDpp ?? 0) + diffRp
+    );
+  }
+
+  // Step 6: Compute Target QTY = Target NS DPP / ((Harga Jual - Promo) / 1.11)
+  for (let i = 0; i < working.length; i++) {
+    const it = working[i];
+    const dpp = Math.max(0, it.allocatedTargetDpp ?? 0);
+    const unitDpp = it.unitPrice / PPN_DIVISOR;
+    it.targetQty = unitDpp > 0 ? Math.max(0, Math.round(dpp / unitDpp)) : 0;
+  }
+
+  if (totalDeficitRedistributed > 0) {
+    noticeParts.push(
+      `Defisit stok sebesar Rp ${Math.round(totalDeficitRedistributed).toLocaleString('id-ID')} berhasil diredistribusi secara proporsional.`
+    );
+  }
+  if (uncappedShortage > 0) {
+    noticeParts.push(
+      `Sisa defisit Rp ${Math.round(uncappedShortage).toLocaleString('id-ID')} belum terserap karena seluruh item dibatasi stok.`
+    );
+  }
+
+  return { items: working, redistributionNotice: noticeParts.join(' ') };
 }
 
 function combineItems(
@@ -586,6 +779,16 @@ function combineItems(
       byCode.set(it.itemCode, { ...it });
       continue;
     }
+    const prevDpp =
+      existing.allocatedTargetDpp ??
+      (existing.allocatedTargetNs !== undefined
+        ? existing.allocatedTargetNs / PPN_DIVISOR
+        : (existing.targetQty * existing.unitPrice) / PPN_DIVISOR);
+    const nextDpp =
+      it.allocatedTargetDpp ??
+      (it.allocatedTargetNs !== undefined
+        ? it.allocatedTargetNs / PPN_DIVISOR
+        : (it.targetQty * it.unitPrice) / PPN_DIVISOR);
     existing.stokDc += it.stokDc;
     existing.stokToko += it.stokToko;
     existing.totalStok += it.totalStok;
@@ -598,6 +801,21 @@ function combineItems(
       (existing.historyHpp ?? existing.historyQty * existing.hpp) +
       (it.historyHpp ?? it.historyQty * it.hpp);
     existing.targetQty += it.targetQty;
+    if (
+      existing.allocatedTargetDpp !== undefined ||
+      it.allocatedTargetDpp !== undefined ||
+      existing.allocatedTargetNs !== undefined ||
+      it.allocatedTargetNs !== undefined
+    ) {
+      existing.allocatedTargetDpp = prevDpp + nextDpp;
+      existing.allocatedTargetNs = undefined;
+    }
+    if ((existing.baseSellPrice ?? 0) <= 0 && (it.baseSellPrice ?? 0) > 0) {
+      existing.baseSellPrice = it.baseSellPrice;
+    }
+    if ((existing.promoDiscountRp ?? 0) <= 0 && (it.promoDiscountRp ?? 0) > 0) {
+      existing.promoDiscountRp = it.promoDiscountRp;
+    }
     if (existing.unitPrice <= 0 && it.unitPrice > 0) existing.unitPrice = it.unitPrice;
     if (existing.hpp <= 0 && it.hpp > 0) existing.hpp = it.hpp;
     existing.isPromoLocked = existing.isPromoLocked || it.isPromoLocked;
@@ -621,17 +839,48 @@ function computeAllDimensionSummaries(
       const safeQty = Math.max(0, Number(it.targetQty) || 0);
       const safeHpp = Math.max(0, Number(it.hpp) || 0);
       const safeTargetGm = Math.min(85, Math.max(5, Number(it.targetGmPct) || 32));
-      let effectivePrice = Number(it.unitPrice) || 0;
-      if (effectivePrice <= 0 && safeQty > 0) {
+      const safePromo = Math.max(0, Number(it.promoDiscountRp) || 0);
+      const safeBase = Math.max(0, Number(it.baseSellPrice) || 0);
+      let effectivePrice =
+        safeBase > 0 ? Math.max(0, safeBase - safePromo) : Math.max(0, Number(it.unitPrice) || 0);
+      if (effectivePrice <= 0 && (Number(it.unitPrice) || 0) > 0) {
+        effectivePrice = Number(it.unitPrice) || 0;
+      }
+      if (
+        effectivePrice <= 0 &&
+        (safeQty > 0 || (it.allocatedTargetDpp ?? 0) > 0 || (it.allocatedTargetNs ?? 0) > 0)
+      ) {
         if (it.historyQty > 0 && it.historyNs > 0) {
           effectivePrice = it.historyNs / it.historyQty;
         } else if (safeHpp > 0) {
           effectivePrice = Math.round((safeHpp / (1 - safeTargetGm / 100)) * PPN_DIVISOR);
         }
       }
-      const targetNs = safeQty * effectivePrice;
-      const targetDpp = targetNs / PPN_DIVISOR;
-      const targetGp = targetDpp - safeQty * safeHpp;
+      const effectiveUnitDpp = effectivePrice / PPN_DIVISOR;
+      const hasAllocatedDpp =
+        typeof it.allocatedTargetDpp === 'number' &&
+        Number.isFinite(it.allocatedTargetDpp) &&
+        it.allocatedTargetDpp >= 0;
+      const hasAllocatedNs =
+        typeof it.allocatedTargetNs === 'number' &&
+        Number.isFinite(it.allocatedTargetNs) &&
+        it.allocatedTargetNs >= 0;
+      const targetDpp = hasAllocatedDpp
+        ? (it.allocatedTargetDpp as number)
+        : hasAllocatedNs
+          ? (it.allocatedTargetNs as number) / PPN_DIVISOR
+          : safeQty * effectiveUnitDpp;
+      const targetNs = targetDpp * PPN_DIVISOR;
+      const exactQty =
+        hasAllocatedDpp || hasAllocatedNs
+          ? effectiveUnitDpp > 0
+            ? targetDpp / effectiveUnitDpp
+            : 0
+          : safeQty;
+      const resolvedQty =
+        hasAllocatedDpp || hasAllocatedNs ? Math.max(0, Math.round(exactQty)) : safeQty;
+      const targetGp = targetDpp - exactQty * safeHpp;
+      const histDpp = it.historyDpp !== undefined ? it.historyDpp : it.historyNs / PPN_DIVISOR;
       const key = it[dim] || 'Lainnya';
 
       let cur = map.get(key);
@@ -657,13 +906,13 @@ function computeAllDimensionSummaries(
       cur.itemCount += 1;
       cur.totalStok += it.totalStok;
       cur.histQty += it.historyQty;
-      cur.targetQty += safeQty;
-      cur.histNs += it.historyNs;
+      cur.targetQty += resolvedQty;
+      cur.histNs += histDpp;
       cur.targetNs += targetNs;
-      if (it.isPromoLocked) cur.promoTargetNs += targetNs;
+      if (it.isPromoLocked) cur.promoTargetNs += targetDpp;
       else {
-        cur.nonPromoHistNs += it.historyNs;
-        cur.nonPromoTargetNs += targetNs;
+        cur.nonPromoHistNs += histDpp;
+        cur.nonPromoTargetNs += targetDpp;
       }
       cur.targetDpp += targetDpp;
       cur.targetGp += targetGp;
@@ -671,10 +920,10 @@ function computeAllDimensionSummaries(
 
     const rows = Array.from(map.values()).map((r) => ({
       ...r,
-      growthPct: r.histNs > 0 ? ((r.targetNs - r.histNs) / r.histNs) * 100 : 0,
+      growthPct: r.histNs > 0 ? ((r.targetDpp - r.histNs) / r.histNs) * 100 : 0,
       gmPct: computeWeightedGmPct(r.targetGp, r.targetDpp),
     }));
-    rows.sort((a, b) => b.targetNs - a.targetNs);
+    rows.sort((a, b) => b.targetDpp - a.targetDpp);
     result[dim] = rows;
   }
 
@@ -789,10 +1038,10 @@ export async function runServerTargetSimulation(
 
   const pool = getPool();
 
-  // 1. Load branches, products, latest snapshots per (branch_id, item_code), tag rules, master tag dataset, promo, & price data in parallel
-  const priceKeySame = req.sameStore.selectedPricePeriodKey || req.periodKey;
-  const priceKeyNew = req.newStore.selectedPricePeriodKey || req.periodKey;
-  const uniquePriceKeys = Array.from(new Set([priceKeySame, priceKeyNew]));
+  // 1. Load branches, products, latest snapshots per (branch_id, item_code), tag rules, master tag dataset, promo, & optional explicit Simulasi Harga data in parallel
+  const priceKeySame = req.sameStore.selectedPricePeriodKey || '';
+  const priceKeyNew = req.newStore.selectedPricePeriodKey || '';
+  const uniquePriceKeys = Array.from(new Set([priceKeySame, priceKeyNew].filter(Boolean)));
 
   const [
     branchesRes,
@@ -831,10 +1080,12 @@ export async function runServerTargetSimulation(
       'SELECT status, data FROM simulasi_promo_periods WHERE period_key = $1 LIMIT 1',
       [req.periodKey]
     ),
-    pool.query<{ period_key: string; data: unknown }>(
-      'SELECT period_key, data FROM simulasi_harga_periods WHERE period_key = ANY($1::text[])',
-      [uniquePriceKeys]
-    ),
+    uniquePriceKeys.length > 0
+      ? pool.query<{ period_key: string; data: unknown }>(
+          'SELECT period_key, data FROM simulasi_harga_periods WHERE period_key = ANY($1::text[])',
+          [uniquePriceKeys]
+        )
+      : Promise.resolve({ rows: [] as Array<{ period_key: string; data: unknown }> }),
     pool.query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM transactions'),
   ]);
 
@@ -900,8 +1151,18 @@ export async function runServerTargetSimulation(
     }
   }
 
-  // Parse Posted Promo Map
-  const postedPromoMap = new Map<string, { qty: number; fixPrice: number; programName: string }>();
+  // Parse Posted Promo Map (including exact Same Store / New Store Target Qty & promoDiscountRp per unit)
+  const postedPromoMap = new Map<
+    string,
+    {
+      qty: number;
+      sameStoreQty: number;
+      newStoreQty: number;
+      fixPrice: number;
+      programName: string;
+      promoDiscountRp: number;
+    }
+  >();
   const promoRow = promoRes.rows[0];
   if (promoRow && promoRow.status === 'POSTED' && promoRow.data && typeof promoRow.data === 'object') {
     const pData = promoRow.data as {
@@ -915,53 +1176,110 @@ export async function runServerTargetSimulation(
       if (!key) continue;
       const prog = programMap.get(String(it.programId ?? ''));
       const estPct = Number(prog?.estKenaikanPct) || 0;
-      const histQty = Number(it.historyQty) || 0;
-      const override = it.targetQtyOverride !== null && it.targetQtyOverride !== undefined
-        ? Math.max(0, Number(it.targetQtyOverride) || 0)
-        : Math.max(0, Math.round(histQty * (1 + estPct / 100)));
+      const histSameQty =
+        it.historySameQty !== null && it.historySameQty !== undefined
+          ? Math.max(0, Number(it.historySameQty) || 0)
+          : Math.max(0, Number(it.historyQty) || 0);
+      const histNewQty =
+        it.historyNewQty !== null && it.historyNewQty !== undefined
+          ? Math.max(0, Number(it.historyNewQty) || 0)
+          : 0;
+      const histTotalQty = histSameQty + histNewQty;
+      const defSame = Math.max(0, Math.round(histSameQty * (1 + estPct / 100)));
+      const defNew = Math.max(0, Math.round(histNewQty * (1 + estPct / 100)));
+      const hasSameOv = it.targetSameQtyOverride !== null && it.targetSameQtyOverride !== undefined;
+      const hasNewOv = it.targetNewQtyOverride !== null && it.targetNewQtyOverride !== undefined;
+
+      let targetSameQty: number;
+      let targetNewQty: number;
+      if (hasSameOv || hasNewOv) {
+        targetSameQty = hasSameOv ? Math.max(0, Number(it.targetSameQtyOverride) || 0) : defSame;
+        targetNewQty = hasNewOv ? Math.max(0, Number(it.targetNewQtyOverride) || 0) : defNew;
+      } else if (it.targetQtyOverride !== null && it.targetQtyOverride !== undefined) {
+        const legacyTotal = Math.max(0, Number(it.targetQtyOverride) || 0);
+        if (histTotalQty > 0 && histNewQty > 0) {
+          targetNewQty = Math.round(legacyTotal * (histNewQty / histTotalQty));
+          targetSameQty = Math.max(0, legacyTotal - targetNewQty);
+        } else {
+          targetSameQty = legacyTotal;
+          targetNewQty = 0;
+        }
+      } else {
+        targetSameQty = defSame;
+        targetNewQty = defNew;
+      }
+
+      const override = targetSameQty + targetNewQty;
       const price = Number(it.price) || 0;
-      const diskonRp = Number(it.diskonRp) || 0;
+      const diskonRp = Math.max(0, Number(it.diskonRp) || 0);
       const tipe = String(it.tipePromo ?? '');
       let fixPrice = price;
-      if (tipe === 'Diskon Langsung') fixPrice = Math.max(0, price - diskonRp);
-      else if (tipe === 'Potongan Rp + Min Qty') {
+      let promoDiscountRp = 0;
+      if (tipe === 'Diskon Langsung') {
+        promoDiscountRp = diskonRp;
+        fixPrice = Math.max(0, price - diskonRp);
+      } else if (tipe === 'Potongan Rp + Min Qty') {
         const minQty = Number(it.minQty) || 0;
-        const pot = Number(it.potPerUnit) || 0;
-        fixPrice = override >= minQty ? Math.max(0, price - pot) : price;
+        const pot = Math.max(0, Number(it.potPerUnit) || 0);
+        if (override >= minQty) {
+          promoDiscountRp = pot;
+          fixPrice = Math.max(0, price - pot);
+        }
       }
       const prev = postedPromoMap.get(key);
       if (!prev) {
         postedPromoMap.set(key, {
           qty: override,
+          sameStoreQty: targetSameQty,
+          newStoreQty: targetNewQty,
           fixPrice,
           programName: prog?.namaProgram ?? 'Program Promo',
+          promoDiscountRp,
         });
       } else {
         prev.qty += override;
+        prev.sameStoreQty += targetSameQty;
+        prev.newStoreQty += targetNewQty;
+        if (promoDiscountRp > prev.promoDiscountRp) prev.promoDiscountRp = promoDiscountRp;
       }
     }
     for (const kkp of pData.kkpRows ?? []) {
       const key = normalizeItemCodeExact(kkp.itemCode);
-      if (!key || postedPromoMap.has(key)) continue;
+      if (!key) continue;
       const hargaJual = Number(kkp.hargaJual) || 0;
-      const diskonRp = Number(kkp.diskonRp) || 0;
-      const stockObj = (kkp.targetSalesQty ?? {}) as Record<string, unknown>;
-      const targetSum = Object.values(stockObj).reduce<number>((s, v) => s + (Number(v) || 0), 0);
-      postedPromoMap.set(key, {
-        qty: Math.max(0, targetSum || Number(kkp.qty) || 0),
-        fixPrice: Math.max(0, hargaJual - diskonRp),
-        programName: String(kkp.mekanisme ?? 'Program Promo'),
-      });
+      const diskonRp = Math.max(0, Number(kkp.diskonRp) || 0);
+      const existing = postedPromoMap.get(key);
+      if (!existing) {
+        const stockObj = (kkp.targetSalesQty ?? {}) as Record<string, unknown>;
+        const targetSum = Object.values(stockObj).reduce<number>((s, v) => s + (Number(v) || 0), 0);
+        const totalQty = Math.max(0, targetSum || Number(kkp.qty) || 0);
+        postedPromoMap.set(key, {
+          qty: totalQty,
+          sameStoreQty: totalQty,
+          newStoreQty: 0,
+          fixPrice: Math.max(0, hargaJual - diskonRp),
+          programName: String(kkp.mekanisme ?? 'Program Promo'),
+          promoDiscountRp: diskonRp,
+        });
+      } else if (existing.promoDiscountRp === 0 && diskonRp > 0) {
+        existing.promoDiscountRp = diskonRp;
+      }
     }
   }
 
-  // Parse Simulasi Harga period maps
+  // Parse Simulasi Harga period maps (only populated when user selected a Simulasi Harga period)
   const hargaMapByPeriod = new Map<
     string,
-    Map<string, { unitPrice: number; hpp: number; targetGmPct: number; tag: string }>
+    Map<
+      string,
+      { basePrice: number; promoDiscountRp: number; unitPrice: number; hpp: number; targetGmPct: number; tag: string }
+    >
   >();
   for (const hRow of hargaRes.rows) {
-    const map = new Map<string, { unitPrice: number; hpp: number; targetGmPct: number; tag: string }>();
+    const map = new Map<
+      string,
+      { basePrice: number; promoDiscountRp: number; unitPrice: number; hpp: number; targetGmPct: number; tag: string }
+    >();
     const hData = hRow.data as {
       targetGmTotalPct?: number;
       rows?: Array<Record<string, unknown>>;
@@ -971,13 +1289,17 @@ export async function runServerTargetSimulation(
       for (const r of hData.rows) {
         const key = normalizeItemCodeExact(r.itemCode);
         if (!key) continue;
-        const recHarga = Number(r.recHargaJual) || 0;
-        const recDisc = Number(r.recDiskonRp) || 0;
+        const recHarga = Math.max(0, Number(r.recHargaJual) || 0);
+        const recDisc = Math.max(0, Number(r.recDiskonRp) || 0);
         const recFixed = Math.max(0, recHarga - recDisc);
-        const actHarga = Number(r.actualHargaJual) || 0;
-        const actDisc = Number(r.actualDiskonRp) || 0;
+        const actHarga = Math.max(0, Number(r.actualHargaJual) || 0);
+        const actDisc = Math.max(0, Number(r.actualDiskonRp) || 0);
         const actFixed = Math.max(0, actHarga - actDisc);
+        const basePrice = recHarga > 0 ? recHarga : actHarga;
+        const promoDiscountRp = recHarga > 0 ? recDisc : actDisc;
         map.set(key, {
+          basePrice,
+          promoDiscountRp,
           unitPrice: recFixed > 0 ? recFixed : actFixed,
           hpp: Number(r.hpp) || 0,
           targetGmPct: fallbackGm,
@@ -1000,8 +1322,7 @@ export async function runServerTargetSimulation(
         scope === 'new-store' ? b.store_type === 'New Store' : b.store_type !== 'New Store'
       )
       .map((b) => b.id);
-    if (ids.length === 0 && branches.length > 0) {
-      if (scope === 'new-store') return [branches[branches.length - 1].id];
+    if (ids.length === 0 && scope === 'same-store' && branches.length > 0) {
       return branches.map((b) => b.id);
     }
     return ids;
@@ -1009,15 +1330,26 @@ export async function runServerTargetSimulation(
 
   let totalLinesAggregated = 0;
 
-  // SQL-backed Sales History aggregation per scope
+  interface ScopeHistoryPayload {
+    histMap: Map<string, { qty: number; dpp: number; gross: number; hpp: number }>;
+    authMonthlyDpp: number;
+    authMonthlyGp: number | null;
+    usedWeightFallback: boolean;
+  }
+
+  // SQL-backed Sales History aggregation per scope (reconciled with authoritative daily_perf_records)
   const fetchSalesHistoryForScope = async (
     scope: 'same-store' | 'new-store',
     startISO: string,
     endISO: string
-  ): Promise<Map<string, { qty: number; dpp: number; gross: number; hpp: number }>> => {
+  ): Promise<ScopeHistoryPayload> => {
     const branchIds = getScopeBranchIds(scope);
     const histMap = new Map<string, { qty: number; dpp: number; gross: number; hpp: number }>();
-    if (branchIds.length === 0) return histMap;
+    if (branchIds.length === 0) {
+      return { histMap, authMonthlyDpp: 0, authMonthlyGp: null, usedWeightFallback: false };
+    }
+
+    const monthSpan = Math.max(1, computeHistoryMonthSpanServer(startISO, endISO));
 
     const sqlPrimary = `
       WITH dedup_tx AS (
@@ -1060,20 +1392,61 @@ export async function runServerTargetSimulation(
       GROUP BY UPPER(TRIM(COALESCE(elem->>'itemCode', '')))
     `;
 
-    let rows = (
-      await pool.query<{
+    // Authoritative daily_perf_records ledger (same source as Sales Perform — includes 2024/2025 History Sales)
+    const sqlAuthPerf = `
+      WITH dedup_perf AS (
+        SELECT DISTINCT ON (date_iso, branch_id)
+          date_iso,
+          branch_id,
+          spd_actual,
+          gross_profit_actual
+        FROM daily_perf_records
+        WHERE date_iso >= $1
+          AND date_iso <= $2
+          AND branch_id = ANY($3::text[])
+          AND (spd_actual > 0 OR std_actual > 0 OR apc_actual > 0)
+        ORDER BY
+          date_iso,
+          branch_id,
+          CASE WHEN source = 'tx-aggregated' THEN 0 ELSE 1 END,
+          id DESC
+      )
+      SELECT
+        COALESCE(SUM(spd_actual), 0)::float8 AS total_dpp,
+        COALESCE(SUM(COALESCE(gross_profit_actual, 0)), 0)::float8 AS total_gp,
+        COUNT(*) FILTER (WHERE gross_profit_actual IS NOT NULL)::int AS gp_rows_cnt
+      FROM dedup_perf
+    `;
+
+    const [txRes, perfRes] = await Promise.all([
+      pool.query<{
         item_code: string;
         qty: number;
         dpp: number;
         gross: number;
         hpp: number;
         line_count: number;
-      }>(sqlPrimary, [startISO, endISO, branchIds])
-    ).rows;
+      }>(sqlPrimary, [startISO, endISO, branchIds]),
+      pool.query<{
+        total_dpp: number;
+        total_gp: number;
+        gp_rows_cnt: number;
+      }>(sqlAuthPerf, [startISO, endISO, branchIds]),
+    ]);
 
-    // Fallback to latest 800 deduplicated transactions in scope if exact range has no sales
-    if (rows.length === 0) {
-      const sqlFallback = `
+    let rows = txRes.rows;
+    const perfRow = perfRes.rows[0];
+    const authTotalDpp = Math.max(0, Number(perfRow?.total_dpp) || 0);
+    const hasAuthGp = Number(perfRow?.gp_rows_cnt || 0) > 0;
+    const authMonthlyDpp = authTotalDpp / monthSpan;
+    const authMonthlyGp = hasAuthGp ? (Number(perfRow?.total_gp) || 0) / monthSpan : null;
+
+    // If the selected period exists in daily_perf_records (e.g. 2024/2025 History Sales) without item-level invoices,
+    // fetch recent item mix ONLY as relative share weights (exact Rp totals come strictly from authMonthlyDpp).
+    let usedWeightFallback = false;
+    if (rows.length === 0 && authMonthlyDpp > 0) {
+      usedWeightFallback = true;
+      const sqlItemWeights = `
         WITH dedup_tx AS (
           SELECT DISTINCT ON (date_iso, branch_id, COALESCE(NULLIF(TRIM(receipt_no), ''), id))
             id, date_iso, branch_id, items
@@ -1081,7 +1454,7 @@ export async function runServerTargetSimulation(
           WHERE status <> 'Retur'
             AND branch_id = ANY($1::text[])
           ORDER BY date_iso DESC, branch_id, COALESCE(NULLIF(TRIM(receipt_no), ''), id), id DESC
-          LIMIT 800
+          LIMIT 5000
         )
         SELECT
           UPPER(TRIM(COALESCE(elem->>'itemCode', ''))) AS item_code,
@@ -1120,42 +1493,43 @@ export async function runServerTargetSimulation(
           gross: number;
           hpp: number;
           line_count: number;
-        }>(sqlFallback, [branchIds])
+        }>(sqlItemWeights, [branchIds])
       ).rows;
     }
 
+    const divisor = usedWeightFallback ? 1 : monthSpan;
     for (let i = 0; i < rows.length; i++) {
       const r = rows[i];
       totalLinesAggregated += Number(r.line_count) || 0;
       const exact = normalizeItemCodeExact(r.item_code);
       const loose = normalizeItemCodeLoose(r.item_code);
       const entry = {
-        qty: Number(r.qty) || 0,
-        dpp: Number(r.dpp) || 0,
-        gross: Number(r.gross) || 0,
-        hpp: Number(r.hpp) || 0,
+        qty: (Number(r.qty) || 0) / divisor,
+        dpp: (Number(r.dpp) || 0) / divisor,
+        gross: (Number(r.gross) || 0) / divisor,
+        hpp: (Number(r.hpp) || 0) / divisor,
       };
       if (exact) histMap.set(exact, entry);
       if (loose && !histMap.has(loose)) histMap.set(loose, entry);
     }
 
-    return histMap;
+    return { histMap, authMonthlyDpp, authMonthlyGp, usedWeightFallback };
   };
 
   const buildBaseItemsForScope = (
     scope: 'same-store' | 'new-store',
-    histMap: Map<string, { qty: number; dpp: number; gross: number; hpp: number }>,
-    pricePeriodKey: string,
-    historyEndISO: string
+    histPayload: ScopeHistoryPayload,
+    pricePeriodKey: string
   ): ServerTargetItemRow[] => {
+    const { histMap, authMonthlyDpp, authMonthlyGp, usedWeightFallback } = histPayload;
     const scopeBranchIds = new Set(getScopeBranchIds(scope));
-    const priceRowMap = hargaMapByPeriod.get(pricePeriodKey);
-    const periodHint = pricePeriodKey || historyEndISO.slice(0, 7);
+    const priceRowMap = pricePeriodKey ? hargaMapByPeriod.get(pricePeriodKey) : undefined;
 
     const out: ServerTargetItemRow[] = new Array(products.length);
     for (let i = 0; i < products.length; i++) {
       const p = products[i];
       const codeKey = normalizeItemCodeExact(p.item_code);
+      const skuKey = normalizeItemCodeExact(p.sku);
       const looseKey = normalizeItemCodeLoose(p.item_code);
       const stockByBranch = p.stock_by_branch ?? {};
       const snapBranchMap = snapByItemBranch.get(p.item_code);
@@ -1193,17 +1567,19 @@ export async function runServerTargetSimulation(
       const stokDc = Math.round(matDc * (scope === 'new-store' ? 0.25 : 0.75));
       const totalStok = stokToko + stokDc;
 
-      const hist = histMap.get(codeKey) ?? histMap.get(looseKey) ?? {
-        qty: 0,
-        dpp: 0,
-        gross: 0,
-        hpp: 0,
-      };
+      const hist = histMap.get(codeKey) ??
+        (skuKey ? histMap.get(skuKey) : undefined) ??
+        histMap.get(looseKey) ?? {
+          qty: 0,
+          dpp: 0,
+          gross: 0,
+          hpp: 0,
+        };
 
       const priceMeta = priceRowMap?.get(codeKey);
       const masterTagHit =
         masterTagByKey.get(codeKey) ??
-        masterTagByKey.get(normalizeItemCodeExact(p.sku)) ??
+        masterTagByKey.get(skuKey) ??
         masterTagByKey.get(looseKey);
       const resolvedTag = normalizeTagCodeServer(
         masterTagHit?.tag || p.tag || priceMeta?.tag || '',
@@ -1215,16 +1591,16 @@ export async function runServerTargetSimulation(
         masterTagHit?.roleGroup ||
         'LAINNYA';
 
-      const dailyHpp = pickLatestPositiveMapValue(p.daily_cost_by_date, periodHint);
-      const dailySell = pickLatestPositiveMapValue(p.daily_sell_price_by_date, periodHint);
+      const dailyHpp = pickLatestPositiveMapValue(p.daily_cost_by_date);
+      const dailySell = pickLatestPositiveMapValue(p.daily_sell_price_by_date);
       const masterHpp = dailyHpp > 0 ? dailyHpp : Math.max(0, Number(p.cost_price) || 0);
       const masterSell = dailySell > 0 ? dailySell : Math.max(0, Number(p.sell_price) || 0);
       const histUnitHpp = hist.qty > 0 && hist.hpp > 0 ? hist.hpp / hist.qty : 0;
       const hpp = (priceMeta && priceMeta.hpp > 0 ? priceMeta.hpp : 0) || masterHpp || histUnitHpp || 0;
       const targetGmPct = priceMeta?.targetGmPct ?? 32;
 
-      const unitPrice = resolveTargetUnitPriceIncPpnServer({
-        simulasiHargaUnitPrice: priceMeta?.unitPrice ?? 0,
+      const baseSellPrice = resolveTargetUnitPriceIncPpnServer({
+        simulasiHargaUnitPrice: priceMeta?.basePrice ?? 0,
         histQty: hist.qty,
         histDpp: hist.dpp,
         histGross: hist.gross,
@@ -1233,13 +1609,18 @@ export async function runServerTargetSimulation(
         hpp,
         targetGmPct,
       });
+      const promoDiscountRp = priceMeta?.promoDiscountRp ?? 0;
+      const unitPrice =
+        baseSellPrice > promoDiscountRp
+          ? baseSellPrice - promoDiscountRp
+          : priceMeta?.unitPrice ?? baseSellPrice;
 
-      const safeHistQty = Math.max(0, hist.qty);
+      const avgHistQtyRaw = Math.max(0, hist.qty);
+      const safeHistQty = Math.round(avgHistQtyRaw);
       const historyDpp =
-        hist.dpp > 0 ? hist.dpp : safeHistQty > 0 ? (safeHistQty * unitPrice) / PPN_DIVISOR : 0;
-      const historyNs =
-        hist.gross > historyDpp * 1.005 ? hist.gross : historyDpp * PPN_DIVISOR;
-      const historyHpp = hist.hpp > 0 ? hist.hpp : safeHistQty * hpp;
+        hist.dpp > 0 ? hist.dpp : avgHistQtyRaw > 0 ? (avgHistQtyRaw * unitPrice) / PPN_DIVISOR : 0;
+      const historyNs = historyDpp * PPN_DIVISOR;
+      const historyHpp = hist.hpp > 0 ? hist.hpp : avgHistQtyRaw * hpp;
 
       out[i] = {
         itemCode: p.item_code,
@@ -1259,11 +1640,88 @@ export async function runServerTargetSimulation(
         historyHpp,
         targetQty: safeHistQty,
         unitPrice,
+        baseSellPrice,
+        promoDiscountRp,
         hpp,
         targetGmPct,
         isPromoLocked: false,
         dasarAlokasi: 'History Baseline',
       };
+    }
+
+    // Reconcile total History NS DPP (and History GP when available) against authoritative daily_perf_records
+    if (authMonthlyDpp > 0) {
+      let currentTotalDpp = 0;
+      for (let i = 0; i < out.length; i++) {
+        currentTotalDpp += Math.max(0, out[i].historyDpp ?? 0);
+      }
+
+      if (
+        usedWeightFallback ||
+        currentTotalDpp <= 0 ||
+        Math.abs(authMonthlyDpp - currentTotalDpp) > authMonthlyDpp * 0.01
+      ) {
+        if (currentTotalDpp > 0) {
+          const dppScale = authMonthlyDpp / currentTotalDpp;
+          for (let i = 0; i < out.length; i++) {
+            const it = out[i];
+            const nextDpp = (it.historyDpp ?? 0) * dppScale;
+            const unitDpp = it.unitPrice / PPN_DIVISOR;
+            it.historyDpp = nextDpp;
+            it.historyNs = nextDpp * PPN_DIVISOR;
+            it.historyQty =
+              usedWeightFallback && unitDpp > 0
+                ? Math.max(0, Math.round(nextDpp / unitDpp))
+                : Math.max(0, Math.round(it.historyQty * dppScale));
+            it.historyHpp = (it.historyHpp ?? 0) * dppScale;
+            it.targetQty = it.historyQty;
+          }
+        } else {
+          // No item-level transactions at all: distribute authMonthlyDpp across stocked items
+          let stockValSum = 0;
+          for (let i = 0; i < out.length; i++) {
+            stockValSum += Math.max(0, out[i].totalStok) * (out[i].unitPrice / PPN_DIVISOR);
+          }
+          const validCount = out.filter((it) => it.unitPrice > 0).length;
+          for (let i = 0; i < out.length; i++) {
+            const it = out[i];
+            if (it.unitPrice <= 0) continue;
+            const unitDpp = it.unitPrice / PPN_DIVISOR;
+            const weight =
+              stockValSum > 0
+                ? (Math.max(0, it.totalStok) * unitDpp) / stockValSum
+                : validCount > 0
+                  ? 1 / validCount
+                  : 0;
+            const nextDpp = authMonthlyDpp * weight;
+            const exactQty = unitDpp > 0 ? nextDpp / unitDpp : 0;
+            it.historyDpp = nextDpp;
+            it.historyNs = nextDpp * PPN_DIVISOR;
+            it.historyQty = Math.max(0, Math.round(exactQty));
+            it.historyHpp = exactQty * it.hpp;
+            it.targetQty = it.historyQty;
+          }
+        }
+      }
+
+      if (authMonthlyGp !== null) {
+        const desiredTotalHpp = Math.max(0, authMonthlyDpp - authMonthlyGp);
+        let currentTotalHpp = 0;
+        for (let i = 0; i < out.length; i++) {
+          currentTotalHpp += Math.max(0, out[i].historyHpp ?? 0);
+        }
+        if (currentTotalHpp > 0 && Math.abs(desiredTotalHpp - currentTotalHpp) > 1) {
+          const hppScale = desiredTotalHpp / currentTotalHpp;
+          for (let i = 0; i < out.length; i++) {
+            out[i].historyHpp = Math.max(0, (out[i].historyHpp ?? 0) * hppScale);
+          }
+        } else if (currentTotalHpp <= 0 && desiredTotalHpp > 0) {
+          for (let i = 0; i < out.length; i++) {
+            const share = (out[i].historyDpp ?? 0) / authMonthlyDpp;
+            out[i].historyHpp = desiredTotalHpp * share;
+          }
+        }
+      }
     }
 
     return out;
@@ -1294,12 +1752,7 @@ export async function runServerTargetSimulation(
   let newResult: { items: ServerTargetItemRow[]; redistributionNotice: string; generatedAtISO: string } | undefined;
 
   if (runSame && sameHistMap) {
-    const baseSame = buildBaseItemsForScope(
-      'same-store',
-      sameHistMap,
-      priceKeySame,
-      req.sameStore.historyEndISO
-    );
+    const baseSame = buildBaseItemsForScope('same-store', sameHistMap, priceKeySame);
     const allocated = allocateTargetForScope({
       scope: 'same-store',
       targetNetSales: req.sameStore.targetNetSales,
@@ -1317,12 +1770,7 @@ export async function runServerTargetSimulation(
   }
 
   if (runNew && newHistMap) {
-    const baseNew = buildBaseItemsForScope(
-      'new-store',
-      newHistMap,
-      priceKeyNew,
-      req.newStore.historyEndISO
-    );
+    const baseNew = buildBaseItemsForScope('new-store', newHistMap, priceKeyNew);
     const allocated = allocateTargetForScope({
       scope: 'new-store',
       targetNetSales: req.newStore.targetNetSales,

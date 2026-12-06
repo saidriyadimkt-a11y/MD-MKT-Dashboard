@@ -1179,9 +1179,6 @@ export const MonitoringUploadView: React.FC = () => {
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             Monitoring Upload &amp; Kelengkapan File
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Daftar file hasil upload dan cek status upload per Tahun, Bulan &amp; Tanggal terpisah per jenis file · Scope: {activeBranchScopeLabel}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1349,9 +1346,6 @@ export const MonitoringUploadView: React.FC = () => {
             <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
               Monitoring Master Data (Sales s/d Tag Product)
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Status kelengkapan dan jumlah baris aktif dari masing-masing submenu Master Data
-            </p>
           </div>
         </div>
 
@@ -1521,9 +1515,6 @@ export const MonitoringUploadView: React.FC = () => {
                 <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                   Cek Status Upload Per Tanggal (Tahun → Bulan → Tanggal)
                 </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Klik baris Tahun atau Bulan untuk membuka rincian status upload per tanggal dan per jenis file
-                </p>
               </div>
             </div>
 
@@ -1814,9 +1805,6 @@ export const MonitoringUploadView: React.FC = () => {
               <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
                 Daftar File yang Sudah Di-upload
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Riwayat seluruh file Excel/CSV yang diimpor melalui Master → Import Data ({filteredUploadLogs.length} file)
-              </p>
             </div>
           </div>
 

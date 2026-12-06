@@ -52,6 +52,8 @@ import {
   buildBaselineHistoryItemsForScopeAsync,
   buildLatestSnapshotIndex,
   combineSameAndNewStoreItems,
+  computeAuthoritativeScopeHistoryTotals,
+  computeHistoryMonthSpan,
   computeTargetItemDerived,
   downloadManualTargetTemplateXLSX,
   exportWorkbookXLSX,
@@ -68,7 +70,7 @@ import {
   parseFlexibleNumber,
   parseManualTargetImportRows,
   postTargetSimulationToReports,
-  resolveMasterHargaForPeriod,
+  resolveLatestMasterHarga,
   resolveTargetUnitPriceIncPpn,
   syncTargetPlanningToSimulasiHarga,
   yieldToMainThread,
@@ -79,6 +81,8 @@ import {
   computeWeightedGmPct,
   normalizeItemCodeExact,
   normalizeItemCodeLoose,
+  resolveLineNsAndGp,
+  resolveProductDailyCost,
 } from '../../utils/gmMetrics';
 import {
   ROLE_CATEGORY_GROUPS,
@@ -132,13 +136,36 @@ function shiftDays(iso: string, delta: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+type CurrencyDisplayUnit = 'rupiah' | 'jutaan' | 'milyaran';
+
+function formatTargetCurrency(val: number, unit: CurrencyDisplayUnit): string {
+  const n = Number(val) || 0;
+  if (unit === 'rupiah') {
+    return formatIDR(n);
+  }
+  const sign = n < 0 ? '-' : '';
+  const abs = Math.abs(n);
+  if (unit === 'jutaan') {
+    const jt = abs / 1_000_000;
+    return `${sign}Rp ${jt.toLocaleString('id-ID', {
+      minimumFractionDigits: abs > 0 && jt < 1000 ? 2 : 1,
+      maximumFractionDigits: 2,
+    })} Jt`;
+  }
+  const m = abs / 1_000_000_000;
+  return `${sign}Rp ${m.toLocaleString('id-ID', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} M`;
+}
+
 type ItemSortKey =
   | 'itemCode'
   | 'itemName'
   | 'totalStok'
   | 'historyQty'
   | 'targetQty'
-  | 'targetNs'
+  | 'targetDpp'
   | 'actualTargetGmPct';
 
 export interface SimulasiTargetViewProps {
@@ -158,6 +185,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     importTargets,
     currentUser,
     pushToast,
+    isTransactionsPartial,
+    loadedTxFromDateISO,
+    ensureTransactionRangesLoaded,
   } = useRetailStore();
   const canExport = currentUser?.permissions.canExport ?? true;
   const canImport = currentUser?.permissions.canImport ?? true;
@@ -167,6 +197,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
   const periodKey = formatPeriodKey(selectedYear, selectedMonth);
 
   const [activeStoreTab, setActiveStoreTab] = useState<TargetStoreTab>('same-store');
+  const [currencyUnit, setCurrencyUnit] = useState<CurrencyDisplayUnit>('rupiah');
   const [isEditMode, setIsEditMode] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
@@ -193,7 +224,17 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     listSavedHargaPeriods()
   );
   const [postedPromoMap, setPostedPromoMap] = useState<
-    Map<string, { qty: number; fixPrice: number; programName: string; promoDiscountRp: number }>
+    Map<
+      string,
+      {
+        qty: number;
+        sameStoreQty: number;
+        newStoreQty: number;
+        fixPrice: number;
+        programName: string;
+        promoDiscountRp: number;
+      }
+    >
   >(new Map());
 
   const defaultStart = shiftDays(REFERENCE_TODAY_ISO, -29);
@@ -397,7 +438,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
   const [roleFilter, setRoleFilter] = useState('all');
   const [deptFilter, setDeptFilter] = useState('all');
   const [stockStatusFilter, setStockStatusFilter] = useState<'all' | StockStatusLabel>('all');
-  const [sortKey, setSortKey] = useState<ItemSortKey>('targetNs');
+  const [sortKey, setSortKey] = useState<ItemSortKey>('targetDpp');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
@@ -507,6 +548,8 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
             products,
             branches,
             transactions,
+            dailyPerfRecords,
+            loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
             historyStartISO: defaultStart,
             historyEndISO: defaultEnd,
@@ -527,6 +570,8 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
             products,
             branches,
             transactions,
+            dailyPerfRecords,
+            loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
             historyStartISO: defaultStart,
             historyEndISO: defaultEnd,
@@ -542,8 +587,14 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
           });
           if (seq !== loadSeqRef.current) return;
 
-          const sameHistNs = sameItems.reduce((s, i) => s + i.historyNs, 0);
-          const newHistNs = newItems.reduce((s, i) => s + i.historyNs, 0);
+          const sameHistDpp = sameItems.reduce(
+            (s, i) => s + (i.historyDpp !== undefined ? i.historyDpp : i.historyNs / PPN_DIVISOR),
+            0
+          );
+          const newHistDpp = newItems.reduce(
+            (s, i) => s + (i.historyDpp !== undefined ? i.historyDpp : i.historyNs / PPN_DIVISOR),
+            0
+          );
           const shell = createEmptyPeriodShell(pk);
           const [pkYear, pkMonth] = pk.split('-').map(Number);
           const masterSameNs =
@@ -563,7 +614,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               targetNetSales:
                 masterSameNs > 0
                   ? masterSameNs
-                  : Math.max(50_000_000, Math.round(sameHistNs * 1.15)),
+                  : Math.max(50_000_000, Math.round(sameHistDpp * 1.15)),
               items: sameItems,
             },
             newStore: {
@@ -571,7 +622,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               targetNetSales:
                 masterNewNs > 0
                   ? masterNewNs
-                  : Math.max(15_000_000, Math.round(newHistNs * 1.2)),
+                  : Math.max(15_000_000, Math.round(newHistDpp * 1.2)),
               items: newItems,
             },
           });
@@ -589,6 +640,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       products,
       branches,
       transactions,
+      dailyPerfRecords,
+      isTransactionsPartial,
+      loadedTxFromDateISO,
       dailyStockSnapshots,
       defaultStart,
       defaultEnd,
@@ -599,6 +653,34 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
   useEffect(() => {
     void refreshPeriod(periodKey);
   }, [periodKey, refreshPeriod]);
+
+  // Auto-fetch missing historical transaction ranges from PostgreSQL when partial tx cache is active
+  useEffect(() => {
+    if (!isTransactionsPartial) return;
+    const ranges: Array<{ start: string; end: string }> = [];
+    if (data.sameStore.historyStartISO && data.sameStore.historyEndISO) {
+      ranges.push({
+        start: data.sameStore.historyStartISO,
+        end: data.sameStore.historyEndISO,
+      });
+    }
+    if (data.newStore.historyStartISO && data.newStore.historyEndISO) {
+      ranges.push({
+        start: data.newStore.historyStartISO,
+        end: data.newStore.historyEndISO,
+      });
+    }
+    if (ranges.length > 0) {
+      void ensureTransactionRangesLoaded(ranges);
+    }
+  }, [
+    isTransactionsPartial,
+    data.sameStore.historyStartISO,
+    data.sameStore.historyEndISO,
+    data.newStore.historyStartISO,
+    data.newStore.historyEndISO,
+    ensureTransactionRangesLoaded,
+  ]);
 
   useEffect(() => {
     const onSync = () => {
@@ -614,15 +696,148 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
   const editableScopeKey: 'sameStore' | 'newStore' =
     activeStoreTab === 'new-store' ? 'newStore' : 'sameStore';
   const currentScopeState: TargetScopeState = data[editableScopeKey];
+  const activeHistoryMonthSpan = useMemo(
+    () => computeHistoryMonthSpan(currentScopeState.historyStartISO, currentScopeState.historyEndISO),
+    [currentScopeState.historyStartISO, currentScopeState.historyEndISO]
+  );
 
-  // Hydrate Tag, Product Role (from Master Tag Product), and safe HPP/UnitPrice on live items (including older saved periods)
+  // Authoritative History Sales overlay from Master > Sales / daily_perf_records (same ledger as Sales Perform).
+  // Shows 1-month total if span === 1, or 1-month average (Total ÷ N bulan) if span > 1.
+  const liveHistoryOverlay = useMemo(() => {
+    if (dailyPerfRecords.length === 0 && transactions.length === 0) return null;
+    const startISO = currentScopeState.historyStartISO;
+    const endISO = currentScopeState.historyEndISO;
+    if (!startISO || !endISO) return null;
+
+    const scopeBranchIds = new Set<string>();
+    if (activeStoreTab === 'all-store') {
+      branches.forEach((b) => scopeBranchIds.add(b.id));
+    } else if (activeStoreTab === 'new-store') {
+      branches.filter((b) => b.storeType === 'New Store').forEach((b) => scopeBranchIds.add(b.id));
+    } else {
+      const sameIds = branches.filter((b) => b.storeType !== 'New Store').map((b) => b.id);
+      if (sameIds.length > 0) sameIds.forEach((id) => scopeBranchIds.add(id));
+      else branches.forEach((b) => scopeBranchIds.add(b.id));
+    }
+    if (scopeBranchIds.size === 0) {
+      return {
+        byCode: new Map<string, { qty: number; dpp: number; hpp: number }>(),
+        authMonthlyDpp: 0,
+        authMonthlyGp: null as number | null,
+        usedWeightFallback: false,
+      };
+    }
+
+    const { monthSpan, authMonthlyDpp, authMonthlyGp } = computeAuthoritativeScopeHistoryTotals({
+      dailyPerfRecords,
+      transactions,
+      scopeBranchIds,
+      historyStartISO: startISO,
+      historyEndISO: endISO,
+      loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
+    });
+
+    const dedupedTxs = deduplicateTransactions(transactions);
+    const byCode = new Map<string, { qty: number; dpp: number; hpp: number }>();
+    let matchedTxCount = 0;
+
+    for (let i = 0; i < dedupedTxs.length; i++) {
+      const tx = dedupedTxs[i];
+      if (tx.status === 'Retur') continue;
+      if (!scopeBranchIds.has(tx.branchId)) continue;
+      if (tx.dateISO < startISO || tx.dateISO > endISO) continue;
+      matchedTxCount++;
+
+      for (let j = 0; j < tx.items.length; j++) {
+        const it = tx.items[j];
+        const exact = normalizeItemCodeExact(it.itemCode);
+        if (!exact) continue;
+        const loose = normalizeItemCodeLoose(it.itemCode);
+        const prod = productByCodeMap.get(exact) ?? (loose ? productByCodeMap.get(loose) : undefined);
+        const { costPrice: dailyCost, hasDailyCost } = resolveProductDailyCost(prod, tx.dateISO);
+        const line = resolveLineNsAndGp(it, dailyCost, hasDailyCost, tx.dateISO);
+        const prev = byCode.get(exact) ?? { qty: 0, dpp: 0, hpp: 0 };
+        prev.qty += line.qty;
+        prev.dpp += line.ns;
+        prev.hpp += line.hpp;
+        byCode.set(exact, prev);
+      }
+    }
+
+    // If raw per-item transactions are missing in [startISO..endISO] while authoritative daily_perf_records
+    // has sales, use recent transactions strictly as relative item share weights (reconciled to authMonthlyDpp).
+    let usedWeightFallback = false;
+    if (matchedTxCount === 0 && authMonthlyDpp > 0 && dedupedTxs.length > 0) {
+      usedWeightFallback = true;
+      let weightTxCount = 0;
+      const MAX_WEIGHT_TX = 5000;
+      for (let pass = 0; pass < 2 && weightTxCount === 0; pass++) {
+        for (let i = dedupedTxs.length - 1; i >= 0 && weightTxCount < MAX_WEIGHT_TX; i--) {
+          const tx = dedupedTxs[i];
+          if (tx.status === 'Retur') continue;
+          if (pass === 0 && !scopeBranchIds.has(tx.branchId)) continue;
+          weightTxCount++;
+          for (let j = 0; j < tx.items.length; j++) {
+            const it = tx.items[j];
+            const exact = normalizeItemCodeExact(it.itemCode);
+            if (!exact) continue;
+            const loose = normalizeItemCodeLoose(it.itemCode);
+            const prod =
+              productByCodeMap.get(exact) ?? (loose ? productByCodeMap.get(loose) : undefined);
+            const { costPrice: dailyCost, hasDailyCost } = resolveProductDailyCost(prod, tx.dateISO);
+            const line = resolveLineNsAndGp(it, dailyCost, hasDailyCost, tx.dateISO);
+            const prev = byCode.get(exact) ?? { qty: 0, dpp: 0, hpp: 0 };
+            prev.qty += line.qty;
+            prev.dpp += line.ns;
+            prev.hpp += line.hpp;
+            byCode.set(exact, prev);
+          }
+        }
+      }
+    }
+
+    const divisor = Math.max(1, monthSpan);
+    const result = new Map<string, { qty: number; dpp: number; hpp: number }>();
+    byCode.forEach((v, k) => {
+      const entry = {
+        qty: Math.max(0, v.qty) / divisor,
+        dpp: v.dpp / divisor,
+        hpp: v.hpp / divisor,
+      };
+      result.set(k, entry);
+      const loose = normalizeItemCodeLoose(k);
+      if (loose && !result.has(loose)) result.set(loose, entry);
+    });
+    return {
+      byCode: result,
+      authMonthlyDpp,
+      authMonthlyGp,
+      usedWeightFallback,
+    };
+  }, [
+    dailyPerfRecords,
+    transactions,
+    branches,
+    activeStoreTab,
+    currentScopeState.historyStartISO,
+    currentScopeState.historyEndISO,
+    isTransactionsPartial,
+    loadedTxFromDateISO,
+    productByCodeMap,
+  ]);
+
+  // Hydrate Tag, Product Role (from Master Tag Product), and latest updated Harga Jual / Promo / HPP on live items
   const activeItems = useMemo<TargetAllocationItemRow[]>(() => {
     const rawItems =
       activeStoreTab === 'all-store'
         ? combineSameAndNewStoreItems(data.sameStore.items, data.newStore.items)
         : data[editableScopeKey].items;
+    const isDefaultPriceMode =
+      activeStoreTab === 'all-store'
+        ? !data.sameStore.selectedPricePeriodKey && !data.newStore.selectedPricePeriodKey
+        : !currentScopeState.selectedPricePeriodKey;
 
-    return rawItems.map((it) => {
+    const mapped = rawItems.map((it) => {
       const prod =
         productByCodeMap.get(normalizeItemCodeExact(it.itemCode)) ??
         productByCodeMap.get(normalizeItemCodeLoose(it.itemCode));
@@ -641,36 +856,87 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
         masterTagHit?.roleGroup ||
         'LAINNYA';
 
-      const masterHarga = resolveMasterHargaForPeriod(prod, periodKey);
-      const safeHpp = it.hpp > 0 ? it.hpp : masterHarga.hpp;
-      let safeUnitPrice = it.unitPrice;
-      const isDefaultPriceMode = !currentScopeState.selectedPricePeriodKey;
-      const looksLikeStaleDppSellPrice =
-        isDefaultPriceMode &&
-        safeUnitPrice > 0 &&
-        ((masterHarga.sellPrice > 0 &&
-          !masterHarga.hasDailySellPrice &&
-          Math.abs(safeUnitPrice - masterHarga.sellPrice) < 1) ||
-          (safeHpp > 0 && safeUnitPrice > safeHpp && safeUnitPrice / PPN_DIVISOR < safeHpp));
+      const masterHarga = resolveLatestMasterHarga(prod);
+      // In default Master Harga mode, always pull latest updated HPP & Harga Jual so GP and Target Qty stay up to date
+      const safeHpp =
+        isDefaultPriceMode && masterHarga.hpp > 0
+          ? masterHarga.hpp
+          : it.hpp > 0
+            ? it.hpp
+            : masterHarga.hpp;
 
-      // Repair stale/saved rows where unitPrice was 0 or stored Exc-PPN without PPN adjustment
-      if (safeUnitPrice <= 0 || looksLikeStaleDppSellPrice) {
-        safeUnitPrice = resolveTargetUnitPriceIncPpn({
-          histQty: it.historyQty,
-          histDpp: it.historyDpp ?? (it.historyNs > 0 ? it.historyNs / PPN_DIVISOR : 0),
-          histGross: it.historyNs,
-          masterSellPrice: masterHarga.sellPrice || safeUnitPrice,
+      const exactCode = normalizeItemCodeExact(it.itemCode);
+      const looseCode = normalizeItemCodeLoose(it.itemCode);
+      const skuCode = prod?.sku ? normalizeItemCodeExact(prod.sku) : '';
+      const liveHist = liveHistoryOverlay
+        ? (liveHistoryOverlay.byCode.get(exactCode) ??
+          (skuCode ? liveHistoryOverlay.byCode.get(skuCode) : undefined) ??
+          (looseCode ? liveHistoryOverlay.byCode.get(looseCode) : undefined))
+        : undefined;
+      const nextHistoryQty = liveHistoryOverlay
+        ? Math.round(liveHist?.qty ?? 0)
+        : it.historyQty;
+      const nextHistoryDpp = liveHistoryOverlay
+        ? (liveHist?.dpp ?? 0)
+        : it.historyDpp;
+      const nextHistoryNs = liveHistoryOverlay
+        ? (liveHist?.dpp ?? 0) * PPN_DIVISOR
+        : it.historyNs;
+      const nextHistoryHpp = liveHistoryOverlay
+        ? (liveHist?.hpp ?? 0)
+        : it.historyHpp;
+
+      const livePromo =
+        postedPromoMap.get(exactCode) ?? postedPromoMap.get(it.itemCode.trim().toLowerCase());
+      const safePromoDiscountRp =
+        it.isPromoLocked && livePromo
+          ? Math.max(0, Number(livePromo.promoDiscountRp) || Number(it.promoDiscountRp) || 0)
+          : Math.max(0, Number(it.promoDiscountRp) || 0);
+
+      let safeBaseSellPrice =
+        isDefaultPriceMode && masterHarga.sellPrice > 0
+          ? resolveTargetUnitPriceIncPpn({
+              histQty: nextHistoryQty,
+              histDpp: nextHistoryDpp ?? (nextHistoryNs > 0 ? nextHistoryNs / PPN_DIVISOR : 0),
+              histGross: nextHistoryNs,
+              masterSellPrice: masterHarga.sellPrice,
+              hasDailySellPrice: masterHarga.hasDailySellPrice,
+              hpp: safeHpp,
+              targetGmPct: it.targetGmPct,
+            })
+          : Math.max(0, Number(it.baseSellPrice) || Number(it.unitPrice) || 0);
+
+      if (safeBaseSellPrice <= 0) {
+        safeBaseSellPrice = resolveTargetUnitPriceIncPpn({
+          histQty: nextHistoryQty,
+          histDpp: nextHistoryDpp ?? (nextHistoryNs > 0 ? nextHistoryNs / PPN_DIVISOR : 0),
+          histGross: nextHistoryNs,
+          masterSellPrice: masterHarga.sellPrice,
           hasDailySellPrice: masterHarga.hasDailySellPrice,
           hpp: safeHpp,
           targetGmPct: it.targetGmPct,
         });
       }
 
+      const safeUnitPrice =
+        safeBaseSellPrice > safePromoDiscountRp
+          ? safeBaseSellPrice - safePromoDiscountRp
+          : livePromo && livePromo.fixPrice > 0
+            ? livePromo.fixPrice
+            : safeBaseSellPrice > 0
+              ? safeBaseSellPrice
+              : it.unitPrice;
+
       if (
         finalTag === it.tag &&
         finalRole === it.productRole &&
         safeHpp === it.hpp &&
-        safeUnitPrice === it.unitPrice
+        safeBaseSellPrice === (it.baseSellPrice ?? 0) &&
+        safePromoDiscountRp === (it.promoDiscountRp ?? 0) &&
+        safeUnitPrice === it.unitPrice &&
+        nextHistoryQty === it.historyQty &&
+        nextHistoryDpp === it.historyDpp &&
+        nextHistoryHpp === it.historyHpp
       ) {
         return it;
       }
@@ -680,9 +946,105 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
         tag: finalTag,
         productRole: finalRole,
         hpp: safeHpp,
+        baseSellPrice: safeBaseSellPrice,
+        promoDiscountRp: safePromoDiscountRp,
         unitPrice: safeUnitPrice,
+        historyQty: nextHistoryQty,
+        historyDpp: nextHistoryDpp,
+        historyNs: nextHistoryNs,
+        historyHpp: nextHistoryHpp,
       };
     });
+
+    // Reconcile total History NS DPP (and History GP when available) against authoritative daily_perf_records
+    if (liveHistoryOverlay && liveHistoryOverlay.authMonthlyDpp > 0 && mapped.length > 0) {
+      const { authMonthlyDpp, authMonthlyGp, usedWeightFallback } = liveHistoryOverlay;
+      let currentTotalDpp = 0;
+      for (let i = 0; i < mapped.length; i++) {
+        currentTotalDpp += Math.max(0, mapped[i].historyDpp ?? 0);
+      }
+
+      const needsDppReconcile =
+        usedWeightFallback ||
+        currentTotalDpp <= 0 ||
+        Math.abs(authMonthlyDpp - currentTotalDpp) > authMonthlyDpp * 0.005;
+
+      let reconciled = mapped;
+      if (needsDppReconcile) {
+        if (currentTotalDpp > 0) {
+          const dppScale = authMonthlyDpp / currentTotalDpp;
+          reconciled = mapped.map((it) => {
+            const nextDpp = (it.historyDpp ?? 0) * dppScale;
+            const unitDpp = it.unitPrice / PPN_DIVISOR;
+            return {
+              ...it,
+              historyDpp: nextDpp,
+              historyNs: nextDpp * PPN_DIVISOR,
+              historyQty:
+                usedWeightFallback && unitDpp > 0
+                  ? Math.max(0, Math.round(nextDpp / unitDpp))
+                  : Math.max(0, Math.round(it.historyQty * dppScale)),
+              historyHpp: (it.historyHpp ?? 0) * dppScale,
+            };
+          });
+        } else {
+          let stockValSum = 0;
+          let validCount = 0;
+          for (let i = 0; i < mapped.length; i++) {
+            if (mapped[i].unitPrice > 0) {
+              validCount++;
+              stockValSum += Math.max(0, mapped[i].totalStok) * (mapped[i].unitPrice / PPN_DIVISOR);
+            }
+          }
+          reconciled = mapped.map((it) => {
+            if (it.unitPrice <= 0) return it;
+            const unitDpp = it.unitPrice / PPN_DIVISOR;
+            const weight =
+              stockValSum > 0
+                ? (Math.max(0, it.totalStok) * unitDpp) / stockValSum
+                : validCount > 0
+                  ? 1 / validCount
+                  : 0;
+            const nextDpp = authMonthlyDpp * weight;
+            const exactQty = unitDpp > 0 ? nextDpp / unitDpp : 0;
+            return {
+              ...it,
+              historyDpp: nextDpp,
+              historyNs: nextDpp * PPN_DIVISOR,
+              historyQty: Math.max(0, Math.round(exactQty)),
+              historyHpp: exactQty * it.hpp,
+            };
+          });
+        }
+      }
+
+      if (authMonthlyGp !== null) {
+        const desiredTotalHpp = Math.max(0, authMonthlyDpp - authMonthlyGp);
+        let currentTotalHpp = 0;
+        for (let i = 0; i < reconciled.length; i++) {
+          currentTotalHpp += Math.max(0, reconciled[i].historyHpp ?? 0);
+        }
+        if (currentTotalHpp > 0 && Math.abs(desiredTotalHpp - currentTotalHpp) > 1) {
+          const hppScale = desiredTotalHpp / currentTotalHpp;
+          reconciled = reconciled.map((it) => ({
+            ...it,
+            historyHpp: Math.max(0, (it.historyHpp ?? 0) * hppScale),
+          }));
+        } else if (currentTotalHpp <= 0 && desiredTotalHpp > 0) {
+          reconciled = reconciled.map((it) => {
+            const share = (it.historyDpp ?? 0) / authMonthlyDpp;
+            return {
+              ...it,
+              historyHpp: desiredTotalHpp * share,
+            };
+          });
+        }
+      }
+
+      return reconciled;
+    }
+
+    return mapped;
   }, [
     activeStoreTab,
     data,
@@ -690,7 +1052,8 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     productByCodeMap,
     masterTagIndex,
     liveTagRules,
-    periodKey,
+    postedPromoMap,
+    liveHistoryOverlay,
     currentScopeState.selectedPricePeriodKey,
   ]);
 
@@ -709,30 +1072,33 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     [activeItems]
   );
 
-  // Target & History Growth Numbers in Parameter Panel
+  // Target & History Growth Numbers in Parameter Panel (NS DPP basis vs monthly-average History NS DPP)
   const parameterMetrics = useMemo(() => {
     const targetInputNs =
       activeStoreTab === 'all-store'
         ? data.sameStore.targetNetSales + data.newStore.targetNetSales
         : currentScopeState.targetNetSales;
 
-    let histTotalNs = 0;
-    let histNonPromoNs = 0;
-    let promoTargetNs = 0;
+    let histTotalDpp = 0;
+    let histNonPromoDpp = 0;
+    let promoTargetDpp = 0;
     activeItemsDerived.forEach((d) => {
-      histTotalNs += d.historyNs;
+      const hDpp = d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
+      histTotalDpp += hDpp;
       if (d.isPromoLocked) {
-        promoTargetNs += d.targetNs;
+        promoTargetDpp += d.targetDpp;
       } else {
-        histNonPromoNs += d.historyNs;
+        histNonPromoDpp += hDpp;
       }
     });
 
-    const sisaTargetNonPromoNs = Math.max(0, targetInputNs - promoTargetNs);
+    const sisaTargetNonPromoDpp = Math.max(0, targetInputNs - promoTargetDpp);
     const targetGrowthTotalPct =
-      histTotalNs > 0 ? ((targetInputNs - histTotalNs) / histTotalNs) * 100 : 0;
+      histTotalDpp > 0 ? ((targetInputNs - histTotalDpp) / histTotalDpp) * 100 : 0;
     const growthNonPromoPct =
-      histNonPromoNs > 0 ? ((sisaTargetNonPromoNs - histNonPromoNs) / histNonPromoNs) * 100 : 0;
+      histNonPromoDpp > 0
+        ? ((sisaTargetNonPromoDpp - histNonPromoDpp) / histNonPromoDpp) * 100
+        : 0;
 
     return {
       targetInputNs,
@@ -821,14 +1187,8 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               : {}),
           }));
 
-          if (serverRes.dimensionSummaries) {
-            setServerDimSummaries({
-              scope: activeStoreTab,
-              summaries: serverRes.dimensionSummaries,
-            });
-          } else {
-            setServerDimSummaries(null);
-          }
+          // Always compute Panel 1 dimension summaries live from activeItemsDerived so totals match KPI Cards & Panel 2 exactly
+          setServerDimSummaries(null);
 
           globalLoading.setProgress(taskId, 98);
           handledByServer = true;
@@ -839,8 +1199,39 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       // 2. Async Chunked Non-Blocking Fallback (local mode / unsynced dataset)
       if (!handledByServer) {
         setServerDimSummaries(null);
-        const priceKey = currentScopeState.selectedPricePeriodKey || periodKey;
-        const priceData = (await loadHargaPeriodData(priceKey)) ?? null;
+        if (isTransactionsPartial) {
+          const neededRanges: Array<{ start: string; end: string }> = [];
+          if (activeStoreTab === 'all-store') {
+            if (data.sameStore.historyStartISO && data.sameStore.historyEndISO) {
+              neededRanges.push({
+                start: data.sameStore.historyStartISO,
+                end: data.sameStore.historyEndISO,
+              });
+            }
+            if (data.newStore.historyStartISO && data.newStore.historyEndISO) {
+              neededRanges.push({
+                start: data.newStore.historyStartISO,
+                end: data.newStore.historyEndISO,
+              });
+            }
+          } else if (currentScopeState.historyStartISO && currentScopeState.historyEndISO) {
+            neededRanges.push({
+              start: currentScopeState.historyStartISO,
+              end: currentScopeState.historyEndISO,
+            });
+          }
+          if (neededRanges.length > 0) {
+            await ensureTransactionRangesLoaded(neededRanges);
+          }
+        }
+        const samePriceData = data.sameStore.selectedPricePeriodKey
+          ? ((await loadHargaPeriodData(data.sameStore.selectedPricePeriodKey)) ?? null)
+          : null;
+        const newPriceData = data.newStore.selectedPricePeriodKey
+          ? ((await loadHargaPeriodData(data.newStore.selectedPricePeriodKey)) ?? null)
+          : null;
+        const priceData =
+          activeStoreTab === 'new-store' ? newPriceData : samePriceData;
         const dedupedTxs = deduplicateTransactions(transactions);
         const snapIdx = buildLatestSnapshotIndex(dailyStockSnapshots);
 
@@ -854,10 +1245,12 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
             products,
             branches,
             transactions,
+            dailyPerfRecords,
+            loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
             historyStartISO: data.sameStore.historyStartISO,
             historyEndISO: data.sameStore.historyEndISO,
-            priceData,
+            priceData: samePriceData,
             preIndexedSnapshots: snapIdx,
             dedupedTransactions: dedupedTxs,
             progressBasePct: 14,
@@ -869,10 +1262,12 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
             products,
             branches,
             transactions,
+            dailyPerfRecords,
+            loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
             historyStartISO: data.newStore.historyStartISO,
             historyEndISO: data.newStore.historyEndISO,
-            priceData,
+            priceData: newPriceData,
             preIndexedSnapshots: snapIdx,
             dedupedTransactions: dedupedTxs,
             progressBasePct: 42,
@@ -932,6 +1327,8 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
             products,
             branches,
             transactions,
+            dailyPerfRecords,
+            loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
             historyStartISO: currentScopeState.historyStartISO,
             historyEndISO: currentScopeState.historyEndISO,
@@ -1064,6 +1461,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
 
     activeItemsDerived.forEach((d) => {
       const key = d[dimensionKey] || 'Lainnya';
+      const histDpp = d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
       const cur = map.get(key) ?? {
         name: key,
         itemCount: 0,
@@ -1082,12 +1480,12 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       cur.totalStok += d.totalStok;
       cur.histQty += d.historyQty;
       cur.targetQty += d.targetQty;
-      cur.histNs += d.historyNs;
+      cur.histNs += histDpp;
       cur.targetNs += d.targetNs;
-      if (d.isPromoLocked) cur.promoTargetNs += d.targetNs;
+      if (d.isPromoLocked) cur.promoTargetNs += d.targetDpp;
       else {
-        cur.nonPromoHistNs += d.historyNs;
-        cur.nonPromoTargetNs += d.targetNs;
+        cur.nonPromoHistNs += histDpp;
+        cur.nonPromoTargetNs += d.targetDpp;
       }
       cur.targetDpp += d.targetDpp;
       cur.targetGp += d.targetGp;
@@ -1097,10 +1495,10 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     return Array.from(map.values())
       .map((r) => ({
         ...r,
-        growthPct: r.histNs > 0 ? ((r.targetNs - r.histNs) / r.histNs) * 100 : 0,
+        growthPct: r.histNs > 0 ? ((r.targetDpp - r.histNs) / r.histNs) * 100 : 0,
         gmPct: computeWeightedGmPct(r.targetGp, r.targetDpp),
       }))
-      .sort((a, b) => b.targetNs - a.targetNs);
+      .sort((a, b) => b.targetDpp - a.targetDpp);
   }, [activeItemsDerived, dimensionKey, serverDimSummaries, activeStoreTab]);
 
   const pagedDimensionSummaryRows = useMemo(() => {
@@ -1122,36 +1520,49 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       const deptItems = items.filter((i) => i.dept === deptName);
       const otherNonPromo = items.filter((i) => i.dept !== deptName && !i.isPromoLocked);
 
-      const deptHistNs = deptItems.reduce((s, i) => s + i.historyNs, 0);
-      const deptPromoNs = deptItems
+      const deptHistDpp = deptItems.reduce(
+        (s, i) => s + (i.historyDpp !== undefined ? i.historyDpp : i.historyNs / PPN_DIVISOR),
+        0
+      );
+      const deptPromoDpp = deptItems
         .filter((i) => i.isPromoLocked)
-        .reduce((s, i) => s + i.targetQty * i.unitPrice, 0);
-      const oldDeptNonPromoNs = deptItems
+        .reduce((s, i) => s + computeTargetItemDerived(i).targetDpp, 0);
+      const oldDeptNonPromoDpp = deptItems
         .filter((i) => !i.isPromoLocked)
-        .reduce((s, i) => s + i.targetQty * i.unitPrice, 0);
+        .reduce((s, i) => s + computeTargetItemDerived(i).targetDpp, 0);
 
-      const desiredDeptTotalNs = Math.max(deptPromoNs, deptHistNs * (1 + newGrowthPct / 100));
-      const desiredDeptNonPromoNs = Math.max(0, desiredDeptTotalNs - deptPromoNs);
-      const deltaNs = desiredDeptNonPromoNs - oldDeptNonPromoNs;
+      const desiredDeptTotalDpp = Math.max(deptPromoDpp, deptHistDpp * (1 + newGrowthPct / 100));
+      const desiredDeptNonPromoDpp = Math.max(0, desiredDeptTotalDpp - deptPromoDpp);
+      const deltaDpp = desiredDeptNonPromoDpp - oldDeptNonPromoDpp;
 
       const deptNonPromoItems = deptItems.filter((i) => !i.isPromoLocked);
-      if (oldDeptNonPromoNs > 0) {
-        const scale = desiredDeptNonPromoNs / oldDeptNonPromoNs;
+      if (oldDeptNonPromoDpp > 0) {
+        const scale = desiredDeptNonPromoDpp / oldDeptNonPromoDpp;
         deptNonPromoItems.forEach((it) => {
-          it.targetQty = Math.max(0, Math.round(it.targetQty * scale));
+          const curDpp = computeTargetItemDerived(it).targetDpp;
+          const nextDpp = Math.max(0, Math.round(curDpp * scale));
+          const unitDpp = it.unitPrice / PPN_DIVISOR;
+          it.allocatedTargetDpp = nextDpp;
+          it.allocatedTargetNs = undefined;
+          it.targetQty = unitDpp > 0 ? Math.max(0, Math.round(nextDpp / unitDpp)) : 0;
           it.dasarAlokasi = 'Revisi Manual Department Growth %';
         });
       }
 
-      const otherNonPromoTotalNs = otherNonPromo.reduce(
-        (s, i) => s + i.targetQty * i.unitPrice,
+      const otherNonPromoTotalDpp = otherNonPromo.reduce(
+        (s, i) => s + computeTargetItemDerived(i).targetDpp,
         0
       );
-      if (otherNonPromoTotalNs > 0 && otherNonPromo.length > 0) {
-        const nextOtherTargetNs = Math.max(0, otherNonPromoTotalNs - deltaNs);
-        const otherScale = nextOtherTargetNs / otherNonPromoTotalNs;
+      if (otherNonPromoTotalDpp > 0 && otherNonPromo.length > 0) {
+        const nextOtherTargetDpp = Math.max(0, otherNonPromoTotalDpp - deltaDpp);
+        const otherScale = nextOtherTargetDpp / otherNonPromoTotalDpp;
         otherNonPromo.forEach((it) => {
-          it.targetQty = Math.max(0, Math.round(it.targetQty * otherScale));
+          const curDpp = computeTargetItemDerived(it).targetDpp;
+          const nextDpp = Math.max(0, Math.round(curDpp * otherScale));
+          const unitDpp = it.unitPrice / PPN_DIVISOR;
+          it.allocatedTargetDpp = nextDpp;
+          it.allocatedTargetNs = undefined;
+          it.targetQty = unitDpp > 0 ? Math.max(0, Math.round(nextDpp / unitDpp)) : 0;
           it.dasarAlokasi = 'Auto-Rebalance antar Department';
         });
       }
@@ -1425,7 +1836,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     };
 
     const sumNs = (items: TargetAllocationItemRow[]) =>
-      Math.round(items.reduce((acc, it) => acc + computeTargetItemDerived(it).targetNs, 0));
+      Math.round(items.reduce((acc, it) => acc + computeTargetItemDerived(it).targetDpp, 0));
 
     // Clear server precomputed summaries so Panel 1 (Detail Target per Dimensi) recalculates live from imported items
     setServerDimSummaries(null);
@@ -1617,9 +2028,6 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-              Merchandise › Simulasi Target — Perencanaan target Net Sales berbasis Generate Otomatis (Promo, History, Stock Cap, Tag Rules) atau Import Manual, siap diposting ke seluruh Report Sales.
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1745,6 +2153,33 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               <Tags className="w-3.5 h-3.5" />
               Master Tag Product ({data.tagRules.length})
             </button>
+
+            <div
+              className="inline-flex items-center p-0.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800/80"
+              role="group"
+              aria-label="Satuan Tampilan Nominal"
+            >
+              {(
+                [
+                  { id: 'rupiah', label: 'Rupiah' },
+                  { id: 'jutaan', label: 'Jutaan' },
+                  { id: 'milyaran', label: 'Milyaran' },
+                ] as Array<{ id: CurrencyDisplayUnit; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCurrencyUnit(opt.id)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    currencyUnit === opt.id
+                      ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602] dark:text-slate-950 shadow-2xs'
+                      : 'text-[#7A6A22] dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </div>
@@ -1884,23 +2319,46 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
           </div>
 
           <div>
-            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
-              History Sales (Start – End)
-            </label>
+            <div className="flex items-center justify-between gap-1 mb-1">
+              <label className="block font-semibold text-[#7A6A22] dark:text-slate-400">
+                History Sales (Start – End)
+              </label>
+              <span className="text-[10px] font-semibold text-[#5C4E0E] dark:text-amber-300">
+                {activeHistoryMonthSpan <= 1
+                  ? 'Total 1 bln'
+                  : `Avg/bln (${activeHistoryMonthSpan} bln)`}
+              </span>
+            </div>
             <SingleCalendarRangePicker
               startDate={currentScopeState.historyStartISO}
               endDate={currentScopeState.historyEndISO}
               align="left"
               wrapperClassName="w-full"
               onChangeRange={(s, e) =>
-                setData((prev) => ({
-                  ...prev,
-                  [editableScopeKey]: {
-                    ...prev[editableScopeKey],
-                    historyStartISO: s,
-                    historyEndISO: e,
-                  },
-                }))
+                setData((prev) =>
+                  activeStoreTab === 'all-store'
+                    ? {
+                        ...prev,
+                        sameStore: {
+                          ...prev.sameStore,
+                          historyStartISO: s,
+                          historyEndISO: e,
+                        },
+                        newStore: {
+                          ...prev.newStore,
+                          historyStartISO: s,
+                          historyEndISO: e,
+                        },
+                      }
+                    : {
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          historyStartISO: s,
+                          historyEndISO: e,
+                        },
+                      }
+                )
               }
               buttonClassName="w-full inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700/80 hover:border-[#7A6A22] dark:hover:border-[#F9A602] font-mono-num text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
             />
@@ -1954,14 +2412,25 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
         </div>
       )}
 
-      {/* KPIs: 4 TARGET + 4 HISTORY SALES */}
+      {/* KPIs: 3 TARGET (NS DPP, GP, GM%) + 3 HISTORY SALES (Rata-rata/bln NS DPP, GP, GM%) */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {[
-            { label: 'Target NS', val: formatCompactIDR(kpiCards.targetNs), sub: formatIDR(kpiCards.targetNs) },
-            { label: 'Target DPP', val: formatCompactIDR(kpiCards.targetDpp), sub: formatIDR(kpiCards.targetDpp) },
-            { label: 'Target GP', val: formatCompactIDR(kpiCards.targetGp), sub: formatIDR(kpiCards.targetGp) },
-            { label: 'Target GM%', val: formatPercent(kpiCards.targetGmPct, false, 2), sub: 'Target Margin' },
+            {
+              label: 'Target NS DPP',
+              val: formatTargetCurrency(kpiCards.targetDpp, currencyUnit),
+              sub: formatIDR(kpiCards.targetDpp),
+            },
+            {
+              label: 'Target GP',
+              val: formatTargetCurrency(kpiCards.targetGp, currencyUnit),
+              sub: formatIDR(kpiCards.targetGp),
+            },
+            {
+              label: 'Target GM%',
+              val: formatPercent(kpiCards.targetGmPct, false, 2),
+              sub: 'Target Margin',
+            },
           ].map((k) => (
             <div
               key={k.label}
@@ -1970,7 +2439,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               <div className="text-[11px] font-semibold text-[#5C4E0E] dark:text-indigo-300">
                 {k.label}
               </div>
-              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white">
+              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white truncate">
                 {k.val}
               </div>
               <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 truncate">
@@ -1980,13 +2449,30 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
           ))}
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-          {[
-            { label: 'History NS', val: formatCompactIDR(kpiCards.histNs), sub: formatIDR(kpiCards.histNs) },
-            { label: 'History DPP', val: formatCompactIDR(kpiCards.histDpp), sub: formatIDR(kpiCards.histDpp) },
-            { label: 'History GP', val: formatCompactIDR(kpiCards.histGp), sub: formatIDR(kpiCards.histGp) },
-            { label: 'History GM%', val: formatPercent(kpiCards.histGmPct, false, 2), sub: 'History Margin' },
-          ].map((k) => (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          {(() => {
+            const histBasisTag =
+              activeHistoryMonthSpan <= 1
+                ? 'Total 1 bln'
+                : `Avg 1 bln (${activeHistoryMonthSpan} bln)`;
+            return [
+              {
+                label: 'History NS DPP',
+                val: formatTargetCurrency(kpiCards.histDpp, currencyUnit),
+                sub: `${histBasisTag} · ${formatIDR(kpiCards.histDpp)}`,
+              },
+              {
+                label: 'History GP',
+                val: formatTargetCurrency(kpiCards.histGp, currencyUnit),
+                sub: `${histBasisTag} · ${formatIDR(kpiCards.histGp)}`,
+              },
+              {
+                label: 'History GM%',
+                val: formatPercent(kpiCards.histGmPct, false, 2),
+                sub: `${histBasisTag} · History Margin`,
+              },
+            ];
+          })().map((k) => (
             <div
               key={k.label}
               className="bg-white dark:bg-slate-900 rounded-xl border border-[#E8E2CC] dark:border-slate-800 p-3 shadow-2xs"
@@ -1994,7 +2480,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               <div className="text-[11px] font-medium text-[#7A6A22] dark:text-slate-400">
                 {k.label}
               </div>
-              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white">
+              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white truncate">
                 {k.val}
               </div>
               <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 truncate">
@@ -2068,10 +2554,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                         'Total Stok': d.totalStok,
                         'History Qty': d.histQty,
                         'Target Qty': d.targetQty,
-                        'History NS': Math.round(d.histNs),
-                        'Target NS': Math.round(d.targetNs),
+                        'History NS DPP': Math.round(d.histNs),
+                        'Target NS DPP': Math.round(d.targetDpp),
                         'Growth %': Number(d.growthPct.toFixed(2)),
-                        'Target DPP': Math.round(d.targetDpp),
                         'Target GP': Math.round(d.targetGp),
                         'Target GM%': Number(d.gmPct.toFixed(2)),
                       })),
@@ -2092,10 +2577,11 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                         'Total Stok': it.totalStok,
                         'History Qty': it.historyQty,
                         'Target Qty': it.targetQty,
-                        'History NS': Math.round(it.historyNs),
-                        'Target NS': Math.round(it.targetNs),
+                        'History NS DPP': Math.round(
+                          it.historyDpp !== undefined ? it.historyDpp : it.historyNs / PPN_DIVISOR
+                        ),
+                        'Target NS DPP': Math.round(it.targetDpp),
                         'Growth %': Number(it.nsGrowthPct.toFixed(2)),
-                        'Target DPP': Math.round(it.targetDpp),
                         'Target GP': Math.round(it.targetGp),
                         'Target GM%': Number(it.actualTargetGmPct.toFixed(2)),
                         'Dasar Alokasi': it.dasarAlokasi,
@@ -2125,10 +2611,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                   'Total Stok',
                   'History Qty',
                   'Target Qty',
-                  'History NS',
-                  'Target NS',
+                  'History NS DPP',
+                  'Target NS DPP',
                   'Growth %',
-                  'Target DPP',
                   'Target GP',
                   'Target GM%',
                 ].map((h) => (
@@ -2175,10 +2660,10 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                       {row.targetQty.toLocaleString('id-ID')}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                      {formatCompactIDR(row.histNs)}
+                      {formatTargetCurrency(row.histNs, currencyUnit)}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
-                      {formatCompactIDR(row.targetNs)}
+                      {formatTargetCurrency(row.targetDpp, currencyUnit)}
                     </td>
                     <td
                       onClick={(e) => {
@@ -2209,10 +2694,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                       )}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                      {formatCompactIDR(row.targetDpp)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                      {formatCompactIDR(row.targetGp)}
+                      {formatTargetCurrency(row.targetGp, currencyUnit)}
                     </td>
                     <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
                       {formatPercent(row.gmPct, false, 1)}
@@ -2249,41 +2731,6 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <TableRefreshButton size="xs" />
-            {canImport && (
-              <div className="inline-flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={openImportModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 font-semibold text-violet-800 dark:text-violet-200 transition-colors"
-                  title="Import target hitungan manual dari Excel/CSV (otomatis terhubung ke Detail Target per Dimensi)"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  Import Target Manual
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void downloadManualTargetTemplateXLSX({
-                      periodKey,
-                      scopeLabel:
-                        activeStoreTab === 'all-store'
-                          ? 'All_Store'
-                          : activeStoreTab === 'new-store'
-                            ? 'New_Store'
-                            : 'Same_Store',
-                      activeStoreTab,
-                      existingItems: activeItemsDerived,
-                      products,
-                    })
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
-                  title="Unduh template Excel (.xlsx) untuk pengisian target manual"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Template
-                </button>
-              </div>
-            )}
 
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -2361,6 +2808,42 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               <option value="Kritis">Kritis</option>
               <option value="OOS">OOS</option>
             </select>
+
+            {canImport && (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={openImportModal}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 font-semibold text-violet-800 dark:text-violet-200 transition-colors"
+                  title="Import target hitungan manual dari Excel/CSV (otomatis terhubung ke Detail Target per Dimensi)"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Target Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadManualTargetTemplateXLSX({
+                      periodKey,
+                      scopeLabel:
+                        activeStoreTab === 'all-store'
+                          ? 'All_Store'
+                          : activeStoreTab === 'new-store'
+                            ? 'New_Store'
+                            : 'Same_Store',
+                      activeStoreTab,
+                      existingItems: activeItemsDerived,
+                      products,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
+                  title="Unduh template Excel (.xlsx) untuk pengisian target manual"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Template
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -2397,10 +2880,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                   { label: 'History Qty', align: 'right', sort: 'historyQty' as ItemSortKey },
                   { label: 'Target Qty', align: 'right', sort: 'targetQty' as ItemSortKey },
                   { label: 'Growth Qty', align: 'right' },
-                  { label: 'History NS', align: 'right' },
-                  { label: 'Target NS', align: 'right', sort: 'targetNs' as ItemSortKey },
+                  { label: 'History NS DPP', align: 'right' },
+                  { label: 'Target NS DPP', align: 'right', sort: 'targetDpp' as ItemSortKey },
                   { label: 'Growth', align: 'right' },
-                  { label: 'Target DPP', align: 'right' },
                   { label: 'Target GP', align: 'right' },
                   { label: 'Target GM%', align: 'right', sort: 'actualTargetGmPct' as ItemSortKey },
                   { label: 'Dasar Alokasi' },
@@ -2435,6 +2917,8 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                           ? {
                               ...it,
                               targetQty: qty,
+                              allocatedTargetDpp: undefined,
+                              allocatedTargetNs: undefined,
                               manualTargetNs: undefined,
                               manualTargetDpp: undefined,
                               manualTargetGp: undefined,
@@ -2523,10 +3007,13 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                       {formatPercent(d.growthQtyPct, true, 1)}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                      {formatIDR(d.historyNs)}
+                      {formatTargetCurrency(
+                        d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR,
+                        currencyUnit
+                      )}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
-                      {formatIDR(d.targetNs)}
+                      {formatTargetCurrency(d.targetDpp, currencyUnit)}
                     </td>
                     <td
                       className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num ${
@@ -2538,10 +3025,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
                       {formatPercent(d.nsGrowthPct, true, 1)}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                      {formatIDR(d.targetDpp)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                      {formatIDR(d.targetGp)}
+                      {formatTargetCurrency(d.targetGp, currencyUnit)}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
                       {formatPercent(d.actualTargetGmPct, false, 1)}

@@ -1878,9 +1878,6 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
           <h2 className="text-base font-bold text-slate-900 dark:text-white">
             Rincian Item OOS ({filteredOosItems.length.toLocaleString('id-ID')} baris)
           </h2>
-          <p className="text-[11px] text-slate-400 mt-0.5">
-            Periode 1 bulan per tanggal ({DSI_MONTH_NAMES_ID[oosMonth - 1]} {oosYear}) · Gunakan tombol filter pada setiap header kolom
-          </p>
         </div>
         <div className="no-print flex flex-wrap items-center gap-2">
           <TableRefreshButton size="xs" />
@@ -2661,9 +2658,6 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
             {pageHeading.title}
           </h1>
-          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            {pageHeading.subtitle}
-          </p>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">

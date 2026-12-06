@@ -561,6 +561,7 @@ export interface SpdComparisonItem {
   targetSpd: number;
   std: number;
   apc: number;
+  isSummary?: boolean;
 }
 
 interface SpdStdApcComboChartProps {
@@ -728,7 +729,15 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                       onMouseEnter={() => setHoveredIdx(idx)}
                       onMouseLeave={() => setHoveredIdx(null)}
                       className={`relative flex flex-col items-center justify-end h-full px-1.5 cursor-pointer transition-colors rounded-t-lg ${
-                        isHovered ? 'bg-indigo-50/70 dark:bg-indigo-950/35' : ''
+                        item.isSummary
+                          ? 'border-l border-dashed border-slate-300 dark:border-slate-600/80'
+                          : ''
+                      } ${
+                        isHovered
+                          ? 'bg-indigo-50/70 dark:bg-indigo-950/35'
+                          : item.isSummary
+                            ? 'bg-amber-50/40 dark:bg-amber-950/15'
+                            : ''
                       }`}
                     >
                       {/* Floating Interactive Tooltip positioned safely inside taller plot area */}
@@ -920,9 +929,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-2 px-1.5 text-center font-bold tracking-wide uppercase border-r last:border-r-0 border-slate-200 dark:border-slate-700 cursor-pointer transition-colors truncate ${
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
                       hoveredIdx === idx
                         ? 'bg-indigo-50 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-300'
-                        : 'text-slate-700 dark:text-slate-200'
+                        : item.isSummary
+                          ? 'bg-amber-50/80 dark:bg-amber-950/35 text-amber-800 dark:text-amber-300'
+                          : 'text-slate-700 dark:text-slate-200'
                     }`}
                     title={item.fullName || item.label}
                   >
@@ -946,7 +959,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                        : item.isSummary
+                          ? 'bg-amber-50/40 dark:bg-amber-950/15 font-semibold'
+                          : ''
                     } text-slate-700 dark:text-slate-200`}
                   >
                     {formatMetricCell(item.ly, metric)}
@@ -968,7 +987,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                        : item.isSummary
+                          ? 'bg-amber-50/40 dark:bg-amber-950/15 font-semibold'
+                          : ''
                     } text-slate-700 dark:text-slate-200`}
                   >
                     {formatMetricCell(item.lm, metric)}
@@ -990,7 +1015,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right font-bold border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/80 dark:bg-indigo-950/45' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/80 dark:bg-indigo-950/45'
+                        : item.isSummary
+                          ? 'bg-amber-50/70 dark:bg-amber-950/30'
+                          : ''
                     } text-slate-900 dark:text-white`}
                   >
                     {formatMetricCell(item.act, metric)}
@@ -1012,7 +1043,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                        : item.isSummary
+                          ? 'bg-amber-50/40 dark:bg-amber-950/15 font-semibold'
+                          : ''
                     } text-slate-500 dark:text-slate-400`}
                   >
                     {formatMetricCell(item.trgt, metric)}
@@ -1034,7 +1071,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right font-semibold border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                        : item.isSummary
+                          ? 'bg-amber-50/50 dark:bg-amber-950/20'
+                          : ''
                     } ${
                       item.achPct === null
                         ? 'text-slate-400'
@@ -1064,7 +1107,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right font-medium border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                        : item.isSummary
+                          ? 'bg-amber-50/40 dark:bg-amber-950/15 font-semibold'
+                          : ''
                     } ${
                       item.grtLmPct === null
                         ? 'text-slate-400'
@@ -1092,7 +1141,13 @@ export const SpdStdApcComboChart: React.FC<SpdStdApcComboChartProps> = ({
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
                     className={`py-1.5 px-2 text-right font-semibold border-r last:border-r-0 border-slate-200 dark:border-slate-700 whitespace-nowrap ${
-                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                      item.isSummary ? 'border-l-2 border-l-slate-300 dark:border-l-slate-600' : ''
+                    } ${
+                      hoveredIdx === idx
+                        ? 'bg-indigo-50/60 dark:bg-indigo-950/30'
+                        : item.isSummary
+                          ? 'bg-amber-50/50 dark:bg-amber-950/20'
+                          : ''
                     } ${
                       item.grtLyPct === null
                         ? 'text-slate-400'

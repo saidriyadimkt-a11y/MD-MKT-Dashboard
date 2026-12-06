@@ -20,14 +20,15 @@ import {
 } from '../common/SingleCalendarRangePicker';
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
 import {
-  MONTHS_ID,
+  PromoItemHistorySplit,
   SimulasiProgram,
   SimulasiProgramItem,
   SimulasiPromoPeriodData,
   TipePromo,
   buildDefaultPromoPeriodData,
-  buildStoreSalesQtyForProduct,
+  buildPromoItemHistoryMap,
   buildStoreStockMatrixForProduct,
+  computeHistoryMonthSpan,
   computeProgramItemDerived,
   emptyStoreMatrix,
   exportWorkbookXLSX,
@@ -40,6 +41,7 @@ import {
   savePromoPeriodData,
   sumStoreMatrix,
 } from '../../utils/promoMerchEngine';
+import { normalizeItemCodeExact, normalizeItemCodeLoose } from '../../utils/gmMetrics';
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import { globalLoading } from '../../utils/globalLoading';
@@ -58,8 +60,16 @@ function shiftDays(iso: string, delta: number): string {
 }
 
 export const SimulasiPromoView: React.FC = () => {
-  const { products, branches, transactions, dailyStockSnapshots, currentUser, pushToast } =
-    useRetailStore();
+  const {
+    products,
+    branches,
+    transactions,
+    dailyStockSnapshots,
+    currentUser,
+    pushToast,
+    isTransactionsPartial,
+    ensureTransactionRangesLoaded,
+  } = useRetailStore();
   const canImport = currentUser?.permissions.canImport ?? true;
   const canExport = currentUser?.permissions.canExport ?? true;
 
@@ -147,50 +157,149 @@ export const SimulasiPromoView: React.FC = () => {
     []
   );
 
-  // Header Actions
-  const handleAmbilHistory = () => {
-    const taskId = globalLoading.start('Mengambil History Sales...', 25);
-    window.setTimeout(() => {
-      try {
-        updatePeriodData((prev) => {
-          const nextProgItems = prev.programItems.map((it) => {
-            const histMat = buildStoreSalesQtyForProduct(
-              it.itemCode,
-              branches,
-              transactions,
-              prev.historyStartISO,
-              prev.historyEndISO
-            );
-            const histQty = sumStoreMatrix(histMat);
-            const prod = productByCode.get(it.itemCode.trim().toLowerCase());
-            const stockMat = prod
-              ? buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots)
-              : null;
-            return {
-              ...it,
-              historyQty: histQty > 0 ? histQty : it.historyQty,
-              stockToko: stockMat ? sumStoreMatrix(stockMat) - stockMat.DC : it.stockToko,
-              stockDc: stockMat ? stockMat.DC : it.stockDc,
-            };
-          });
+  // Auto-fetch missing historical transaction ranges from PostgreSQL when partial cache is active
+  useEffect(() => {
+    if (!isTransactionsPartial) return;
+    if (!periodData.historyStartISO || !periodData.historyEndISO) return;
+    void ensureTransactionRangesLoaded([
+      { start: periodData.historyStartISO, end: periodData.historyEndISO },
+    ]);
+  }, [
+    isTransactionsPartial,
+    periodData.historyStartISO,
+    periodData.historyEndISO,
+    ensureTransactionRangesLoaded,
+  ]);
 
-          return { ...prev, programItems: nextProgItems };
-        });
-        pushToast(
-          `History Sales & Stok periode ${periodData.historyStartISO} s.d. ${periodData.historyEndISO} berhasil ditarik.`,
-          'success'
-        );
-      } finally {
-        globalLoading.finish(taskId);
+  // Live Master > Sales index split by Same Store vs New Store for the selected history period
+  const liveHistoryIndex = useMemo(
+    () =>
+      buildPromoItemHistoryMap(
+        transactions,
+        branches,
+        periodData.historyStartISO,
+        periodData.historyEndISO
+      ),
+    [transactions, branches, periodData.historyStartISO, periodData.historyEndISO]
+  );
+
+  const lookupLiveHistory = useCallback(
+    (itemCode: string): PromoItemHistorySplit | undefined => {
+      if (transactions.length === 0) return undefined;
+      const exact = normalizeItemCodeExact(itemCode);
+      const loose = normalizeItemCodeLoose(itemCode);
+      const prod = productByCode.get(itemCode.trim().toLowerCase());
+      const skuExact = prod?.sku ? normalizeItemCodeExact(prod.sku) : '';
+      return (
+        liveHistoryIndex.byCode.get(exact) ??
+        (skuExact ? liveHistoryIndex.byCode.get(skuExact) : undefined) ??
+        (loose ? liveHistoryIndex.byCode.get(loose) : undefined) ?? {
+          sameQty: 0,
+          newQty: 0,
+          totalQty: 0,
+          sameNs: 0,
+          newNs: 0,
+          totalNs: 0,
+        }
+      );
+    },
+    [transactions.length, liveHistoryIndex, productByCode]
+  );
+
+  const materializePeriodData = useCallback(
+    (source: SimulasiPromoPeriodData): SimulasiPromoPeriodData => {
+      const progMap = new Map(source.programs.map((p) => [p.id, p]));
+      return {
+        ...source,
+        programItems: source.programItems.map((it) => {
+          const liveHist = lookupLiveHistory(it.itemCode);
+          const derived = computeProgramItemDerived(
+            it,
+            progMap.get(it.programId),
+            productByCode,
+            liveHist
+          );
+          const hasOverride =
+            (it.targetSameQtyOverride !== undefined && it.targetSameQtyOverride !== null) ||
+            (it.targetNewQtyOverride !== undefined && it.targetNewQtyOverride !== null) ||
+            (it.targetQtyOverride !== undefined && it.targetQtyOverride !== null);
+          return {
+            ...it,
+            historyQty: derived.historyQty,
+            historySameQty: derived.historySameQty,
+            historyNewQty: derived.historyNewQty,
+            historySameNs: derived.historySameNs,
+            historyNewNs: derived.historyNewNs,
+            targetQtyOverride: hasOverride ? derived.targetQty : null,
+          };
+        }),
+      };
+    },
+    [lookupLiveHistory, productByCode]
+  );
+
+  // Header Actions
+  const handleAmbilHistory = async () => {
+    const taskId = globalLoading.start('Mengambil History Sales rata-rata per bulan...', 25);
+    const monthSpan = computeHistoryMonthSpan(periodData.historyStartISO, periodData.historyEndISO);
+    const monthSpanLabel = Number.isInteger(monthSpan)
+      ? `${monthSpan} bulan`
+      : `${monthSpan.toFixed(1)} bulan`;
+    try {
+      if (isTransactionsPartial && periodData.historyStartISO && periodData.historyEndISO) {
+        await ensureTransactionRangesLoaded([
+          { start: periodData.historyStartISO, end: periodData.historyEndISO },
+        ]);
       }
-    }, 30);
+      const freshIndex = buildPromoItemHistoryMap(
+        transactions,
+        branches,
+        periodData.historyStartISO,
+        periodData.historyEndISO
+      );
+      updatePeriodData((prev) => {
+        const nextProgItems = prev.programItems.map((it) => {
+          const exact = normalizeItemCodeExact(it.itemCode);
+          const loose = normalizeItemCodeLoose(it.itemCode);
+          const prod = productByCode.get(it.itemCode.trim().toLowerCase());
+          const skuExact = prod?.sku ? normalizeItemCodeExact(prod.sku) : '';
+          const hist =
+            freshIndex.byCode.get(exact) ??
+            (skuExact ? freshIndex.byCode.get(skuExact) : undefined) ??
+            (loose ? freshIndex.byCode.get(loose) : undefined);
+          const stockMat = prod
+            ? buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots)
+            : null;
+          return {
+            ...it,
+            historySameQty: hist?.sameQty ?? 0,
+            historyNewQty: hist?.newQty ?? 0,
+            historyQty: hist?.totalQty ?? 0,
+            historySameNs: hist?.sameNs ?? 0,
+            historyNewNs: hist?.newNs ?? 0,
+            stockToko: stockMat ? sumStoreMatrix(stockMat) - stockMat.DC : it.stockToko,
+            stockDc: stockMat ? stockMat.DC : it.stockDc,
+          };
+        });
+
+        return { ...prev, programItems: nextProgItems };
+      });
+      pushToast(
+        `History Sales rata-rata/bulan (${monthSpanLabel}: ${periodData.historyStartISO} s.d. ${periodData.historyEndISO}) & Stok berhasil ditarik.`,
+        'success'
+      );
+    } finally {
+      globalLoading.finish(taskId);
+    }
   };
 
   const handleSavePeriod = async () => {
     setIsSyncing(true);
     try {
       await globalLoading.track('Menyimpan Simulasi Promo...', async () => {
-        await savePromoPeriodData(periodData);
+        const materialized = materializePeriodData(periodData);
+        await savePromoPeriodData(materialized);
+        setPeriodData(materialized);
         setIsDirty(false);
         pushToast(`Data Promosi ${formatPeriodLabel(periodKey)} berhasil disimpan.`, 'success');
       });
@@ -203,12 +312,13 @@ export const SimulasiPromoView: React.FC = () => {
     setIsSyncing(true);
     try {
       await globalLoading.track('Posting Program Promo...', async () => {
-        const res = await postPromoToSimulasiHarga(periodData, products, transactions);
-        setPeriodData((prev) => ({
-          ...prev,
+        const materialized = materializePeriodData(periodData);
+        const res = await postPromoToSimulasiHarga(materialized, products, transactions);
+        setPeriodData({
+          ...materialized,
           status: 'POSTED',
           postedAtISO: new Date().toISOString(),
-        }));
+        });
         setIsDirty(false);
         pushToast(
           `✓ Program Promo ${formatPeriodLabel(periodKey)} di-POSTING. ${res.syncedItemsCount} item promo tersinkron ke Simulasi Harga & Target Planning.`,
@@ -230,9 +340,14 @@ export const SimulasiPromoView: React.FC = () => {
   const progComputed = useMemo(() => {
     return periodData.programItems.map((item) => ({
       item,
-      derived: computeProgramItemDerived(item, programMap.get(item.programId), productByCode),
+      derived: computeProgramItemDerived(
+        item,
+        programMap.get(item.programId),
+        productByCode,
+        lookupLiveHistory(item.itemCode)
+      ),
     }));
-  }, [periodData.programItems, programMap, productByCode]);
+  }, [periodData.programItems, programMap, productByCode, lookupLiveHistory]);
 
   const filteredProgItems = useMemo(() => {
     const q = progSearch.trim().toLowerCase();
@@ -305,13 +420,7 @@ export const SimulasiPromoView: React.FC = () => {
     const prod = productByCode.get(addProgItemCode.trim().toLowerCase()) ?? products[0];
     if (!prod) return;
     const stockMat = buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots);
-    const histMat = buildStoreSalesQtyForProduct(
-      prod.itemCode,
-      branches,
-      transactions,
-      periodData.historyStartISO,
-      periodData.historyEndISO
-    );
+    const liveHist = lookupLiveHistory(prod.itemCode);
     const newItem: SimulasiProgramItem = {
       id: `pitm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       programId: progId,
@@ -328,8 +437,14 @@ export const SimulasiPromoView: React.FC = () => {
       diskonRp: addProgTipe === 'Diskon Langsung' ? Math.round((prod.sellPrice * 0.1) / 500) * 500 : 0,
       stockToko: sumStoreMatrix(stockMat) - stockMat.DC,
       stockDc: stockMat.DC,
-      historyQty: Math.max(10, sumStoreMatrix(histMat)),
+      historyQty: liveHist?.totalQty ?? 0,
+      historySameQty: liveHist?.sameQty ?? 0,
+      historyNewQty: liveHist?.newQty ?? 0,
+      historySameNs: liveHist?.sameNs ?? 0,
+      historyNewNs: liveHist?.newNs ?? 0,
       targetQtyOverride: null,
+      targetSameQtyOverride: null,
+      targetNewQtyOverride: null,
     };
     updatePeriodData((prev) => ({
       ...prev,
@@ -371,6 +486,24 @@ export const SimulasiPromoView: React.FC = () => {
           const stockMat = prod
             ? buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots)
             : emptyStoreMatrix();
+          const liveHist = lookupLiveHistory(code);
+          const rawTargetSame = r['Target Qty Same Str.'] ?? r['Target Same Str.'];
+          const rawTargetNew = r['Target Qty New Str.'] ?? r['Target New Str.'];
+          const targetSameQtyOverride =
+            rawTargetSame !== '' && rawTargetSame !== undefined
+              ? parseFlexibleNumber(rawTargetSame)
+              : null;
+          const targetNewQtyOverride =
+            rawTargetNew !== '' && rawTargetNew !== undefined
+              ? parseFlexibleNumber(rawTargetNew)
+              : null;
+          const rawTargetTotal = r['Target Qty Total'] ?? r['Target Qty'];
+          const targetQtyOverride =
+            targetSameQtyOverride !== null || targetNewQtyOverride !== null
+              ? (targetSameQtyOverride ?? 0) + (targetNewQtyOverride ?? 0)
+              : rawTargetTotal !== '' && rawTargetTotal !== undefined
+                ? parseFlexibleNumber(rawTargetTotal)
+                : null;
 
           nextItems.push({
             id: `pitm-imp-${Date.now()}-${idx}`,
@@ -388,11 +521,14 @@ export const SimulasiPromoView: React.FC = () => {
             diskonRp: parseFlexibleNumber(r['Diskon']),
             stockToko: parseFlexibleNumber(r['Stok Toko']) || sumStoreMatrix(stockMat) - stockMat.DC,
             stockDc: parseFlexibleNumber(r['Stok DC']) || stockMat.DC,
-            historyQty: parseFlexibleNumber(r['History Qty']) || 15,
-            targetQtyOverride:
-              r['Target Qty'] !== '' && r['Target Qty'] !== undefined
-                ? parseFlexibleNumber(r['Target Qty'])
-                : null,
+            historyQty: liveHist?.totalQty ?? parseFlexibleNumber(r['History Qty'] ?? r['History Qty Total']),
+            historySameQty: liveHist?.sameQty ?? parseFlexibleNumber(r['History Qty Same Str.']),
+            historyNewQty: liveHist?.newQty ?? parseFlexibleNumber(r['History Qty New Str.']),
+            historySameNs: liveHist?.sameNs,
+            historyNewNs: liveHist?.newNs,
+            targetQtyOverride,
+            targetSameQtyOverride,
+            targetNewQtyOverride,
           });
         });
 
@@ -408,109 +544,43 @@ export const SimulasiPromoView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5 animate-fade-in">
-      {/* Header & Period Controls */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
-                Simulasi Program Promo
-              </h1>
-              <span
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide ${
-                  periodData.status === 'POSTED'
-                    ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                    : 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-800 dark:text-amber-300'
-                }`}
-              >
-                {periodData.status === 'POSTED' ? '✓ POSTED' : 'DRAFT'}
-              </span>
-              {isDirty && (
-                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
-                  • Perubahan belum disimpan
-                </span>
-              )}
-            </div>
-            <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-              Marketing › Promo › Simulasi Promo — Perencanaan program promosi, proyeksi margin DPP (÷ 1,11), dan posting ke Simulasi Harga & Target Planning.
-            </p>
-          </div>
-
-          {/* Period Selector & Primary Buttons */}
-          <div className="flex flex-wrap items-center gap-2">
-            <TableRefreshButton />
-            {(() => {
-              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
-              return (
-                <SingleCalendarRangePicker
-                  startDate={startDate}
-                  endDate={endDate}
-                  onChangeRange={(_, endISO) => {
-                    const { year, month } = extractYearMonthFromISO(endISO);
-                    setSelectedYear(year);
-                    setSelectedMonth(month);
-                  }}
-                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                />
-              );
-            })()}
-
-            <button
-              type="button"
-              onClick={handleSavePeriod}
-              disabled={isSyncing}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Simpan
-            </button>
-          </div>
-        </div>
-
-        {/* History Sales Filter */}
-        <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs font-semibold text-[#5C4E0E] dark:text-slate-200">
-            Periode Aktif: <span className="font-mono-num">{formatPeriodLabel(periodKey)}</span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-semibold text-[#7A6A22] dark:text-slate-400">
-              History Sales:
+    <div className="space-y-4 animate-fade-in">
+      {/* Clean Minimalist Title Header */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 sm:px-5 py-3.5 shadow-xs">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+            Simulasi Program Promo
+          </h1>
+          <span
+            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide ${
+              periodData.status === 'POSTED'
+                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                : 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-800 dark:text-amber-300'
+            }`}
+          >
+            {periodData.status === 'POSTED' ? '✓ POSTED' : 'DRAFT'}
+          </span>
+          {isDirty && (
+            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+              • Perubahan belum disimpan
             </span>
-            <SingleCalendarRangePicker
-              startDate={periodData.historyStartISO}
-              endDate={periodData.historyEndISO}
-              onChangeRange={(s, e) =>
-                updatePeriodData((prev) => ({ ...prev, historyStartISO: s, historyEndISO: e }))
-              }
-              buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[#5C4E0E] dark:text-slate-100 font-mono-num text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            />
-            <button
-              type="button"
-              onClick={handleAmbilHistory}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-700 dark:hover:bg-slate-600 text-[#5C4E0E] dark:text-white font-semibold transition-colors"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Ambil History
-            </button>
-          </div>
+          )}
         </div>
       </div>
 
       {/* ==================== SIMULASI PROGRAM PROMO ==================== */}
       <div className="space-y-4">
-          {/* Top Toolbar */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
+          {/* Unified Action Bar: Left = Posting/Import/Export/Hapus ALL · Far Right = History Sales, Periode (Bulan-Tahun), Refresh, Simpan */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handlePostingPromo}
                 disabled={isSyncing || periodData.programItems.length === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
               >
-                <CheckCircle2 className="w-4 h-4" />
-                ✓ Posting
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Posting
               </button>
 
               {canImport && (
@@ -529,7 +599,7 @@ export const SimulasiPromoView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => progFileRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Import
@@ -562,13 +632,20 @@ export const SimulasiPromoView: React.FC = () => {
                           'Fix Price': derived.fixPrice,
                           'GM% Normal': Number(derived.gmNormalPct.toFixed(2)),
                           'GM% Promo': Number(derived.gmPromoUnitPct.toFixed(2)),
-                          'History Qty': derived.historyQty,
-                          'Target Qty': derived.targetQty,
-                          'Paid Qty': derived.paidQty,
-                          'Free Qty': derived.freeQty,
-                          'Stock Need': derived.stockNeed,
-                          'History NS': Math.round(derived.historyNs),
-                          'Target NS': Math.round(derived.targetNs),
+                          'History Qty Same Str.': derived.historySameQty,
+                          'History Qty New Str.': derived.historyNewQty,
+                          'History Qty Total': derived.historyQty,
+                          'Target Qty Same Str.': derived.targetSameQty,
+                          'Target Qty New Str.': derived.targetNewQty,
+                          'Target Qty Total': derived.targetQty,
+                          'Growth Qty %': Number(derived.qtyGrowthPct.toFixed(2)),
+                          'History NS Same Str.': Math.round(derived.historySameNs),
+                          'History NS New Str.': Math.round(derived.historyNewNs),
+                          'History NS Total': Math.round(derived.historyNs),
+                          'Target NS Same Str.': Math.round(derived.targetSameNs),
+                          'Target NS New Str.': Math.round(derived.targetNewNs),
+                          'Target NS Total': Math.round(derived.targetNs),
+                          'Growth NS %': Number(derived.nsGrowthPct.toFixed(2)),
                           'Promo Cost': Math.round(derived.promoCost),
                           'Target GP': Math.round(derived.targetGp),
                           'GM% Program': Number(derived.gmProgramPct.toFixed(2)),
@@ -576,7 +653,7 @@ export const SimulasiPromoView: React.FC = () => {
                       },
                     ])
                   }
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Export
@@ -594,21 +671,61 @@ export const SimulasiPromoView: React.FC = () => {
                   }));
                   pushToast('Semua program promo dikosongkan.', 'info');
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 Hapus ALL
               </button>
             </div>
 
-            <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              {periodData.status === 'POSTED'
-                ? `Terakhir di-Posting: ${
-                    periodData.postedAtISO
-                      ? new Date(periodData.postedAtISO).toLocaleString('id-ID')
-                      : 'Aktif'
-                  }`
-                : 'Klik ✓ Posting untuk mengunci Qty Promo ke Simulasi Harga & Target Planning.'}
+            {/* Far Right Controls: History Sales + Ambil History, Periode (Bulan-Tahun 1 kolom), Refresh, Simpan */}
+            <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+              <SingleCalendarRangePicker
+                startDate={periodData.historyStartISO}
+                endDate={periodData.historyEndISO}
+                onChangeRange={(s, e) =>
+                  updatePeriodData((prev) => ({ ...prev, historyStartISO: s, historyEndISO: e }))
+                }
+                buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[#5C4E0E] dark:text-slate-100 font-mono-num text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={handleAmbilHistory}
+                title="Ambil History Sales rata-rata per bulan dari rentang tanggal yang dipilih"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-700 dark:hover:bg-slate-600 text-[#5C4E0E] dark:text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
+              >
+                <Sparkles className="w-3 h-3" />
+                History Sales
+              </button>
+
+              {(() => {
+                const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+                return (
+                  <SingleCalendarRangePicker
+                    startDate={startDate}
+                    endDate={endDate}
+                    displayLabel={formatPeriodLabel(periodKey)}
+                    onChangeRange={(_, endISO) => {
+                      const { year, month } = extractYearMonthFromISO(endISO);
+                      setSelectedYear(year);
+                      setSelectedMonth(month);
+                    }}
+                    buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  />
+                );
+              })()}
+
+              <TableRefreshButton size="xs" />
+
+              <button
+                type="button"
+                onClick={handleSavePeriod}
+                disabled={isSyncing}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-[11px] font-semibold transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Save className="w-3 h-3" />
+                Simpan
+              </button>
             </div>
           </div>
 
@@ -722,96 +839,93 @@ export const SimulasiPromoView: React.FC = () => {
               </div>
             </div>
 
-            {/* Table — Sticky 2-row header + Freeze 5 left columns */}
+            {/* Table — Sticky 3-row header + Freeze 5 left columns */}
             <div className="overflow-auto max-h-[60vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
               <table className="w-full text-[11px] border-separate border-spacing-0">
                 <thead>
+                  {/* Header Row 1 */}
                   <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
                     <th
-                      rowSpan={2}
+                      rowSpan={3}
                       className="sticky top-0 left-0 z-30 w-[40px] min-w-[40px] max-w-[40px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-center"
                     >
                       No
                     </th>
                     <th
-                      rowSpan={2}
+                      rowSpan={3}
                       className="sticky top-0 left-[40px] z-30 w-[150px] min-w-[150px] max-w-[150px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
                     >
                       Nama Program
                     </th>
                     <th
-                      rowSpan={2}
+                      rowSpan={3}
                       className="sticky top-0 left-[190px] z-30 w-[86px] min-w-[86px] max-w-[86px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right"
                     >
                       Est. Kenaikan %
                     </th>
                     <th
-                      rowSpan={2}
+                      rowSpan={3}
                       className="sticky top-0 left-[276px] z-30 w-[90px] min-w-[90px] max-w-[90px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
                     >
                       SKU
                     </th>
                     <th
-                      rowSpan={2}
+                      rowSpan={3}
                       className="sticky top-0 left-[366px] z-30 w-[180px] min-w-[180px] max-w-[180px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
                     >
                       Item Name
                     </th>
                     <th
                       colSpan={6}
-                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                      className="sticky top-0 z-20 h-[28px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
                     >
                       MEKANISME PROMO
                     </th>
                     <th
                       colSpan={4}
-                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                      className="sticky top-0 z-20 h-[28px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
                     >
                       PRICE
                     </th>
                     <th
                       colSpan={2}
-                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                      className="sticky top-0 z-20 h-[28px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
                     >
                       GM%
                     </th>
                     <th
                       colSpan={2}
-                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                      className="sticky top-0 z-20 h-[28px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
                     >
                       STOCK
                     </th>
                     <th
-                      colSpan={3}
-                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                      colSpan={7}
+                      className="sticky top-0 z-20 h-[28px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
                     >
-                      SALES QTY
+                      TARGET SALE QTY PROMO
+                    </th>
+                    <th
+                      colSpan={7}
+                      className="sticky top-0 z-20 h-[28px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                    >
+                      NS PROMO
                     </th>
                     <th
                       colSpan={3}
-                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
-                    >
-                      PROMO QTY
-                    </th>
-                    <th
-                      colSpan={3}
-                      className="sticky top-0 z-20 h-[30px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
-                    >
-                      NET SALES
-                    </th>
-                    <th
-                      colSpan={3}
-                      className="sticky top-0 z-20 h-[30px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center"
+                      className="sticky top-0 z-20 h-[28px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
                     >
                       PROGRAM PROFIT
                     </th>
                     <th
-                      rowSpan={2}
+                      rowSpan={3}
                       className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-center"
                     >
                       Aksi
                     </th>
                   </tr>
+
+                  {/* Header Row 2 */}
                   <tr className="bg-[#FAF5E4] dark:bg-slate-800/95 text-[#5C4E0E] dark:text-slate-200 font-semibold">
                     {[
                       'Tipe Promo',
@@ -828,33 +942,108 @@ export const SimulasiPromoView: React.FC = () => {
                       'Promo',
                       'Toko',
                       'DC',
-                      'History',
-                      'Target',
-                      'Growth',
-                      'Paid',
-                      'Free',
-                      'Stock Need',
-                      'History',
-                      'Target',
-                      'Growth',
-                      'Promo Cost',
-                      'Target GP',
-                      'GM% Program',
                     ].map((h) => (
                       <th
                         key={h}
-                        className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-right whitespace-nowrap"
+                        rowSpan={2}
+                        className="sticky top-[28px] z-20 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-right whitespace-nowrap"
                       >
                         {h}
                       </th>
                     ))}
+
+                    {/* TARGET SALE QTY PROMO sub-groups */}
+                    <th
+                      colSpan={3}
+                      className="sticky top-[28px] z-20 h-[26px] bg-[#F5EED6] dark:bg-slate-800/95 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                    >
+                      History
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-[28px] z-20 h-[26px] bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                    >
+                      Target
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-[28px] z-20 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-right whitespace-nowrap"
+                    >
+                      Growth
+                    </th>
+
+                    {/* NS PROMO sub-groups */}
+                    <th
+                      colSpan={3}
+                      className="sticky top-[28px] z-20 h-[26px] bg-[#F5EED6] dark:bg-slate-800/95 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                    >
+                      History
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-[28px] z-20 h-[26px] bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                    >
+                      Target
+                    </th>
+                    <th
+                      rowSpan={2}
+                      className="sticky top-[28px] z-20 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-right whitespace-nowrap"
+                    >
+                      Growth
+                    </th>
+
+                    {/* PROGRAM PROFIT columns */}
+                    {['Promo Cost', 'Target GP', 'GM% Program'].map((h) => (
+                      <th
+                        key={h}
+                        rowSpan={2}
+                        className="sticky top-[28px] z-20 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-right whitespace-nowrap"
+                      >
+                        {h}
+                      </th>
+                    ))}
+                  </tr>
+
+                  {/* Header Row 3 — Same Str., New Str., Total sub-columns */}
+                  <tr className="bg-[#FDF9EC] dark:bg-slate-800/90 text-[#7A6A22] dark:text-slate-300 font-semibold text-[10px]">
+                    {[
+                      'qty-hist-same',
+                      'qty-hist-new',
+                      'qty-hist-total',
+                      'qty-tgt-same',
+                      'qty-tgt-new',
+                      'qty-tgt-total',
+                      'ns-hist-same',
+                      'ns-hist-new',
+                      'ns-hist-total',
+                      'ns-tgt-same',
+                      'ns-tgt-new',
+                      'ns-tgt-total',
+                    ].map((colKey) => {
+                      const label = colKey.endsWith('-same')
+                        ? 'Same Str.'
+                        : colKey.endsWith('-new')
+                          ? 'New Str.'
+                          : 'Total';
+                      const isTotal = colKey.endsWith('-total');
+                      return (
+                        <th
+                          key={colKey}
+                          className={`sticky top-[54px] z-20 h-[26px] bg-[#FDF9EC] dark:bg-slate-800/95 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1 text-right whitespace-nowrap ${
+                            isTotal ? 'text-[#5C4E0E] dark:text-white font-bold' : ''
+                          }`}
+                        >
+                          {label}
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
                 <tbody>
                   {pagedProgItems.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={32}
+                        colSpan={37}
                         className="py-10 text-center text-[#7A6A22] dark:text-slate-400"
                       >
                         Belum ada item program. Klik <strong>+ Program</strong> dan <strong>+ Item</strong> atau <strong>Import</strong> untuk menambahkan.
@@ -1023,24 +1212,49 @@ export const SimulasiPromoView: React.FC = () => {
                             {item.stockDc.toLocaleString('id-ID')}
                           </td>
 
-                          {/* SALES QTY */}
+                          {/* TARGET SALE QTY PROMO — History (Same Str., New Str., Total) & Target (Same Str., New Str., Total) & Growth */}
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {derived.historySameQty.toLocaleString('id-ID')}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                            {derived.historyNewQty.toLocaleString('id-ID')}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white">
                             {derived.historyQty.toLocaleString('id-ID')}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
                             <input
                               type="number"
-                              value={derived.targetQty}
-                              onChange={(e) =>
+                              value={derived.targetSameQty}
+                              onChange={(e) => {
+                                const nextSame = Math.max(0, Number(e.target.value) || 0);
                                 updateItem({
-                                  targetQtyOverride: Math.max(0, Number(e.target.value)),
-                                })
-                              }
+                                  targetSameQtyOverride: nextSame,
+                                  targetQtyOverride: nextSame + derived.targetNewQty,
+                                });
+                              }}
                               className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 font-semibold"
                             />
                           </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <input
+                              type="number"
+                              value={derived.targetNewQty}
+                              onChange={(e) => {
+                                const nextNew = Math.max(0, Number(e.target.value) || 0);
+                                updateItem({
+                                  targetNewQtyOverride: nextNew,
+                                  targetQtyOverride: derived.targetSameQty + nextNew,
+                                });
+                              }}
+                              className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 font-semibold"
+                            />
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white">
+                            {derived.targetQty.toLocaleString('id-ID')}
+                          </td>
                           <td
-                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold ${
+                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap ${
                               derived.qtyGrowthPct >= 0
                                 ? 'text-emerald-700 dark:text-emerald-400'
                                 : 'text-rose-600'
@@ -1049,32 +1263,27 @@ export const SimulasiPromoView: React.FC = () => {
                             {formatPercent(derived.qtyGrowthPct, true, 1)}
                           </td>
 
-                          {/* PROMO QTY */}
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold">
-                            {derived.paidQty.toLocaleString('id-ID')}
-                          </td>
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
-                            {derived.freeQty.toLocaleString('id-ID')}
-                          </td>
-                          <td
-                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold ${
-                              derived.stockNeed > item.stockToko + item.stockDc
-                                ? 'text-rose-600 dark:text-rose-400'
-                                : ''
-                            }`}
-                          >
-                            {derived.stockNeed.toLocaleString('id-ID')}
-                          </td>
-
-                          {/* NET SALES */}
+                          {/* NS PROMO — History (Same Str., New Str., Total) & Target (Same Str., New Str., Total) & Growth */}
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(derived.historySameNs)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(derived.historyNewNs)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white whitespace-nowrap">
                             {formatIDR(derived.historyNs)}
                           </td>
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(derived.targetSameNs)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatIDR(derived.targetNewNs)}
+                          </td>
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white whitespace-nowrap">
                             {formatIDR(derived.targetNs)}
                           </td>
                           <td
-                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold ${
+                            className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap ${
                               derived.nsGrowthPct >= 0
                                 ? 'text-emerald-700 dark:text-emerald-400'
                                 : 'text-rose-600'

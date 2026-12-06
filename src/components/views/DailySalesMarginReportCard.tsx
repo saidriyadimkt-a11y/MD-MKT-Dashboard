@@ -1,10 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Calendar,
-  Check,
   ChevronDown,
   Download,
-  Search,
   Store,
 } from 'lucide-react';
 import type {
@@ -22,11 +19,6 @@ import {
 } from '../../utils/salesDedup';
 import { computeWeightedGmPct, resolveLineNsAndGp } from '../../utils/gmMetrics';
 import { ExcelFilterPopover } from '../common/ExcelFilterPopover';
-import {
-  SingleCalendarRangePicker,
-  extractYearMonthFromISO,
-  monthYearToRangeISO,
-} from '../common/SingleCalendarRangePicker';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 
 const MONTH_OPTIONS = [
@@ -105,8 +97,8 @@ export interface RawBranchDayMetrics {
  * Pure calculation engine for "LAPORAN PERKEMBANGAN PENJUALAN & GROSS MARGIN".
  * - Produces 1 row per calendar day (1..daysInMonth).
  * - When multiple stores (or All Store) are selected, every daily metric and S/D cumulative metric
- *   is averaged per store (sum / selectedStoreCount), NEVER summed as a raw multi-store total.
- * - Bottom row (`averageRow`) is always the daily average across active operating days (HK).
+ *   displays the TOTAL across all selected stores (sum of HPP, Sales, Qty, STD, GM Rp; weighted APC & GM%).
+ * - Bottom row (`averageRow`) is the daily average across active operating days (HK).
  */
 export function computeDailySalesMarginReport(params: {
   year: number;
@@ -123,7 +115,6 @@ export function computeDailySalesMarginReport(params: {
 
   const uniqueBranchIds = Array.from(new Set(selectedBranchIds.filter(Boolean)));
   const storeCount = uniqueBranchIds.length;
-  const storeDivisor = Math.max(1, storeCount);
   const isMultiStore = storeCount > 1;
 
   const rows: DailySalesMarginRow[] = [];
@@ -162,11 +153,11 @@ export function computeDailySalesMarginReport(params: {
       rawStd += rec.std;
     }
 
-    // If multiple stores or All Store are selected, display AVERAGE per store (not multi-store total)
-    const hpp = rawHpp / storeDivisor;
-    const sales = rawSales / storeDivisor;
-    const qty = rawQty / storeDivisor;
-    const std = rawStd / storeDivisor;
+    // Display TOTAL across all selected stores (sum of selected stores, not per-store average)
+    const hpp = rawHpp;
+    const sales = rawSales;
+    const qty = rawQty;
+    const std = rawStd;
     // GM Hari Ini: Rp = Sales Net DPP - Total HPP; % = (GP / NS DPP) * 100
     const gmRp = sales - hpp;
     const apc = std > 0 ? sales / std : 0;
@@ -345,35 +336,22 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
 
   const allOptionKeys = useMemo(() => storeOptions.map((s) => s.primary.id), [storeOptions]);
 
-  // Period state (defaults to active endISO month/year)
-  const availableYears = useMemo(() => {
-    const set = new Set<string>();
-    const addYr = (iso?: string) => {
-      if (iso && /^\d{4}/.test(iso)) set.add(iso.slice(0, 4));
-    };
-    addYr(dateBounds.endISO);
-    addYr(dateBounds.startISO);
-    dailyPerfRecords.forEach((r) => addYr(r.dateISO));
-    transactions.forEach((t) => addYr(t.dateISO));
-    if (set.size === 0) set.add(String(new Date().getFullYear()));
-    return Array.from(set).sort((a, b) => Number(b) - Number(a));
-  }, [dateBounds.endISO, dateBounds.startISO, dailyPerfRecords, transactions]);
-
-  const [selectedYear, setSelectedYear] = useState<string>(
-    () => dateBounds.endISO.slice(0, 4) || String(new Date().getFullYear())
+  // Period automatically follows global header dateBounds (endISO month/year)
+  const effectiveYearStr = useMemo(
+    () =>
+      dateBounds.endISO && /^\d{4}/.test(dateBounds.endISO)
+        ? dateBounds.endISO.slice(0, 4)
+        : String(new Date().getFullYear()),
+    [dateBounds.endISO]
   );
-  const [selectedMonth, setSelectedMonth] = useState<string>(
-    () => dateBounds.endISO.slice(5, 7) || String(new Date().getMonth() + 1).padStart(2, '0')
+  const selectedMonth = useMemo(
+    () =>
+      dateBounds.endISO && /^\d{4}-\d{2}/.test(dateBounds.endISO)
+        ? dateBounds.endISO.slice(5, 7)
+        : String(new Date().getMonth() + 1).padStart(2, '0'),
+    [dateBounds.endISO]
   );
   const [unitMode, setUnitMode] = useState<'full' | 'thousand'>('full');
-
-  // Sync period when global dateBounds changes
-  useEffect(() => {
-    if (dateBounds.endISO && /^\d{4}-\d{2}/.test(dateBounds.endISO)) {
-      setSelectedYear(dateBounds.endISO.slice(0, 4));
-      setSelectedMonth(dateBounds.endISO.slice(5, 7));
-    }
-  }, [dateBounds.endISO]);
 
   // Store multi-select filter state (with draft state committed on OK, discarded on Batal)
   const [selectedOptionKeys, setSelectedOptionKeys] = useState<string[]>(() => allOptionKeys);
@@ -427,9 +405,6 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [storePopoverOpen]);
 
-  const effectiveYearStr = availableYears.includes(selectedYear)
-    ? selectedYear
-    : availableYears[0];
   const monthPrefix = `${effectiveYearStr}-${selectedMonth}-`;
 
   const effectiveOptionKeys = useMemo(() => {
@@ -702,13 +677,13 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
           scaleRp(r.hpp),
           scaleRp(r.sales),
           Math.round(r.qty),
-          isMultiStore ? Number(r.std.toFixed(1)) : Math.round(r.std),
+          Math.round(r.std),
           Math.round(r.apc),
           scaleRp(r.gmRp),
           Number(r.gmPct.toFixed(2)),
           scaleRp(r.sdSales),
           Math.round(r.sdQty),
-          isMultiStore ? Number(r.sdStd.toFixed(1)) : Math.round(r.sdStd),
+          Math.round(r.sdStd),
           Math.round(r.sdApc),
           scaleRp(r.sdGmRp),
           Number(r.sdGmPct.toFixed(2)),
@@ -791,7 +766,7 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
             </span>
             {isMultiStore && (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100/90 dark:bg-indigo-950/80 text-[11px] text-amber-900 dark:text-indigo-300 font-semibold">
-                Rata-rata {report.averageRow.storeCount} Toko
+                Total {report.averageRow.storeCount} Toko
               </span>
             )}
           </div>
@@ -835,26 +810,6 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
               />
             )}
           </div>
-
-          {/* Unified Period Calendar Picker */}
-          {(() => {
-            const { startDate, endDate } = monthYearToRangeISO(
-              Number(effectiveYearStr) || 2026,
-              Number(selectedMonth) || 1
-            );
-            return (
-              <SingleCalendarRangePicker
-                startDate={startDate}
-                endDate={endDate}
-                onChangeRange={(_, endISO) => {
-                  const { year, month } = extractYearMonthFromISO(endISO);
-                  setSelectedYear(String(year));
-                  setSelectedMonth(String(month).padStart(2, '0'));
-                }}
-                buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-[#7A6A22] dark:hover:border-[#F9A602] px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              />
-            );
-          })()}
 
           {/* Unit Toggle: Full Rp | Ribuan */}
           <div
@@ -900,95 +855,95 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
         </div>
       </div>
 
-      {/* Exact 14-Column Table Matching Reference Image */}
-      <div className="overflow-x-auto max-h-[640px] rounded-xl border border-slate-200 dark:border-slate-700">
+      {/* Exact 14-Column Table — Shows 15 data rows + sticky header & RATA-RATA footer with vertical scroll/freeze */}
+      <div className="overflow-auto max-h-[480px] rounded-xl border border-slate-200 dark:border-slate-700">
         <table className="w-full text-left border-collapse text-xs">
           <thead className="sticky top-0 z-20">
             <tr className="bg-amber-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 font-bold border-b border-slate-300 dark:border-slate-700">
               <th
                 rowSpan={2}
-                className="py-2.5 px-3 text-center align-middle sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap min-w-[60px]"
+                className="py-1.5 px-3 text-center align-middle sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap min-w-[60px]"
               >
                 TGL
               </th>
               <th
                 colSpan={5}
-                className="py-2 px-3 text-center align-middle border-r border-slate-300 dark:border-slate-700 tracking-wide whitespace-nowrap"
+                className="py-1.5 px-3 text-center align-middle border-r border-slate-300 dark:border-slate-700 tracking-wide whitespace-nowrap"
               >
                 HARI INI (NET)
               </th>
               <th
                 colSpan={2}
-                className="py-2 px-3 text-center align-middle border-r border-slate-300 dark:border-slate-700 tracking-wide whitespace-nowrap"
+                className="py-1.5 px-3 text-center align-middle border-r border-slate-300 dark:border-slate-700 tracking-wide whitespace-nowrap"
               >
                 GM HARI INI
               </th>
               <th
                 colSpan={4}
-                className="py-2 px-3 text-center align-middle border-r border-slate-300 dark:border-slate-700 tracking-wide whitespace-nowrap"
+                className="py-1.5 px-3 text-center align-middle border-r border-slate-300 dark:border-slate-700 tracking-wide whitespace-nowrap"
               >
                 S/D HARI INI (NET)
               </th>
               <th
                 colSpan={2}
-                className="py-2 px-3 text-center align-middle tracking-wide whitespace-nowrap"
+                className="py-1.5 px-3 text-center align-middle tracking-wide whitespace-nowrap"
               >
                 GM S/D HARI INI
               </th>
             </tr>
             <tr className="bg-amber-50/90 dark:bg-slate-800/95 text-slate-700 dark:text-slate-200 font-semibold border-b-2 border-slate-300 dark:border-slate-600 whitespace-nowrap">
               {/* HARI INI (NET) */}
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 HPP
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 SALES
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 QTY
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 STD
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-300 dark:border-slate-700">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-300 dark:border-slate-700">
                 APC
               </th>
               {/* GM HARI INI */}
               <th
                 title="Otomatis: Sales Net DPP - Total HPP"
-                className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70"
+                className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70"
               >
                 Rp.
               </th>
               <th
                 title="Otomatis: (GP / NS DPP) × 100%"
-                className="py-2 px-2.5 text-right border-r border-slate-300 dark:border-slate-700"
+                className="py-1.5 px-2.5 text-right border-r border-slate-300 dark:border-slate-700"
               >
                 %
               </th>
               {/* S/D HARI INI (NET) */}
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 SALES
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 QTY
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70">
                 STD
               </th>
-              <th className="py-2 px-2.5 text-right border-r border-slate-300 dark:border-slate-700">
+              <th className="py-1.5 px-2.5 text-right border-r border-slate-300 dark:border-slate-700">
                 APC
               </th>
               {/* GM S/D HARI INI */}
               <th
                 title="Otomatis: Sales Net DPP (s/d) - Total HPP (s/d)"
-                className="py-2 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70"
+                className="py-1.5 px-2.5 text-right border-r border-slate-200/70 dark:border-slate-700/70"
               >
                 Rp.
               </th>
               <th
                 title="Otomatis: (GP s/d / NS DPP s/d) × 100%"
-                className="py-2 px-2.5 text-right"
+                className="py-1.5 px-2.5 text-right"
               >
                 %
               </th>
@@ -1005,16 +960,16 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
                   key={row.dateISO}
                   className="group bg-white dark:bg-slate-900 hover:bg-amber-50/50 dark:hover:bg-slate-800/60 transition-colors"
                 >
-                  <td className="py-2 px-3 text-center font-mono-num font-bold text-slate-900 dark:text-white sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-amber-50/80 dark:group-hover:bg-slate-800 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
+                  <td className="py-1 px-3 text-center font-mono-num font-bold text-slate-900 dark:text-white sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-amber-50/80 dark:group-hover:bg-slate-800 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
                     {row.day}
                   </td>
 
                   {/* HARI INI (NET) */}
-                  <td className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
+                  <td className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
                     {formatRupiahCell(row.hpp, inThousands)}
                   </td>
                   <td
-                    className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap ${
+                    className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap ${
                       row.hasActivity
                         ? 'font-semibold text-slate-900 dark:text-white'
                         : 'text-slate-400 dark:text-slate-500'
@@ -1022,14 +977,14 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
                   >
                     {formatRupiahCell(row.sales, inThousands)}
                   </td>
-                  <td className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
+                  <td className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
                     {formatCountCell(row.qty, false)}
                   </td>
-                  <td className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
-                    {formatCountCell(row.std, isMultiStore)}
+                  <td className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
+                    {formatCountCell(row.std, false)}
                   </td>
                   <td
-                    className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap border-r border-slate-300 dark:border-slate-700 ${
+                    className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap border-r border-slate-300 dark:border-slate-700 ${
                       row.hasActivity
                         ? 'font-semibold text-slate-900 dark:text-white'
                         : 'text-slate-400 dark:text-slate-500'
@@ -1039,11 +994,11 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
                   </td>
 
                   {/* GM HARI INI */}
-                  <td className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
+                  <td className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap ${mutedZero}`}>
                     {formatRupiahCell(row.gmRp, inThousands)}
                   </td>
                   <td
-                    className={`py-2 px-2.5 text-right font-mono-num whitespace-nowrap border-r border-slate-300 dark:border-slate-700 ${
+                    className={`py-1 px-2.5 text-right font-mono-num whitespace-nowrap border-r border-slate-300 dark:border-slate-700 ${
                       row.hasActivity
                         ? row.gmPct < 0
                           ? 'text-red-600 dark:text-rose-400 font-semibold'
@@ -1055,25 +1010,25 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
                   </td>
 
                   {/* S/D HARI INI (NET) */}
-                  <td className="py-2 px-2.5 text-right font-mono-num font-semibold text-slate-900 dark:text-white whitespace-nowrap">
+                  <td className="py-1 px-2.5 text-right font-mono-num font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                     {formatRupiahCell(row.sdSales, inThousands)}
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  <td className="py-1 px-2.5 text-right font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
                     {formatCountCell(row.sdQty, false)}
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                    {formatCountCell(row.sdStd, isMultiStore)}
+                  <td className="py-1 px-2.5 text-right font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                    {formatCountCell(row.sdStd, false)}
                   </td>
-                  <td className="py-2 px-2.5 text-right font-mono-num font-semibold text-slate-900 dark:text-white border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
+                  <td className="py-1 px-2.5 text-right font-mono-num font-semibold text-slate-900 dark:text-white border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
                     {formatApcDecimalNoFraction(row.sdApc)}
                   </td>
 
                   {/* GM S/D HARI INI */}
-                  <td className="py-2 px-2.5 text-right font-mono-num text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                  <td className="py-1 px-2.5 text-right font-mono-num text-slate-800 dark:text-slate-200 whitespace-nowrap">
                     {formatRupiahCell(row.sdGmRp, inThousands)}
                   </td>
                   <td
-                    className={`py-2 px-2.5 text-right font-mono-num font-semibold whitespace-nowrap ${
+                    className={`py-1 px-2.5 text-right font-mono-num font-semibold whitespace-nowrap ${
                       row.sdSales === 0
                         ? 'text-slate-400 dark:text-slate-500'
                         : row.sdGmPct < 0
@@ -1088,15 +1043,15 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
             })}
           </tbody>
 
-          {/* Bottom Row: RATA-RATA (Always Average, Never Total) */}
+          {/* Bottom Row: RATA-RATA (Always Average across active days, Frozen at bottom) */}
           <tfoot className="sticky bottom-0 z-20">
             <tr
               title={`Rata-rata harian dari ${report.averageRow.activeDays} hari aktif${
-                isMultiStore ? ` · Rata-rata per toko (${report.averageRow.storeCount} toko)` : ''
+                isMultiStore ? ` · Total gabungan (${report.averageRow.storeCount} toko)` : ''
               }`}
               className="bg-amber-50 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600 font-bold text-slate-900 dark:text-white"
             >
-              <td className="py-2.5 px-3 text-center sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
+              <td className="py-1.5 px-3 text-center sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
                 <div className="leading-tight">RATA-RATA</div>
                 <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-tight">
                   {report.averageRow.activeDays} HK
@@ -1104,49 +1059,49 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
               </td>
 
               {/* HARI INI (NET) Average */}
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatRupiahCell(report.averageRow.hpp, inThousands)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatRupiahCell(report.averageRow.sales, inThousands)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatCountCell(report.averageRow.qty, false)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatCountCell(report.averageRow.std, true)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
                 {formatApcDecimalNoFraction(report.averageRow.apc)}
               </td>
 
               {/* GM HARI INI Average */}
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatRupiahCell(report.averageRow.gmRp, inThousands)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num text-slate-900 dark:text-emerald-400 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num text-slate-900 dark:text-emerald-400 border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
                 {formatGmPctCell(report.averageRow.gmPct)}
               </td>
 
               {/* S/D HARI INI (NET) Average */}
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatRupiahCell(report.averageRow.sdSales, inThousands)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatCountCell(report.averageRow.sdQty, false)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatCountCell(report.averageRow.sdStd, true)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num border-r border-slate-300 dark:border-slate-700 whitespace-nowrap">
                 {formatApcDecimalNoFraction(report.averageRow.sdApc)}
               </td>
 
               {/* GM S/D HARI INI Average */}
-              <td className="py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num whitespace-nowrap">
                 {formatRupiahCell(report.averageRow.sdGmRp, inThousands)}
               </td>
-              <td className="py-2.5 px-2.5 text-right font-mono-num text-slate-900 dark:text-emerald-400 whitespace-nowrap">
+              <td className="py-1.5 px-2.5 text-right font-mono-num text-slate-900 dark:text-emerald-400 whitespace-nowrap">
                 {formatGmPctCell(report.averageRow.sdGmPct)}
               </td>
             </tr>

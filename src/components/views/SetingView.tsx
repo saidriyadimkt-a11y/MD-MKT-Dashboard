@@ -479,9 +479,6 @@ export const SetingView: React.FC = () => {
           <h1 className="text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
             Seting &amp; Hak Akses
           </h1>
-          <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-            Pengaturan user, master template role manual, detail hak akses menu &amp; sub-menu, profil toko, serta data lokal
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
