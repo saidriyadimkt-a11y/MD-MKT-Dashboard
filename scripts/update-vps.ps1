@@ -1,5 +1,5 @@
 # ==============================================================================
-# AUTO DEPLOY SCRIPT: Local Workspace -> GitHub -> VPS Production
+# AUTO DEPLOY SCRIPT: Local Workspace -> GitHub Desktop -> VPS Production
 # ==============================================================================
 
 $ErrorActionPreference = 'Stop'
@@ -30,7 +30,6 @@ function Find-GitExe {
         if (Test-Path $p) { return $p }
     }
 
-    # Cari git bawaan GitHub Desktop (ambil versi terbaru)
     $ghDesktopRoot = Join-Path $env:LOCALAPPDATA 'GitHubDesktop'
     if (Test-Path $ghDesktopRoot) {
         $found = Get-ChildItem -Path $ghDesktopRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
@@ -44,13 +43,35 @@ function Find-GitExe {
     return $null
 }
 
+function Open-GitHubDesktop {
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA 'GitHubDesktop\GitHubDesktop.exe')
+    )
+    $ghDesktopRoot = Join-Path $env:LOCALAPPDATA 'GitHubDesktop'
+    if (Test-Path $ghDesktopRoot) {
+        $appExe = Get-ChildItem -Path $ghDesktopRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending |
+            ForEach-Object { Join-Path $_.FullName 'GitHubDesktop.exe' } |
+            Where-Object { Test-Path $_ } |
+            Select-Object -First 1
+        if ($appExe) { $candidates += $appExe }
+    }
+
+    foreach ($exe in $candidates) {
+        if ($exe -and (Test-Path $exe)) {
+            Start-Process -FilePath $exe
+            return $true
+        }
+    }
+    return $false
+}
+
 Write-Host ""
 Write-Host "  MD & MKT DASHBOARD - AUTO UPDATE KE VPS" -ForegroundColor Yellow
 Write-Host "  Sumber : $SourceDir" -ForegroundColor Gray
 Write-Host "  Repo   : $RepoDir" -ForegroundColor Gray
 Write-Host "  VPS    : $VpsHost ($VpsDir)" -ForegroundColor Gray
 
-# Validasi folder
 if (-not (Test-Path $SourceDir)) {
     Write-Host "[ERROR] Folder sumber tidak ditemukan: $SourceDir" -ForegroundColor Red
     exit 1
@@ -99,46 +120,39 @@ foreach ($file in $rootFilesToSync) {
 Write-Host "  [OK] Sinkronisasi file lokal selesai." -ForegroundColor Green
 
 # ------------------------------------------------------------------------------
-# STEP 2: Git Commit & Push ke GitHub
+# STEP 2: Commit Lokal & Push via GitHub Desktop (tanpa login browser!)
 # ------------------------------------------------------------------------------
-Write-Step "2/3" "Commit & Push perubahan ke GitHub..."
+Write-Step "2/3" "Commit & Push ke GitHub lewat GitHub Desktop..."
 
 $gitExe = Find-GitExe
-$pushedAutomatically = $false
+$needsDesktopPush = $true
 
 if ($gitExe) {
-    Write-Host "  -> Git ditemukan: $gitExe" -ForegroundColor Gray
     Push-Location $RepoDir
     try {
         $status = & $gitExe status --porcelain
-        if ([string]::IsNullOrWhiteSpace(($status -join ''))) {
-            Write-Host "  [INFO] Tidak ada perubahan baru di repo lokal. Lanjut update VPS..." -ForegroundColor Yellow
-            $pushedAutomatically = $true
-        } else {
-            Write-Host "  File yang berubah:" -ForegroundColor Gray
-            $status | Select-Object -First 20 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-            if ($status.Count -gt 20) {
-                Write-Host "    ... dan $($status.Count - 20) file lainnya" -ForegroundColor DarkGray
-            }
-
+        if (-not [string]::IsNullOrWhiteSpace(($status -join ''))) {
             $defaultMsg = "Update dashboard $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
-            Write-Host ""
-            $userMsg = Read-Host "  Pesan commit (langsung tekan Enter untuk '$defaultMsg')"
-            $commitMsg = if ([string]::IsNullOrWhiteSpace($userMsg)) { $defaultMsg } else { $userMsg.Trim() }
+            Write-Host "  -> Menyiapkan commit lokal: $defaultMsg" -ForegroundColor Gray
+            & $gitExe -c core.safecrlf=false add -A 2>$null
+            & $gitExe -c core.safecrlf=false commit -m $defaultMsg
+            if ($LASTEXITCODE -eq 0) {
+                Write-Host "  [OK] Commit lokal berhasil dibuat." -ForegroundColor Green
+            }
+        } else {
+            Write-Host "  [INFO] Tidak ada file baru yang belum di-commit." -ForegroundColor Gray
+        }
 
-            & $gitExe add -A
-            & $gitExe commit -m $commitMsg
-            if ($LASTEXITCODE -ne 0) {
-                Write-Host "  [PERINGATAN] Git commit gagal." -ForegroundColor Yellow
+        # Cek apakah ada commit yang belum di-push ke origin (misalnya commit sebelumnya)
+        $aheadRaw = & $gitExe rev-list --count "@{u}..HEAD" 2>$null
+        $aheadCount = 0
+        if ($LASTEXITCODE -eq 0 -and [int]::TryParse(($aheadRaw -join '').Trim(), [ref]$aheadCount)) {
+            if ($aheadCount -gt 0) {
+                Write-Host "  [INFO] Ada $aheadCount commit siap di-push ke GitHub." -ForegroundColor Yellow
+                $needsDesktopPush = $true
             } else {
-                Write-Host "  -> Mengirim ke GitHub (git push)..." -ForegroundColor Gray
-                & $gitExe push
-                if ($LASTEXITCODE -eq 0) {
-                    Write-Host "  [OK] Berhasil push ke GitHub." -ForegroundColor Green
-                    $pushedAutomatically = $true
-                } else {
-                    Write-Host "  [PERINGATAN] Git push butuh login/otorisasi." -ForegroundColor Yellow
-                }
+                Write-Host "  [OK] Semua commit sudah sinkron dengan GitHub. Langsung lanjut ke VPS..." -ForegroundColor Green
+                $needsDesktopPush = $false
             }
         }
     } finally {
@@ -146,10 +160,17 @@ if ($gitExe) {
     }
 }
 
-if (-not $pushedAutomatically) {
+if ($needsDesktopPush) {
+    $opened = Open-GitHubDesktop
     Write-Host ""
-    Write-Host "  [TINDAKAN] Silakan buka GitHub Desktop -> klik 'Commit' & 'Push origin'." -ForegroundColor Yellow
-    Read-Host "  Jika sudah selesai Push di GitHub Desktop, tekan Enter untuk lanjut ke VPS"
+    if ($opened) {
+        Write-Host "  [TINDAKAN] GitHub Desktop sudah dibuka otomatis." -ForegroundColor Yellow
+    } else {
+        Write-Host "  [TINDAKAN] Silakan buka aplikasi GitHub Desktop." -ForegroundColor Yellow
+    }
+    Write-Host "  -> Pilih repo 'MD-MKT-Dashboard', lalu klik tombol biru 'Push origin'." -ForegroundColor White
+    Write-Host ""
+    Read-Host "  Jika tombol 'Push origin' sudah selesai, tekan ENTER di sini untuk lanjut update VPS"
 }
 
 # ------------------------------------------------------------------------------
