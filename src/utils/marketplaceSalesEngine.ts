@@ -635,7 +635,8 @@ export async function hydrateMarketplaceSalesDatasetFromApi(): Promise<Marketpla
 
   if (isDbConnected()) {
     const res = await apiFetch<{ data?: MarketplaceSalesDataset | null }>(
-      `/api/reports/config/${MARKETPLACE_SALES_API_KEY}`
+      `/api/reports/config/${MARKETPLACE_SALES_API_KEY}`,
+      { silent: true }
     );
     if (
       res.ok &&

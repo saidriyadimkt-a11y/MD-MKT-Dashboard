@@ -21,6 +21,11 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { DailyStockSnapshot, Product } from '../../types/retail';
 import { exportToCSV, formatCompactIDR, formatDateID, formatIDR } from '../../utils/formatters';
 import {
@@ -109,7 +114,11 @@ function getRoleGroupBadgeClass(role: RoleCategoryGroup | 'LAINNYA'): string {
   return 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700';
 }
 
-export const ReportStokView: React.FC = () => {
+interface ReportStokViewProps {
+  lockedTab?: StockTab;
+}
+
+export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => {
   const {
     products,
     branches: allBranches,
@@ -125,6 +134,7 @@ export const ReportStokView: React.FC = () => {
     adjustStock,
     importDailyStock,
     recordUploadLog,
+    selectNavNode,
     pushToast,
   } = useRetailStore();
 
@@ -132,7 +142,10 @@ export const ReportStokView: React.FC = () => {
   const canEditMaster = currentUser?.permissions.canEditMaster ?? false;
   const canImport = currentUser?.permissions.canImport ?? canEditMaster;
 
-  const [tab, setTab] = useState<StockTab>('overview');
+  const [tab, setTab] = useState<StockTab>(lockedTab ?? 'overview');
+  useEffect(() => {
+    if (lockedTab) setTab(lockedTab);
+  }, [lockedTab]);
   const [slideshowOpen, setSlideshowOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StockStatusFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -205,6 +218,7 @@ export const ReportStokView: React.FC = () => {
   const oosTagPopoverRef = useRef<HTMLDivElement | null>(null);
   const hasUserChangedOosPeriodRef = useRef<boolean>(false);
   const hasUserChangedOosTagFilterRef = useRef<boolean>(false);
+  const prevGlobalEndRef = useRef<string>(dateBounds.endISO);
 
   const [dsiGroupBy, setDsiGroupBy] = useState<DsiGroupByLevel>('dept');
   const [dsiYear, setDsiYear] = useState<number>(2026);
@@ -212,6 +226,18 @@ export const ReportStokView: React.FC = () => {
   const [dsiMinSafeDays, setDsiMinSafeDays] = useState<number>(() => readDsiMinSafeDays());
   const [dsiSearch, setDsiSearch] = useState<string>('');
   const [tagRules, setTagRules] = useState<TagProductRule[]>(() => readTagProductRules());
+
+  // Sync OOS Year/Month whenever the user changes the global TopBar period picker
+  useEffect(() => {
+    if (dateBounds.endISO && dateBounds.endISO !== prevGlobalEndRef.current) {
+      prevGlobalEndRef.current = dateBounds.endISO;
+      const { year, month } = extractYearMonthFromISO(dateBounds.endISO);
+      hasUserChangedOosPeriodRef.current = true;
+      setOosYear(year);
+      setOosMonth(month);
+      setOosSelectedDateISO('all');
+    }
+  }, [dateBounds.endISO]);
 
   // Auto-sync OOS Year/Month whenever snapshots hydrate or newly uploaded OOS data arrives (unless user manually picked a period)
   useEffect(() => {
@@ -1382,7 +1408,9 @@ export const ReportStokView: React.FC = () => {
         {oosDatasetSummary.hasUploadedOosReport && (
           <button
             type="button"
-            onClick={() => setTab('oos')}
+            onClick={() =>
+              lockedTab ? selectNavNode('analytic-report', 'ar-inventory-oos') : setTab('oos')
+            }
             className="mt-2 inline-flex items-center gap-1 text-[11px] font-semibold text-[#F9A602] dark:text-indigo-400 hover:underline"
           >
             <span>
@@ -1581,77 +1609,9 @@ export const ReportStokView: React.FC = () => {
         className="hidden"
       />
 
-      {/* Toolbar Filter Periode (Tahun, Bulan), Multi-Select Tag Product & Import Data OOS */}
-      <div className="no-print bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
+      {/* Slim OOS Tag Product Filter Toolbar */}
+      <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          {/* Periode: Tahun & Bulan */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-              Periode:
-            </span>
-            <select
-              value={oosYear}
-              onChange={(e) => {
-                hasUserChangedOosPeriodRef.current = true;
-                setOosYear(Number(e.target.value));
-                setOosSelectedDateISO('all');
-              }}
-              aria-label="Filter Tahun Report OOS"
-              className="px-3 py-2 text-xs font-semibold font-mono-num rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 cursor-pointer"
-            >
-              {oosAvailableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={oosMonth}
-              onChange={(e) => {
-                hasUserChangedOosPeriodRef.current = true;
-                setOosMonth(Number(e.target.value));
-                setOosSelectedDateISO('all');
-              }}
-              aria-label="Filter Bulan Report OOS"
-              className="px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 cursor-pointer"
-            >
-              {DSI_MONTH_NAMES_ID.map((mName, idx) => (
-                <option key={mName} value={idx + 1}>
-                  {mName}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Quick-switch pills for uploaded OOS periods */}
-          {oosDatasetSummary.availableMonths.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1">
-              {oosDatasetSummary.availableMonths.slice(0, 6).map((m) => {
-                const isActive = m.year === oosYear && m.month === oosMonth;
-                return (
-                  <button
-                    key={m.ym}
-                    type="button"
-                    onClick={() => {
-                      hasUserChangedOosPeriodRef.current = true;
-                      setOosYear(m.year);
-                      setOosMonth(m.month);
-                      setOosSelectedDateISO('all');
-                    }}
-                    className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition-colors whitespace-nowrap border ${
-                      isActive
-                        ? 'bg-[#F9A602] text-white border-[#F9A602] shadow-xs'
-                        : 'bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/40'
-                    }`}
-                  >
-                    {MONTH_SHORT_EN_OOS[m.month - 1]} {m.year}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
           {/* Multi-Select Filter Tag Product (Model Excel sama seperti Filter Kolom, dengan keterangan tag + OK/Batal) */}
           <div className="relative" ref={oosTagPopoverRef}>
             <button
@@ -1740,34 +1700,6 @@ export const ReportStokView: React.FC = () => {
             >
               <span>Filter 1 Hari: {formatDateID(oosSelectedDateISO)}</span>
               <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        {/* Tombol Import Data OOS (Format Internal App - Multi File) + Template */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => downloadTemplateXLSX('oos-report')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#F9A602] hover:text-[#F9A602] text-xs font-semibold transition-colors whitespace-nowrap"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            <span>Template OOS</span>
-          </button>
-
-          {canImport && (
-            <button
-              type="button"
-              disabled={isImportingOos}
-              onClick={() => oosFileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-            >
-              {isImportingOos ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Upload className="w-3.5 h-3.5" />
-              )}
-              <span>{isImportingOos ? oosImportStatusText || 'Mengimpor...' : 'Import Data OOS'}</span>
             </button>
           )}
         </div>
@@ -2314,24 +2246,24 @@ export const ReportStokView: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1.5 text-xs">
-            <label
-              htmlFor="dsi-year-select"
-              className="font-semibold text-[#7A6A22] dark:text-slate-400"
-            >
-              Tahun:
-            </label>
-            <select
-              id="dsi-year-select"
-              value={dsiYear}
-              onChange={(e) => setDsiYear(Number(e.target.value))}
-              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 font-mono-num"
-            >
-              {dsiMatrix.availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr} (Jan–Des)
-                </option>
-              ))}
-            </select>
+            <span className="font-semibold text-[#7A6A22] dark:text-slate-400">
+              Periode:
+            </span>
+            {(() => {
+              const { startDate, endDate } = yearToRangeISO(dsiYear);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  displayLabel={`${dsiYear} (Jan–Des)`}
+                  onChangeRange={(_, endISO) => {
+                    const { year } = extractYearMonthFromISO(endISO);
+                    setDsiYear(year);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 font-mono-num transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
           </div>
 
           <div className="flex items-center gap-1.5 text-xs">
@@ -2700,21 +2632,73 @@ export const ReportStokView: React.FC = () => {
       ? 'Semua Toko'
       : branches.find((b) => b.id === effectiveBranchId)?.name ?? effectiveBranchId;
 
+  const pageHeading =
+    lockedTab === 'oos'
+      ? {
+          title: 'Report OOS (Out of Stock)',
+          subtitle: 'Laporan OOS harian per toko, perkembangan persediaan, serta rincian item stok habis',
+        }
+      : lockedTab === 'dsi'
+        ? {
+            title: 'Report DSI (Days Sales Inventory)',
+            subtitle: 'Analisa kecukupan stok, overstok, stok aman, dan stok kurang bulanan per toko',
+          }
+        : lockedTab === 'overview'
+          ? {
+              title: 'Stock & Nilai Persediaan',
+              subtitle: 'Pantau stok SKU lintas toko, valuasi HPP, stok menipis, dan status persediaan',
+            }
+          : {
+              title: 'Report Stok',
+              subtitle:
+                'Pantau stok SKU, laporan OOS (Out of Stock) harian per toko, serta DSI (Days Sales Inventory)',
+            };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Report Stok
+            {pageHeading.title}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-            Pantau stok SKU, laporan OOS (Out of Stock) harian per toko, serta DSI (Days Sales Inventory)
+            {pageHeading.subtitle}
           </p>
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
           <TableRefreshButton />
           <SlideshowTriggerButton onClick={() => setSlideshowOpen(true)} />
+          {tab === 'oos' && (
+            <>
+              <button
+                type="button"
+                onClick={() => downloadTemplateXLSX('oos-report')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#F9A602] hover:text-[#F9A602] text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Template OOS</span>
+              </button>
+
+              {canImport && (
+                <button
+                  type="button"
+                  disabled={isImportingOos}
+                  onClick={() => oosFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {isImportingOos ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isImportingOos ? oosImportStatusText || 'Mengimpor...' : 'Import Data OOS'}
+                  </span>
+                </button>
+              )}
+            </>
+          )}
           {canExport && (
             <button
               type="button"
@@ -2728,91 +2712,95 @@ export const ReportStokView: React.FC = () => {
         </div>
       </div>
 
-      {/* Sub-navigation + Shared Store & Category Filters */}
-      <div className="no-print flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-          {(
-            [
-              { id: 'overview', label: 'Stok & Nilai Persediaan', icon: Boxes },
-              { id: 'oos', label: 'Report OOS (Harian & Toko)', icon: CalendarX },
-              { id: 'dsi', label: 'Report DSI (Day Sales Inventory)', icon: Gauge },
-            ] as const
-          ).map((item) => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#F9A602] text-white shadow-sm'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            value={localBranchFilter}
-            onChange={(e) => setLocalBranchFilter(e.target.value)}
-            aria-label="Filter Toko"
-            className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
-          >
-            <option value="all">
-              Ikuti Filter Toko (
-              {formatBranchSelectionLabel(branches, filters.selectedBranchId, {
-                allLabel: 'Semua',
-                compact: true,
+      {/* Sub-navigation (hanya jika tidak dikunci oleh submenu sidebar) + Shared Store & Category Filters (tidak tampil di OOS) */}
+      {(!lockedTab || tab !== 'oos') && (
+        <div className="no-print flex flex-wrap items-center justify-between gap-3">
+          {!lockedTab && (
+            <div className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+              {(
+                [
+                  { id: 'overview', label: 'Stok & Nilai Persediaan', icon: Boxes },
+                  { id: 'oos', label: 'Report OOS (Harian & Toko)', icon: CalendarX },
+                  { id: 'dsi', label: 'Report DSI (Day Sales Inventory)', icon: Gauge },
+                ] as const
+              ).map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-[#F9A602] text-white shadow-sm'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{item.label}</span>
+                  </button>
+                );
               })}
-              )
-            </option>
-            {branches.map((b) => (
-              <option key={b.id} value={b.id}>
-                {b.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={categoryFilter}
-            onChange={(e) => setCategoryFilter(e.target.value)}
-            aria-label="Filter Category Barang"
-            className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
-          >
-            <option value="all">Semua Category Barang</option>
-            {allCategories.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+            </div>
+          )}
 
           {tab !== 'oos' && (
-            <select
-              value={tagFilter}
-              onChange={(e) => setTagFilter(e.target.value)}
-              aria-label="Filter Tag Produk"
-              className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Tag Produk</option>
-              <option value="pb-only">PB Otomatis (Centang P · Aktif)</option>
-              <option value="non-pb">Non-PB Otomatis / Inactive</option>
-              {allProductTags.map((tg) => (
-                <option key={tg} value={tg}>
-                  Tag {tg}
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={localBranchFilter}
+                onChange={(e) => setLocalBranchFilter(e.target.value)}
+                aria-label="Filter Toko"
+                className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">
+                  Ikuti Filter Toko (
+                  {formatBranchSelectionLabel(branches, filters.selectedBranchId, {
+                    allLabel: 'Semua',
+                    compact: true,
+                  })}
+                  )
                 </option>
-              ))}
-            </select>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filter Category Barang"
+                className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">Semua Category Barang</option>
+                {allCategories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={tagFilter}
+                onChange={(e) => setTagFilter(e.target.value)}
+                aria-label="Filter Tag Produk"
+                className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
+              >
+                <option value="all">Semua Tag Produk</option>
+                <option value="pb-only">PB Otomatis (Centang P · Aktif)</option>
+                <option value="non-pb">Non-PB Otomatis / Inactive</option>
+                {allProductTags.map((tg) => (
+                  <option key={tg} value={tg}>
+                    Tag {tg}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
         </div>
-      </div>
+      )}
 
       <ReportSlideDeck
         isOpen={slideshowOpen}

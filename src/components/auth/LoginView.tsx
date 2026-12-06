@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Lock, LogIn, User, AlertCircle, Sun, Moon } from 'lucide-react';
+import { Eye, EyeOff, Lock, LogIn, User, AlertCircle, Clock, Sun, Moon } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { ErpBrandLogo } from '../common/ModuleIcons';
 
 export const LoginView: React.FC = () => {
+  const { idleLogoutNotice, clearIdleLogoutNotice } = useAuth();
   const { settings, updateSettings, loginWithUsername } = useRetailStore();
   const { language, setLanguage, t } = useLanguage();
 
@@ -19,6 +21,7 @@ export const LoginView: React.FC = () => {
     e.preventDefault();
     if (submitting) return;
     setErrorMsg(null);
+    clearIdleLogoutNotice();
     setSubmitting(true);
     try {
       const res = await loginWithUsername(username, password, rememberMe);
@@ -87,6 +90,20 @@ export const LoginView: React.FC = () => {
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
+          {idleLogoutNotice && !errorMsg && (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-xs text-amber-800 dark:text-amber-300"
+            >
+              <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {language === 'en'
+                  ? 'Your session ended automatically after 1 hour of inactivity. Please sign in again.'
+                  : 'Sesi berakhir otomatis karena tidak ada aktivitas selama 1 jam. Silakan login kembali.'}
+              </span>
+            </div>
+          )}
+
           {errorMsg && (
             <div
               role="alert"

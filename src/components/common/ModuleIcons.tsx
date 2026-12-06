@@ -29,7 +29,7 @@ export const ErpBrandLogo: React.FC<{
 };
 
 /**
- * Modern Floating Icons for the 7 Main Modules (no card container)
+ * Modern Floating Icons for the 8 Main Modules (no card container)
  */
 export const ModuleLauncherIcon: React.FC<{
   moduleId: MainModuleId;
@@ -51,16 +51,16 @@ export const ModuleLauncherIcon: React.FC<{
         </svg>
       );
 
-    case 'crm':
+    case 'marketing':
       return (
         <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">
           <ellipse cx="44" cy="73" rx="28" ry="5" fill="#3B2314" opacity="0.14" />
-          {/* Left & Right Community Members */}
+          {/* Left & Right Community / Audience Members */}
           <circle cx="24" cy="34" r="9" fill="#0EA5E9" />
           <path d="M12 62C12 53.2 17.4 47 24 47C30.6 47 36 53.2 36 62V66H12V62Z" fill="#0284C7" />
           <circle cx="64" cy="34" r="9" fill="#F59E0B" />
           <path d="M52 62C52 53.2 57.4 47 64 47C70.6 47 76 53.2 76 62V66H52V62Z" fill="#D97706" />
-          {/* Center Leader Member + Chat Bubble Spark */}
+          {/* Center Leader Member + Growth Spark */}
           <circle cx="44" cy="27" r="11" fill="#F9A602" />
           <path d="M28 65C28 53.8 35.2 46 44 46C52.8 46 60 53.8 60 65V68H28V65Z" fill="#D98E00" />
           <circle cx="66" cy="18" r="8" fill="#10B981" />
@@ -68,17 +68,43 @@ export const ModuleLauncherIcon: React.FC<{
         </svg>
       );
 
-    case 'promosi':
+    case 'customer-service':
       return (
         <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">
-          <ellipse cx="44" cy="73" rx="28" ry="5" fill="#3B2314" opacity="0.14" />
-          {/* Megaphone + Promo Badge */}
-          <path d="M20 38C20 34.7 22.7 32 26 32H34V52H26C22.7 52 20 49.3 20 46V38Z" fill="#B45309" />
-          <path d="M34 32L62 18V66L34 52V32Z" fill="#EF4444" />
-          <path d="M62 18L68 15V69L62 66V18Z" fill="#FCA5A5" />
-          <path d="M26 52L31 67H39L35 52H26Z" fill="#78350F" />
-          <circle cx="67" cy="28" r="10" fill="#FBBF24" />
-          <text x="67" y="32" textAnchor="middle" fill="#78350F" fontSize="11" fontWeight="800" fontFamily="sans-serif">%</text>
+          <ellipse cx="44" cy="73" rx="27" ry="5" fill="#3B2314" opacity="0.14" />
+          {/* Headset Arc */}
+          <path
+            d="M22 45V41C22 28.8 31.8 19 44 19C56.2 19 66 28.8 66 41V45"
+            stroke="#0284C7"
+            strokeWidth="6.5"
+            strokeLinecap="round"
+          />
+          {/* Left & Right Ear Cups */}
+          <rect x="14" y="40" width="12" height="20" rx="5" fill="#0EA5E9" />
+          <rect x="62" y="40" width="12" height="20" rx="5" fill="#0EA5E9" />
+          {/* Agent Face / Center Chat Badge */}
+          <circle cx="44" cy="44" r="14" fill="#F9A602" />
+          <path
+            d="M38 43.5C38 41.6 39.6 40 41.5 40H46.5C48.4 40 50 41.6 50 43.5C50 45.4 48.4 47 46.5 47H43L39.5 50V46.6C38.6 45.9 38 44.8 38 43.5Z"
+            fill="#FFFFFF"
+          />
+          {/* Microphone Boom */}
+          <path
+            d="M64 58C62 64 55 67 47 67"
+            stroke="#0369A1"
+            strokeWidth="4"
+            strokeLinecap="round"
+          />
+          <circle cx="45" cy="67" r="3.5" fill="#10B981" />
+          {/* Live AI Support Indicator */}
+          <circle cx="67" cy="21" r="7.5" fill="#10B981" />
+          <path
+            d="M64 21.2L66.2 23.4L70.4 18.8"
+            stroke="#FFFFFF"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
         </svg>
       );
 

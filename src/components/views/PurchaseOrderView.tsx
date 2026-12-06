@@ -22,6 +22,11 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { formatDateID, formatIDR, formatNumber, formatPercent } from '../../utils/formatters';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { TablePagination } from '../common/TablePagination';
 import {
   DAY_NAME_ID_LIST,
@@ -937,34 +942,22 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
 
           {/* Right Toolbar: Period Selector + Import / Export Buttons */}
           <div className="flex flex-wrap items-center gap-2 no-print">
-            {/* Period Selector (Month + Year, defaults to current real-time period) */}
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800">
-              <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-              <select
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                aria-label="Pilih Bulan"
-                className="bg-transparent text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none cursor-pointer [&>option]:text-slate-900"
-              >
-                {MONTHS_ID.map((m, idx) => (
-                  <option key={m} value={idx + 1}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                aria-label="Pilih Tahun"
-                className="bg-transparent text-xs font-bold text-[#F9A602] dark:text-indigo-300 focus:outline-none cursor-pointer [&>option]:text-slate-900"
-              >
-                {availableYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Unified Period Calendar Picker */}
+            {(() => {
+              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  onChangeRange={(_, endISO) => {
+                    const { year, month } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                    setSelectedMonth(month);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             {/* Merge / Replace toggle for Import modes */}
             {(mode === 'jwp' || mode === 'monitoring') && (

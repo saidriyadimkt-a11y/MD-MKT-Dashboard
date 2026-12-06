@@ -17,7 +17,6 @@ import { TopBar } from './components/layout/TopBar';
 import { ToastContainer } from './components/common/ToastContainer';
 import { GlobalRadarLoadingModal } from './components/common/GlobalRadarLoadingModal';
 import { WorkspaceBlankCover } from './components/common/WorkspaceBlankCover';
-import { globalLoading } from './utils/globalLoading';
 import { MenuUtamaView } from './components/views/MenuUtamaView';
 import {
   MasterSkeletonLoader,
@@ -181,12 +180,10 @@ const WorkspaceSuspenseFallback: React.FC<{
 
   useEffect(() => {
     beginSuspenseLoading();
-    const taskId = globalLoading.start(label || 'Memuat Halaman...', 20);
     return () => {
       endSuspenseLoading();
-      globalLoading.finish(taskId);
     };
-  }, [beginSuspenseLoading, endSuspenseLoading, label]);
+  }, [beginSuspenseLoading, endSuspenseLoading]);
 
   return <MasterSkeletonLoader variant={variant} label={label} />;
 };
@@ -196,18 +193,9 @@ const DashboardShell: React.FC = () => {
   const { t, tModule, tNav } = useLanguage();
   const { activeMenu, activeModule, activeNavId, currentUser, openModule } =
     useRetailStore();
-  const { isAnyMasterLoading } = useMasterCache();
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [restrictedMenuOpen, setRestrictedMenuOpen] = useState(false);
-
-  useEffect(() => {
-    if (!isAnyMasterLoading) return;
-    const taskId = globalLoading.start(t('loading'), 18);
-    return () => {
-      globalLoading.finish(taskId);
-    };
-  }, [isAnyMasterLoading, t]);
 
   const isLauncher = activeModule === null && activeMenu === 'menu-utama';
   const activeNode =
@@ -393,8 +381,15 @@ const DashboardShell: React.FC = () => {
         return <ReportGmView />;
       case 'report-spd-std-apc':
         return <ReportSpdStdApcView />;
-      case 'report-stok':
-        return <ReportStokView />;
+      case 'report-stok': {
+        const stockTab = activeNode?.stockTab;
+        return (
+          <ReportStokView
+            key={`report-stok-${stockTab ?? 'all'}`}
+            lockedTab={stockTab}
+          />
+        );
+      }
       case 'inv-product-view':
         return <ProductView />;
       case 'inv-po-jwp':

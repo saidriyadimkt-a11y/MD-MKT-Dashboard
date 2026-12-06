@@ -13,13 +13,13 @@ export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, Modul
       title: 'Inventori',
       subtitle: 'Product View, Minor - MPKM & Purchase Order',
     },
-    crm: {
-      title: 'CRM',
-      subtitle: 'Membership, Digital Marketing, Event, Program & CS',
+    marketing: {
+      title: 'Marketing',
+      subtitle: 'CRM (Digital Marketing & Membership), Event, Program & Promosi',
     },
-    promosi: {
-      title: 'Promosi',
-      subtitle: 'Report Promo & Kertas Kerja Promo (KKP)',
+    'customer-service': {
+      title: 'Customer Service',
+      subtitle: 'Chatbot, Overview & Report, serta Tiket & Eskalasi CS',
     },
     target: {
       title: 'Target',
@@ -43,13 +43,13 @@ export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, Modul
       title: 'Inventory',
       subtitle: 'Product View, Minor - MPKM & Purchase Order',
     },
-    crm: {
-      title: 'CRM',
-      subtitle: 'Membership, Digital Marketing, Event, Program & CS',
+    marketing: {
+      title: 'Marketing',
+      subtitle: 'CRM (Digital Marketing & Membership), Event, Program & Promotions',
     },
-    promosi: {
-      title: 'Promotions',
-      subtitle: 'Promo Reports & Promo Worksheet (KKP)',
+    'customer-service': {
+      title: 'Customer Service',
+      subtitle: 'Chatbot, Overview & Report, and CS Tickets & Escalations',
     },
     target: {
       title: 'Target',
@@ -76,7 +76,8 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'inv-product-view': 'Product View',
     'inv-mino-pkm': 'Minor - MPKM',
 
-    // 2. CRM
+    // 2. Marketing & CRM
+    'mkt-crm': 'CRM',
     'crm-membership': 'Membership',
     'crm-member': 'Member',
     'crm-digital-marketing': 'Digital Marketing',
@@ -101,6 +102,7 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'crm-cs-tickets': 'Tiket & Eskalasi CS',
 
     // 3. Promosi
+    'mkt-promosi': 'Promosi',
     'prm-report-promo': 'Report Promo',
     'prm-kkp': 'Kertas Kerja Promo (KKP)',
 
@@ -138,6 +140,9 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'ar-daily-sales': 'Daily Sales',
     'ar-gm': 'GM%',
     'ar-inventory': 'Inventory',
+    'ar-inventory-oos': 'OOS',
+    'ar-inventory-dsi': 'DSI',
+    'ar-inventory-stock': 'Stock dan Nilai Persediaan',
     'ar-ai-analytic': 'AI Analytic',
   },
   en: {
@@ -145,7 +150,8 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'inv-product-view': 'Product View',
     'inv-mino-pkm': 'Minor - MPKM',
 
-    // 2. CRM
+    // 2. Marketing & CRM
+    'mkt-crm': 'CRM',
     'crm-membership': 'Membership',
     'crm-member': 'Member',
     'crm-digital-marketing': 'Digital Marketing',
@@ -170,6 +176,7 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'crm-cs-tickets': 'CS Tickets & Escalations',
 
     // 3. Promosi
+    'mkt-promosi': 'Promotions',
     'prm-report-promo': 'Promo Report',
     'prm-kkp': 'Promo Worksheet (KKP)',
 
@@ -207,6 +214,9 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'ar-daily-sales': 'Daily Sales',
     'ar-gm': 'GM%',
     'ar-inventory': 'Inventory',
+    'ar-inventory-oos': 'OOS',
+    'ar-inventory-dsi': 'DSI',
+    'ar-inventory-stock': 'Stock & Inventory Value',
     'ar-ai-analytic': 'AI Analytic',
   },
 };

@@ -82,7 +82,8 @@ export async function hydrateMasterSubmenuDatasetsFromApi(): Promise<void> {
     return;
   }
   const res = await apiFetch<{ datasets?: Record<string, StoredMasterDataset> }>(
-    '/api/master-datasets'
+    '/api/master-datasets',
+    { silent: true }
   );
   if (!res.ok || !res.data?.datasets) {
     return;

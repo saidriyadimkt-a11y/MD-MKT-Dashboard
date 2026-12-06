@@ -163,7 +163,7 @@ export async function fetchServerAutoBackupConfig(): Promise<{
     config?: AutoBackupConfig;
     resolvedFolderPath?: string;
     baseDir?: string;
-  }>('/api/backup/auto-config');
+  }>('/api/backup/auto-config', { silent: true });
   if (!res.ok || !res.data?.config) return null;
   const normalized = normalizeAutoBackupConfig(res.data.config);
   saveLocalAutoBackupConfig(normalized);

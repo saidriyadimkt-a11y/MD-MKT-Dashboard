@@ -1437,8 +1437,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       try {
         // Always load users, role templates & auto-backup config from backend (works in both PG & fallback modes)
         const [usersRes, rolesRes, autoBackupRes] = await Promise.all([
-          apiFetch<{ users?: AppUserAccount[] }>('/api/users'),
-          apiFetch<{ roles?: RoleTemplate[] }>('/api/roles'),
+          apiFetch<{ users?: AppUserAccount[] }>('/api/users', { silent: true }),
+          apiFetch<{ roles?: RoleTemplate[] }>('/api/roles', { silent: true }),
           fetchServerAutoBackupConfig(),
         ]);
         if (cancelled) return;
@@ -1898,10 +1898,12 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             hydrateTagProductRulesFromApi(),
             hydrateMasterTargetFromApi(),
             apiFetch<{ data?: AppDefaultSnapshotMeta | null }>(
-              '/api/reports/config/app_default_snapshot_meta'
+              '/api/reports/config/app_default_snapshot_meta',
+              { silent: true }
             ),
             apiFetch<{ data?: StoredDefaultBranchesTemplate | null }>(
-              '/api/reports/config/default_branches_template'
+              '/api/reports/config/default_branches_template',
+              { silent: true }
             ),
           ]);
 
@@ -6869,8 +6871,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       try {
         if (authUser) {
           const [usersRes, rolesRes, autoBackupRes] = await Promise.all([
-            apiFetch<{ users?: AppUserAccount[] }>('/api/users').catch(() => ({ ok: false as const, status: 0, data: undefined })),
-            apiFetch<{ roles?: RoleTemplate[] }>('/api/roles').catch(() => ({ ok: false as const, status: 0, data: undefined })),
+            apiFetch<{ users?: AppUserAccount[] }>('/api/users', { silent: true }).catch(() => ({ ok: false as const, status: 0, data: undefined })),
+            apiFetch<{ roles?: RoleTemplate[] }>('/api/roles', { silent: true }).catch(() => ({ ok: false as const, status: 0, data: undefined })),
             fetchServerAutoBackupConfig().catch(() => null),
           ]);
           if (autoBackupRes) {
@@ -6927,7 +6929,9 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             uploadLogs?: UploadLogEntry[];
           }
 
-          const wsRes = await apiFetch<RefreshWorkspacePayload>('/api/workspace').catch(() => ({
+          const wsRes = await apiFetch<RefreshWorkspacePayload>('/api/workspace', {
+            silent: Boolean(options?.silent),
+          }).catch(() => ({
             ok: false as const,
             status: 0,
             data: undefined,

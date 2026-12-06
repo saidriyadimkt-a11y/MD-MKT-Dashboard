@@ -20,6 +20,11 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
+import {
   MONTHS_ID,
   SavedPeriodIndexEntry,
   SimulasiHargaPeriodData,
@@ -1267,28 +1272,21 @@ export const SimulasiHargaView: React.FC = () => {
 
           <div className="flex flex-wrap items-center gap-2">
             <TableRefreshButton />
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              {MONTHS_ID.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100"
-            >
-              {[2025, 2026, 2027].map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+            {(() => {
+              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  onChangeRange={(_, endISO) => {
+                    const { year, month } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                    setSelectedMonth(month);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             <select
               value=""

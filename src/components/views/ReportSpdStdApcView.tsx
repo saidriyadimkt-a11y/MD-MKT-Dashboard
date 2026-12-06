@@ -12,6 +12,12 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
+import {
   exportToCSV,
   formatDateID,
   formatIDR,
@@ -1820,40 +1826,35 @@ export const ReportSpdStdApcView: React.FC = () => {
             </p>
           </div>
 
-          {/* Top Filter Controls: Tahun, Bulan, & Pilihan Metrik (SPD / STD / APC) */}
+          {/* Top Filter Controls: Periode Kalender & Pilihan Metrik (SPD / STD / APC) */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Filter Tahun */}
-            <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 px-2.5 py-1.5">
-              <Calendar className="w-3.5 h-3.5 text-slate-400 dark:text-slate-400 shrink-0" />
-              <select
-                aria-label="Filter Tahun Grafik Outlet"
-                value={effectiveChartYear}
-                onChange={(e) => setChartYear(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-1"
-              >
-                {availableChartYears.map((yr) => (
-                  <option key={yr} value={yr} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
-                    {yr}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Filter Bulan */}
-            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 px-2.5 py-1.5">
-              <select
-                aria-label="Filter Bulan Grafik Outlet"
-                value={chartMonth}
-                onChange={(e) => setChartMonth(e.target.value)}
-                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-1"
-              >
-                {CHART_MONTH_OPTIONS.map((m) => (
-                  <option key={m.value} value={m.value} className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100">
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {(() => {
+              const yrNum = Number(effectiveChartYear) || 2026;
+              const isAllMonths = chartMonth === 'ALL';
+              const range = isAllMonths
+                ? yearToRangeISO(yrNum)
+                : monthYearToRangeISO(yrNum, Number(chartMonth) || 1);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={range.startDate}
+                  endDate={range.endDate}
+                  displayLabel={isAllMonths ? `Semua Bulan · ${yrNum}` : undefined}
+                  extraActionLabel="Semua Bulan"
+                  onExtraAction={() => setChartMonth('ALL')}
+                  onChangeRange={(startISO, endISO) => {
+                    const s = extractYearMonthFromISO(startISO);
+                    const e = extractYearMonthFromISO(endISO);
+                    setChartYear(String(e.year));
+                    if (s.year === e.year && s.month === 1 && e.month === 12) {
+                      setChartMonth('ALL');
+                    } else {
+                      setChartMonth(String(e.month).padStart(2, '0'));
+                    }
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-[#7A6A22] dark:hover:border-[#F9A602] px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             {/* Pilihan Metrik: SPD / STD / APC */}
             <div

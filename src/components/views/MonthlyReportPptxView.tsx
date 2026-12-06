@@ -23,6 +23,11 @@ import {
 import { MonthlyReportSlideshow } from './MonthlyReportSlideshow';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { readGroupGmBudgets, readTagProductRules } from '../../utils/tagProductRules';
 import {
   DEFAULT_BRAND_ASSETS,
@@ -389,33 +394,21 @@ export const MonthlyReportPptxView: React.FC = () => {
 
           {/* Period Picker & Primary Download Button */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 border border-white/15">
-              <Calendar className="w-4 h-4 text-[#FFD700] shrink-0" />
-              <select
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                aria-label="Pilih Bulan Laporan"
-                className="bg-transparent text-xs sm:text-sm font-semibold text-white focus:outline-none cursor-pointer [&>option]:text-slate-900"
-              >
-                {PPT_MONTHS_ID.map((mName, idx) => (
-                  <option key={mName} value={idx + 1}>
-                    {mName}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                aria-label="Pilih Tahun Laporan"
-                className="bg-transparent text-xs sm:text-sm font-semibold text-[#FFD700] focus:outline-none cursor-pointer [&>option]:text-slate-900"
-              >
-                {availableYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    {yr}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {(() => {
+              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  onChangeRange={(_, endISO) => {
+                    const { year, month } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                    setSelectedMonth(month);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             <TableRefreshButton
               className="!bg-white/10 !border-white/20 !text-white hover:!bg-white/20"

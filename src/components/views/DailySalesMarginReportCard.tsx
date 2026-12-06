@@ -22,6 +22,11 @@ import {
 } from '../../utils/salesDedup';
 import { computeWeightedGmPct, resolveLineNsAndGp } from '../../utils/gmMetrics';
 import { ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 
 const MONTH_OPTIONS = [
@@ -831,43 +836,25 @@ export const DailySalesMarginReportCard: React.FC<DailySalesMarginReportCardProp
             )}
           </div>
 
-          {/* Month & Year Period Picker */}
-          <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 px-2.5 py-1.5">
-            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <select
-              aria-label="Bulan Laporan Perkembangan Penjualan"
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-0.5"
-            >
-              {MONTH_OPTIONS.map((m) => (
-                <option
-                  key={m.value}
-                  value={m.value}
-                  className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
-                >
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <span className="text-slate-300 dark:text-slate-600">/</span>
-            <select
-              aria-label="Tahun Laporan Perkembangan Penjualan"
-              value={effectiveYearStr}
-              onChange={(e) => setSelectedYear(e.target.value)}
-              className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer pr-0.5"
-            >
-              {availableYears.map((yr) => (
-                <option
-                  key={yr}
-                  value={yr}
-                  className="bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100"
-                >
-                  {yr}
-                </option>
-              ))}
-            </select>
-          </div>
+          {/* Unified Period Calendar Picker */}
+          {(() => {
+            const { startDate, endDate } = monthYearToRangeISO(
+              Number(effectiveYearStr) || 2026,
+              Number(selectedMonth) || 1
+            );
+            return (
+              <SingleCalendarRangePicker
+                startDate={startDate}
+                endDate={endDate}
+                onChangeRange={(_, endISO) => {
+                  const { year, month } = extractYearMonthFromISO(endISO);
+                  setSelectedYear(String(year));
+                  setSelectedMonth(String(month).padStart(2, '0'));
+                }}
+                buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/90 hover:border-[#7A6A22] dark:hover:border-[#F9A602] px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              />
+            );
+          })()}
 
           {/* Unit Toggle: Full Rp | Ribuan */}
           <div

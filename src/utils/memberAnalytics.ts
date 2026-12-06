@@ -181,7 +181,8 @@ export async function hydrateMasterSegmentRulesFromApi(): Promise<MasterSegmentR
 
   if (isDbConnected()) {
     const res = await apiFetch<{ data?: MasterSegmentRule[] | null }>(
-      `/api/reports/config/${MASTER_SEGMENTS_API_KEY}`
+      `/api/reports/config/${MASTER_SEGMENTS_API_KEY}`,
+      { silent: true }
     );
     if (res.ok && Array.isArray(res.data?.data) && res.data.data.length > 0) {
       memoryMasterSegments = res.data.data;
@@ -1722,8 +1723,8 @@ export interface StoredMemberAnalyticsDataset {
 export async function loadMemberUploadedDataset(): Promise<StoredMemberAnalyticsDataset> {
   if (isDbConnected()) {
     const [custRes, invRes] = await Promise.all([
-      apiFetch<{ data?: MemberCustomerRecord[] | null }>('/api/reports/config/member_uploaded_customers'),
-      apiFetch<{ data?: MemberInvoiceLine[] | null }>('/api/reports/config/member_uploaded_invoices'),
+      apiFetch<{ data?: MemberCustomerRecord[] | null }>('/api/reports/config/member_uploaded_customers', { silent: true }),
+      apiFetch<{ data?: MemberInvoiceLine[] | null }>('/api/reports/config/member_uploaded_invoices', { silent: true }),
     ]);
     if (custRes.ok || invRes.ok) {
       const customers = Array.isArray(custRes.data?.data) ? custRes.data.data : [];
@@ -2132,7 +2133,8 @@ let memoryMemberOverrides: MemberReportOverrides | null = null;
 export async function hydrateMemberReportFromApi(): Promise<void> {
   if (!isDbConnected()) return;
   const res = await apiFetch<{ data?: Partial<MemberReportOverrides> | null }>(
-    '/api/reports/config/member_exec_overrides'
+    '/api/reports/config/member_exec_overrides',
+    { silent: true }
   );
   if (res.ok && res.data?.data && typeof res.data.data === 'object') {
     const parsed = res.data.data;

@@ -2150,7 +2150,7 @@ export async function hydratePromoPeriodIndexesFromApi(): Promise<void> {
         status?: 'DRAFT' | 'POSTED';
         itemCount: number;
       }>;
-    }>(`/api/simulasi/${type}/periods`);
+    }>(`/api/simulasi/${type}/periods`, { silent: true });
     if (res.ok && Array.isArray(res.data?.periods)) {
       if (type === 'target') {
         const storePeriods: SavedPeriodIndexEntry[] = [];

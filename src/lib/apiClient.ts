@@ -17,12 +17,20 @@ function resolveApiLoadingTitle(url: string, method?: string): string {
   return 'Memproses Data...';
 }
 
-function shouldSkipGlobalLoading(url: string): boolean {
-  return (
+function shouldSkipGlobalLoading(url: string, method?: string): boolean {
+  const upper = (method || 'GET').toUpperCase();
+  // Never pop up the blocking full-screen loader for passive GET data reads
+  if (upper === 'GET') {
+    return true;
+  }
+  if (
     url.includes('/api/health') ||
     url.includes('/api/auth/me') ||
     url.includes('/api/ai/')
-  );
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function setAuthToken(token: string | null) {
@@ -79,13 +87,13 @@ export async function apiFetch<T = unknown>(
     headers.set('Authorization', `Bearer ${memoryAuthToken}`);
   }
 
-  const skipLoading = silent || shouldSkipGlobalLoading(url);
+  const skipLoading = silent || shouldSkipGlobalLoading(url, fetchOptions.method);
   let loadingTaskId: number | null = null;
   let loadingTimer: ReturnType<typeof setTimeout> | null = null;
   if (!skipLoading) {
     loadingTimer = setTimeout(() => {
       loadingTaskId = globalLoading.start(resolveApiLoadingTitle(url, fetchOptions.method), 15);
-    }, 180);
+    }, 450);
   }
 
   const effectiveTimeoutMs =

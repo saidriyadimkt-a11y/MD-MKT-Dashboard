@@ -819,8 +819,8 @@ export async function hydrateTagProductRulesFromApi(): Promise<void> {
   }
 
   const [rulesRes, budgetsRes] = await Promise.all([
-    apiFetch<{ data?: TagProductRule[] | null }>('/api/reports/config/master_tag_rules'),
-    apiFetch<{ data?: Partial<GroupGmBudgetMap> | null }>('/api/reports/config/report_gm_group_budgets'),
+    apiFetch<{ data?: TagProductRule[] | null }>('/api/reports/config/master_tag_rules', { silent: true }),
+    apiFetch<{ data?: Partial<GroupGmBudgetMap> | null }>('/api/reports/config/report_gm_group_budgets', { silent: true }),
   ]);
 
   if (rulesRes.ok && Array.isArray(rulesRes.data?.data) && rulesRes.data.data.length > 0) {

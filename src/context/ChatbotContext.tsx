@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { useRetailStore } from './RetailStoreContext';
 import { apiFetch } from '../lib/apiClient';
 import { readStoredMasterDataset } from '../utils/masterSubmenuStorage';
@@ -729,6 +729,7 @@ export const ChatbotProvider: React.FC<{ children: React.ReactNode }> = ({ child
     tiktok: 0,
   });
   const [memberIndex, setMemberIndex] = useState<MemberLookupEntry[]>([]);
+  const waRefreshInFlightRef = useRef(false);
 
   // Persist non-WhatsApp channels & fallback snapshot to localStorage cleanly
   useEffect(() => {
@@ -745,7 +746,7 @@ export const ChatbotProvider: React.FC<{ children: React.ReactNode }> = ({ child
       phone: string;
       conversation?: ServerWaConv | null;
       messages?: ServerWaMsg[];
-    }>(`/api/whatsapp/messages/${encodeURIComponent(phone)}`);
+    }>(`/api/whatsapp/messages/${encodeURIComponent(phone)}`, { silent: true });
     if (!res.ok || !res.data || !Array.isArray(res.data.messages)) return;
 
     const uiMsgs = mapServerMessagesToUi(res.data.messages);
@@ -770,130 +771,135 @@ export const ChatbotProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const refreshWhatsAppFromServer = useCallback(async () => {
-    if (!currentUser) return;
-    const [convRes, settingsRes] = await Promise.all([
-      apiFetch<{
-        conversations?: ServerWaConv[];
-        globalAutopilot?: boolean;
-        metaApiConfigured?: boolean;
-        apiVersion?: string;
-        phoneNumberId?: string;
-        storageMode?: 'postgres' | 'local-disk';
-      }>('/api/whatsapp/conversations'),
-      apiFetch<{
-        settings?: ServerWaSettings;
-        meta?: {
+    if (!currentUser || waRefreshInFlightRef.current) return;
+    waRefreshInFlightRef.current = true;
+    try {
+      const [convRes, settingsRes] = await Promise.all([
+        apiFetch<{
+          conversations?: ServerWaConv[];
+          globalAutopilot?: boolean;
           metaApiConfigured?: boolean;
-          phoneNumberId?: string;
           apiVersion?: string;
-          webhookPath?: string;
-          verifyToken?: string;
+          phoneNumberId?: string;
           storageMode?: 'postgres' | 'local-disk';
-        };
-      }>('/api/whatsapp/settings'),
-    ]);
+        }>('/api/whatsapp/conversations', { silent: true }),
+        apiFetch<{
+          settings?: ServerWaSettings;
+          meta?: {
+            metaApiConfigured?: boolean;
+            phoneNumberId?: string;
+            apiVersion?: string;
+            webhookPath?: string;
+            verifyToken?: string;
+            storageMode?: 'postgres' | 'local-disk';
+          };
+        }>('/api/whatsapp/settings', { silent: true }),
+      ]);
 
-    if (settingsRes.ok && settingsRes.data) {
-      const s = settingsRes.data.settings;
-      const m = settingsRes.data.meta;
-      setWaMetaStatus((prev) => ({
-        loaded: true,
-        metaApiConfigured: Boolean(m?.metaApiConfigured),
-        phoneNumberId: m?.phoneNumberId || '',
-        apiVersion: m?.apiVersion || 'v21.0',
-        webhookPath: m?.webhookPath || '/api/whatsapp/webhook',
-        verifyToken: m?.verifyToken || '',
-        storageMode: m?.storageMode === 'postgres' ? 'postgres' : 'local-disk',
-        botName: s?.bot_name || prev.botName,
-        escalationKeywords: s?.escalation_keywords || prev.escalationKeywords,
-      }));
+      if (settingsRes.ok && settingsRes.data) {
+        const s = settingsRes.data.settings;
+        const m = settingsRes.data.meta;
+        setWaMetaStatus((prev) => ({
+          loaded: true,
+          metaApiConfigured: Boolean(m?.metaApiConfigured),
+          phoneNumberId: m?.phoneNumberId || '',
+          apiVersion: m?.apiVersion || 'v21.0',
+          webhookPath: m?.webhookPath || '/api/whatsapp/webhook',
+          verifyToken: m?.verifyToken || '',
+          storageMode: m?.storageMode === 'postgres' ? 'postgres' : 'local-disk',
+          botName: s?.bot_name || prev.botName,
+          escalationKeywords: s?.escalation_keywords || prev.escalationKeywords,
+        }));
 
-      if (s) {
+        if (s) {
+          setChannels((prev) => {
+            const wa = prev.whatsapp;
+            const parsedKb = parseCombinedKnowledgeBase(
+              s.knowledge_base,
+              wa.settings.knowledgeBase
+            );
+            return {
+              ...prev,
+              whatsapp: {
+                ...wa,
+                aiAutoPilot: Boolean(s.global_autopilot),
+                settings: {
+                  ...wa.settings,
+                  webhookUrl: buildDefaultWebhookUrl('whatsapp'),
+                  accountId: m?.phoneNumberId || wa.settings.accountId,
+                  webhookConnected: Boolean(m?.metaApiConfigured),
+                  knowledgeBase: {
+                    ...parsedKb,
+                    persona: s.persona_prompt || parsedKb.persona,
+                  },
+                },
+              },
+            };
+          });
+        }
+      }
+
+      if (convRes.ok && convRes.data && Array.isArray(convRes.data.conversations)) {
+        const serverConvs = convRes.data.conversations;
+        let phoneToLoadMessages: string | null = null;
+
         setChannels((prev) => {
           const wa = prev.whatsapp;
-          const parsedKb = parseCombinedKnowledgeBase(
-            s.knowledge_base,
-            wa.settings.knowledgeBase
-          );
+          const existingById = new Map(wa.conversations.map((c) => [c.id, c]));
+          const mapped: ChatbotConversation[] = serverConvs.map((sc) => {
+            const prevConv = existingById.get(sc.phone);
+            return {
+              id: sc.phone,
+              channel: 'whatsapp',
+              customerName: sc.customer_name || formatWaPhoneDisplay(sc.phone),
+              customerHandle: formatWaPhoneDisplay(sc.phone),
+              memberBadge: sc.member_tier || prevConv?.memberBadge,
+              status: mapWaStatusToUi(sc.status),
+              unreadCount: sc.unread_count,
+              lastMessageAtISO: sc.last_message_at,
+              messages:
+                prevConv && prevConv.messages.length > 0
+                  ? prevConv.messages
+                  : sc.last_message
+                    ? [
+                        {
+                          id: `wa-preview-${sc.phone}`,
+                          sender: 'customer',
+                          text: sc.last_message,
+                          timestampISO: sc.last_message_at,
+                        },
+                      ]
+                    : [],
+            };
+          });
+
+          const nextSelected =
+            wa.selectedConversationId && mapped.some((m) => m.id === wa.selectedConversationId)
+              ? wa.selectedConversationId
+              : mapped[0]?.id ?? null;
+
+          phoneToLoadMessages = nextSelected;
+
           return {
             ...prev,
             whatsapp: {
               ...wa,
-              aiAutoPilot: Boolean(s.global_autopilot),
-              settings: {
-                ...wa.settings,
-                webhookUrl: buildDefaultWebhookUrl('whatsapp'),
-                accountId: m?.phoneNumberId || wa.settings.accountId,
-                webhookConnected: Boolean(m?.metaApiConfigured),
-                knowledgeBase: {
-                  ...parsedKb,
-                  persona: s.persona_prompt || parsedKb.persona,
-                },
-              },
+              selectedConversationId: nextSelected,
+              conversations: mapped,
             },
           };
         });
+
+        if (phoneToLoadMessages) {
+          await fetchWhatsAppMessagesForPhone(phoneToLoadMessages);
+        }
       }
-    }
-
-    if (convRes.ok && convRes.data && Array.isArray(convRes.data.conversations)) {
-      const serverConvs = convRes.data.conversations;
-      let phoneToLoadMessages: string | null = null;
-
-      setChannels((prev) => {
-        const wa = prev.whatsapp;
-        const existingById = new Map(wa.conversations.map((c) => [c.id, c]));
-        const mapped: ChatbotConversation[] = serverConvs.map((sc) => {
-          const prevConv = existingById.get(sc.phone);
-          return {
-            id: sc.phone,
-            channel: 'whatsapp',
-            customerName: sc.customer_name || formatWaPhoneDisplay(sc.phone),
-            customerHandle: formatWaPhoneDisplay(sc.phone),
-            memberBadge: sc.member_tier || prevConv?.memberBadge,
-            status: mapWaStatusToUi(sc.status),
-            unreadCount: sc.unread_count,
-            lastMessageAtISO: sc.last_message_at,
-            messages:
-              prevConv && prevConv.messages.length > 0
-                ? prevConv.messages
-                : sc.last_message
-                  ? [
-                      {
-                        id: `wa-preview-${sc.phone}`,
-                        sender: 'customer',
-                        text: sc.last_message,
-                        timestampISO: sc.last_message_at,
-                      },
-                    ]
-                  : [],
-          };
-        });
-
-        const nextSelected =
-          wa.selectedConversationId && mapped.some((m) => m.id === wa.selectedConversationId)
-            ? wa.selectedConversationId
-            : mapped[0]?.id ?? null;
-
-        phoneToLoadMessages = nextSelected;
-
-        return {
-          ...prev,
-          whatsapp: {
-            ...wa,
-            selectedConversationId: nextSelected,
-            conversations: mapped,
-          },
-        };
-      });
-
-      if (phoneToLoadMessages) {
-        await fetchWhatsAppMessagesForPhone(phoneToLoadMessages);
-      }
+    } finally {
+      waRefreshInFlightRef.current = false;
     }
   }, [currentUser, fetchWhatsAppMessagesForPhone]);
 
-  // Initial load & live 10s sync from PostgreSQL / Meta Webhook backend
+  // Initial load & live 30s silent sync from PostgreSQL / Meta Webhook backend
   useEffect(() => {
     if (!currentUser) return;
     void refreshWhatsAppFromServer();
@@ -901,7 +907,7 @@ export const ChatbotProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (document.visibilityState === 'visible') {
         void refreshWhatsAppFromServer();
       }
-    }, 10000);
+    }, 30000);
     return () => window.clearInterval(timer);
   }, [currentUser, refreshWhatsAppFromServer]);
 
@@ -1065,6 +1071,7 @@ export const ChatbotProvider: React.FC<{ children: React.ReactNode }> = ({ child
         void apiFetch('/api/whatsapp/settings', {
           method: 'PUT',
           body: JSON.stringify({ global_autopilot: resolvedValue }),
+          silent: true,
         });
       }
     },
@@ -1117,6 +1124,7 @@ export const ChatbotProvider: React.FC<{ children: React.ReactNode }> = ({ child
             ai_autopilot: status === 'ai-auto',
             resetUnread: status === 'resolved',
           }),
+          silent: true,
         });
       }
     },

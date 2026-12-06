@@ -1,10 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Calendar,
-  Check,
+  CalendarRange,
   ChevronDown,
   ChevronRight,
-  Download,
   FileSpreadsheet,
   Filter,
   MinusSquare,
@@ -16,8 +14,13 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+} from '../common/SingleCalendarRangePicker';
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
-import { Branch, Product } from '../../types/retail';
+import { Branch, HijriCalendarEntry, Product } from '../../types/retail';
+import { resolveMappedLyDate } from '../../utils/hijriCalendar';
 import {
   MONTHS_ID,
   PPN_DIVISOR,
@@ -319,6 +322,8 @@ export const ReportPromoView: React.FC = () => {
     itemTargets,
     hijriCalendar,
     calendarComparisonMode,
+    setCalendarComparisonMode,
+    ensureTransactionRangesLoaded,
     filters,
     currentUser,
     pushToast,
@@ -410,7 +415,7 @@ export const ReportPromoView: React.FC = () => {
   // Load saved promo & target data for selected period
   useEffect(() => {
     let cancelled = false;
-    const taskId = globalLoading.start('Memuat Report Promo...', 18);
+    const taskId = globalLoading.start('Memuat Report Promo...', 18, { background: true });
     (async () => {
       try {
         const [loadedPromo, loadedTarget] = await Promise.all([
@@ -482,19 +487,19 @@ export const ReportPromoView: React.FC = () => {
     return { exactMap, looseMap };
   }, [products]);
 
-  // Hijriyah LY lookup map (Masehi ISO -> LY Masehi ISO)
-  const hijriLyByMasehi = useMemo(() => {
-    const map = new Map<string, string>();
+  // Master Kalender lookup map (Masehi ISO -> HijriCalendarEntry)
+  const hijriCalendarMap = useMemo(() => {
+    const map = new Map<string, HijriCalendarEntry>();
     for (let i = 0; i < hijriCalendar.length; i++) {
       const entry = hijriCalendar[i];
-      if (entry.masehiISO && entry.lyMasehiISO) {
-        map.set(entry.masehiISO, entry.lyMasehiISO);
+      if (entry.masehiISO) {
+        map.set(entry.masehiISO, entry);
       }
     }
     return map;
   }, [hijriCalendar]);
 
-  // Build date sets for Actual, LM, and LY (MTD from day 1 through cutOffDay)
+  // Build date sets for Actual, LM, and LY (MTD from day 1 through cutOffDay, using Master Kalender for LY)
   const dateWindows = useMemo(() => {
     const cutDay = Math.min(
       Math.max(1, Number(cutOffISO.slice(8, 10)) || getDaysInMonth(selectedYear, selectedMonth)),
@@ -514,16 +519,20 @@ export const ReportPromoView: React.FC = () => {
     const lyEndMasehi = buildIso(lyYear, selectedMonth, cutDay);
 
     const lyDatesSet = new Set<string>();
-    if (calendarComparisonMode === 'hijriyah' && hijriLyByMasehi.size > 0) {
+    let lyMinISO = lyStartMasehi;
+    let lyMaxISO = lyEndMasehi;
+    if (calendarComparisonMode === 'hijriyah') {
+      let minD = '';
+      let maxD = '';
       for (let d = 1; d <= cutDay; d++) {
         const iso = buildIso(selectedYear, selectedMonth, d);
-        const mapped = hijriLyByMasehi.get(iso);
-        if (mapped) {
-          lyDatesSet.add(mapped);
-        } else {
-          lyDatesSet.add(buildIso(lyYear, selectedMonth, d));
-        }
+        const mapped = resolveMappedLyDate(iso, hijriCalendarMap, 'hijriyah');
+        lyDatesSet.add(mapped);
+        if (!minD || mapped < minD) minD = mapped;
+        if (!maxD || mapped > maxD) maxD = mapped;
       }
+      if (minD) lyMinISO = minD;
+      if (maxD) lyMaxISO = maxD;
     }
 
     return {
@@ -535,10 +544,26 @@ export const ReportPromoView: React.FC = () => {
       lmEnd,
       lyStartMasehi,
       lyEndMasehi,
+      lyMinISO,
+      lyMaxISO,
       useHijriLySet: calendarComparisonMode === 'hijriyah' && lyDatesSet.size > 0,
       lyDatesSet,
     };
-  }, [selectedYear, selectedMonth, cutOffISO, calendarComparisonMode, hijriLyByMasehi]);
+  }, [selectedYear, selectedMonth, cutOffISO, calendarComparisonMode, hijriCalendarMap]);
+
+  // Ensure PostgreSQL transactions are hydrated for Actual, LM, and Master-Kalender LY date windows
+  useEffect(() => {
+    void ensureTransactionRangesLoaded([
+      { start: dateWindows.lmStart, end: dateWindows.actualEnd },
+      { start: dateWindows.lyMinISO, end: dateWindows.lyMaxISO },
+    ]);
+  }, [
+    ensureTransactionRangesLoaded,
+    dateWindows.lmStart,
+    dateWindows.actualEnd,
+    dateWindows.lyMinISO,
+    dateWindows.lyMaxISO,
+  ]);
 
   // Promo Mechanism Assignment Map (SKU exact/loose -> Mechanism Name & Target Metrics)
   const promoRegistry = useMemo(() => {
@@ -1469,140 +1494,83 @@ export const ReportPromoView: React.FC = () => {
     <div className="space-y-5 animate-fade-in">
       {/* ==================== A. HEADER, FILTER & KONTROL ATAS ==================== */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2.5 flex-wrap">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
-                Report Promo
-              </h1>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[11px] font-bold bg-[#FAF5E4] dark:bg-indigo-950/60 text-[#5C4E0E] dark:text-indigo-300 border border-[#E8E2CC] dark:border-indigo-800/60 font-mono-num">
-                <Calendar className="w-3 h-3" />
-                Cut-off: {formatDateID(cutOffISO)}
-              </span>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-[10px] font-semibold uppercase tracking-wider bg-[#FDF9EC] dark:bg-slate-800 text-[#7A6A22] dark:text-slate-300 border border-[#E8E2CC] dark:border-slate-700">
-                LY: {calendarComparisonMode === 'hijriyah' ? 'Hijriyah' : 'Masehi'}
-              </span>
-            </div>
-            <p className="text-xs sm:text-sm text-[#7A6A22] dark:text-slate-400 mt-0.5">
-              Marketing › Promo › Report Promo — Rekap efektivitas mekanisme promosi (QTY, NS, GP, GM%) dan rincian performa sales promo per toko.
-            </p>
-          </div>
-
-          {/* Export & Unit Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            <TableRefreshButton />
-            <div className="inline-flex p-0.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold">
-              <button
-                type="button"
-                onClick={() => setDisplayInMillion(false)}
-                className={`px-2.5 py-1.5 rounded-lg transition-colors ${
-                  !displayInMillion
-                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
-                    : 'text-[#7A6A22] dark:text-slate-400'
-                }`}
-              >
-                Full Rp
-              </button>
-              <button
-                type="button"
-                onClick={() => setDisplayInMillion(true)}
-                className={`px-2.5 py-1.5 rounded-lg transition-colors ${
-                  displayInMillion
-                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
-                    : 'text-[#7A6A22] dark:text-slate-400'
-                }`}
-              >
-                Jutaan
-              </button>
-            </div>
-
-            {canExport && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => void handleExportExcel()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  Export Excel
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleExportCsv()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-slate-100 text-xs font-semibold transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Export CSV
-                </button>
-              </>
-            )}
-          </div>
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+            Report Promo
+          </h1>
         </div>
 
         {/* Filter Bar */}
-        <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5">
-          {/* Month */}
-          <div className="lg:col-span-2">
+        <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-end gap-2.5">
+          {/* Unified Period & Cut-off Calendar Range Picker */}
+          <div className="w-full sm:w-auto sm:min-w-[210px]">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
-              Bulan
+              Periode &amp; Tanggal Cut-off
             </label>
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(Number(e.target.value))}
-              className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              {MONTHS_ID.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Year */}
-          <div className="lg:col-span-1">
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
-              Tahun
-            </label>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100"
-            >
-              {[2024, 2025, 2026, 2027].map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Cut-off Date */}
-          <div className="lg:col-span-2">
-            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
-              Tanggal Cut-off
-            </label>
-            <input
-              type="date"
-              min={monthMinISO}
-              max={monthMaxISO}
-              value={cutOffISO}
-              onChange={(e) => {
-                if (e.target.value) setCutOffISO(e.target.value);
+            <SingleCalendarRangePicker
+              startDate={monthMinISO}
+              endDate={cutOffISO || monthMaxISO}
+              align="left"
+              wrapperClassName="w-full"
+              onChangeRange={(_, endISO) => {
+                if (!endISO) return;
+                const { year, month } = extractYearMonthFromISO(endISO);
+                setSelectedYear(year);
+                setSelectedMonth(month);
+                setCutOffISO(endISO);
               }}
-              className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100"
+              buttonClassName="w-full h-9 inline-flex items-center gap-1.5 px-3 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
             />
           </div>
 
+          {/* Pilihan Pembanding LY: Masehi / Hijriyah (otomatis mengikuti Master Kalender) */}
+          <div className="shrink-0">
+            <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
+              Basis LY
+            </label>
+            <div
+              className="h-9 inline-flex items-center p-0.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs shrink-0"
+              role="group"
+              aria-label="Pilihan Pembanding LY Masehi atau Hijriyah"
+            >
+              <span className="inline-flex items-center gap-1 pl-2 pr-1.5 font-semibold text-[#7A6A22] dark:text-slate-400">
+                <CalendarRange className="w-3.5 h-3.5" />
+                <span>LY:</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setCalendarComparisonMode('masehi')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  calendarComparisonMode === 'masehi'
+                    ? 'bg-[#7A6A22] dark:bg-[#F9A602] text-white'
+                    : 'text-[#5C4E0E] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:text-white'
+                }`}
+              >
+                Masehi
+              </button>
+              <button
+                type="button"
+                onClick={() => setCalendarComparisonMode('hijriyah')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  calendarComparisonMode === 'hijriyah'
+                    ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
+                    : 'text-[#5C4E0E] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:text-white'
+                }`}
+              >
+                Hijriyah
+              </button>
+            </div>
+          </div>
+
           {/* Toko Multi-Select */}
-          <div className="lg:col-span-2 relative" ref={branchMenuRef}>
+          <div className="w-full sm:w-44 relative" ref={branchMenuRef}>
             <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
               Toko
             </label>
             <button
               type="button"
               onClick={() => setBranchMenuOpen((v) => !v)}
-              className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+              className="w-full h-9 flex items-center justify-between gap-1.5 px-2.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 cursor-pointer"
             >
               <span className="inline-flex items-center gap-1.5 truncate">
                 <Store className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
@@ -1639,14 +1607,14 @@ export const ReportPromoView: React.FC = () => {
           </div>
 
           {/* Filter Mekanisme Promo */}
-          <div className="lg:col-span-2">
+          <div className="w-full sm:w-48">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
               Mekanisme Promo
             </label>
             <select
               value={mechanismFilter}
               onChange={(e) => setMechanismFilter(e.target.value)}
-              className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+              className="w-full h-9 px-2.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
             >
               <option value="all">Semua Mekanisme ({allMechanisms.length})</option>
               {allMechanisms.map((m) => (
@@ -1658,7 +1626,7 @@ export const ReportPromoView: React.FC = () => {
           </div>
 
           {/* Pencarian */}
-          <div className="lg:col-span-3">
+          <div className="w-full sm:flex-1 sm:min-w-[180px]">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
               Cari Mekanisme / Item
             </label>
@@ -1669,9 +1637,48 @@ export const ReportPromoView: React.FC = () => {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Nama mekanisme, kode, atau item..."
-                className="w-full pl-8 pr-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 placeholder:text-[#7A6A22]/60 dark:placeholder:text-slate-500"
+                className="w-full h-9 pl-8 pr-3 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 placeholder:text-[#7A6A22]/60 dark:placeholder:text-slate-500"
               />
             </div>
+          </div>
+
+          {/* Full Rp / Jutaan & Export Excel (di sebelah kanan Cari Mekanisme / Item) */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="h-9 inline-flex items-center p-0.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setDisplayInMillion(false)}
+                className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  !displayInMillion
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
+                    : 'text-[#7A6A22] dark:text-slate-400'
+                }`}
+              >
+                Full Rp
+              </button>
+              <button
+                type="button"
+                onClick={() => setDisplayInMillion(true)}
+                className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  displayInMillion
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
+                    : 'text-[#7A6A22] dark:text-slate-400'
+                }`}
+              >
+                Jutaan
+              </button>
+            </div>
+
+            {canExport && (
+              <button
+                type="button"
+                onClick={() => void handleExportExcel()}
+                className="h-9 inline-flex items-center gap-1.5 px-3 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Export Excel
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1679,15 +1686,10 @@ export const ReportPromoView: React.FC = () => {
       {/* ==================== B. TABEL UTAMA 1 — REKAP & DETAIL PER MEKANISME PROMO ==================== */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
-              <Tag className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
-              Rekap &amp; Detail Per Mekanisme Promo
-            </h2>
-            <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              Klik ikon <strong>[+]</strong> / <strong>[-]</strong> untuk membuka rincian item promo per mekanisme. Klik nama mekanisme atau item untuk memfilter tabel rincian per toko di bawah.
-            </p>
-          </div>
+          <h2 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
+            <Tag className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
+            Rekap &amp; Detail Per Mekanisme Promo
+          </h2>
 
           <div className="flex items-center gap-2">
             <TableRefreshButton size="xs" />
@@ -1897,15 +1899,10 @@ export const ReportPromoView: React.FC = () => {
       {/* ==================== C. TABEL BAGIAN BAWAH — DETAIL SALES PER TOKO ==================== */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
-              <Store className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
-              Detail Sales per Toko
-            </h2>
-            <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-              Klik ikon <strong>[+]</strong> / <strong>[-]</strong> pada baris Toko untuk expand ke Mekanisme Promo, lalu expand lagi untuk melihat rincian per item.
-            </p>
-          </div>
+          <h2 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
+            <Store className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
+            Detail Sales per Toko
+          </h2>
 
           {/* Dedicated Filters & Expand All for Table 2 */}
           <div className="flex flex-wrap items-center gap-2">

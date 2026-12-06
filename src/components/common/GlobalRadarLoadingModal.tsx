@@ -13,12 +13,14 @@ export interface RadarLoadingCardProps {
   open: boolean;
   title: string;
   percent: number;
+  onMinimize?: () => void;
 }
 
 export const RadarLoadingOverlay: React.FC<RadarLoadingCardProps> = ({
   open,
   title,
   percent,
+  onMinimize,
 }) => {
   if (!open) return null;
 
@@ -141,6 +143,16 @@ export const RadarLoadingOverlay: React.FC<RadarLoadingCardProps> = ({
               {clampedPct}%
             </div>
           </div>
+
+          {onMinimize && (
+            <button
+              type="button"
+              onClick={onMinimize}
+              className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4]/80 hover:bg-[#EFE8CE] dark:bg-slate-800/80 dark:hover:bg-slate-700 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors cursor-pointer"
+            >
+              Jalankan di Balik Layar
+            </button>
+          )}
         </div>
       </div>
     </div>
@@ -154,5 +166,28 @@ export const GlobalRadarLoadingModal: React.FC = () => {
     return globalLoading.subscribe(setSnap);
   }, []);
 
-  return <RadarLoadingOverlay open={snap.open} title={snap.title} percent={snap.percent} />;
+  return (
+    <>
+      <RadarLoadingOverlay
+        open={snap.open}
+        title={snap.title}
+        percent={snap.percent}
+        onMinimize={() => globalLoading.minimizeCurrent()}
+      />
+
+      {snap.showBackgroundPill && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 right-4 z-[90] flex items-center gap-2.5 px-3.5 py-2 rounded-2xl border border-[#F9A602]/45 bg-white/95 dark:bg-[#151C2C]/95 backdrop-blur-md shadow-lg text-xs text-[#3B2314] dark:text-slate-100 animate-fade-in"
+        >
+          <span className="w-3.5 h-3.5 rounded-full border-2 border-[#F9A602] border-t-transparent animate-spin shrink-0" />
+          <span className="font-semibold max-w-[200px] truncate">{snap.title}</span>
+          <span className="font-mono-num font-bold text-[#B47200] dark:text-[#F9A602]">
+            {snap.percent}%
+          </span>
+        </div>
+      )}
+    </>
+  );
 };

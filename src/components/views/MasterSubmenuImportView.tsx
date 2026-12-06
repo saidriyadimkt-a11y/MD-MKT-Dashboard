@@ -32,6 +32,11 @@ import {
 } from '../../utils/masterSubmenuStorage';
 import { formatIDR } from '../../utils/formatters';
 import { TablePagination } from '../common/TablePagination';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
@@ -1277,39 +1282,23 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
           <div className="flex flex-wrap items-center gap-2">
             {kind === 'master-harga' && (
               <>
-                {/* Filter Tahun */}
-                <select
-                  aria-label="Filter Tahun"
-                  value={selectedYear}
-                  onChange={(e) => {
-                    userTouchedPeriodRef.current = true;
-                    setSelectedYear(Number(e.target.value));
-                  }}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/80 dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-[#F9A602]/30"
-                >
-                  {availableYears.map((yr) => (
-                    <option key={yr} value={yr}>
-                      Tahun {yr}
-                    </option>
-                  ))}
-                </select>
-
-                {/* Filter Bulan */}
-                <select
-                  aria-label="Filter Bulan"
-                  value={selectedMonth}
-                  onChange={(e) => {
-                    userTouchedPeriodRef.current = true;
-                    setSelectedMonth(Number(e.target.value));
-                  }}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/80 dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-[#F9A602]/30"
-                >
-                  {MONTH_OPTIONS.map((m) => (
-                    <option key={m.value} value={m.value}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
+                {/* Unified Period Calendar Picker */}
+                {(() => {
+                  const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+                  return (
+                    <SingleCalendarRangePicker
+                      startDate={startDate}
+                      endDate={endDate}
+                      onChangeRange={(_, endISO) => {
+                        const { year, month } = extractYearMonthFromISO(endISO);
+                        userTouchedPeriodRef.current = true;
+                        setSelectedYear(year);
+                        setSelectedMonth(month);
+                      }}
+                      buttonClassName="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/80 dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    />
+                  );
+                })()}
 
                 {/* Filter HPP / Price (Harga Jual) */}
                 <div className="inline-flex items-center p-0.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">

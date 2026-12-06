@@ -26,6 +26,11 @@ import {
 import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
 import {
   MONTHS_ID,
@@ -454,7 +459,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       const seq = ++loadSeqRef.current;
       setServerDimSummaries(null);
       setIsPeriodLoading(true);
-      const taskId = globalLoading.start(`Memuat Simulasi Target...`, 12);
+      const taskId = globalLoading.start(`Memuat Simulasi Target...`, 12, { background: true });
 
       try {
         await yieldToMainThread();
@@ -1619,28 +1624,21 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
 
           <div className="flex flex-wrap items-center gap-2">
             <TableRefreshButton />
-            <select
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              {MONTHS_ID.map((m) => (
-                <option key={m.value} value={m.value}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-            <select
-              value={selectedYear}
-              onChange={(e) => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold font-mono-num text-[#5C4E0E] dark:text-slate-100"
-            >
-              {[2025, 2026, 2027, 2028, 2029].map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
+            {(() => {
+              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  onChangeRange={(_, endISO) => {
+                    const { year, month } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                    setSelectedMonth(month);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             <button
               type="button"
@@ -1885,157 +1883,27 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
             </div>
           </div>
 
-          <div className="relative" ref={historyDatePopoverRef}>
+          <div>
             <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
               History Sales (Start – End)
             </label>
-            <button
-              type="button"
-              onClick={() => setShowHistoryDatePopover((v) => !v)}
-              className="w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700/80 font-mono-num text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors"
-              title="Pilih rentang tanggal History Sales (Start – End)"
-            >
-              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
-                <Calendar className="w-3.5 h-3.5 shrink-0 text-[#7A6A22] dark:text-indigo-400" />
-                <span className="truncate">
-                  {formatShortDateID(currentScopeState.historyStartISO)} –{' '}
-                  {formatShortDateID(currentScopeState.historyEndISO)}
-                </span>
-              </span>
-              <ChevronDown
-                className={`w-3.5 h-3.5 shrink-0 text-[#7A6A22] dark:text-slate-400 transition-transform ${
-                  showHistoryDatePopover ? 'rotate-180' : ''
-                }`}
-              />
-            </button>
-
-            {showHistoryDatePopover && (
-              <div className="absolute left-0 top-full mt-1.5 z-50 w-72 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-3 space-y-2.5">
-                <div className="flex items-center justify-between border-b border-[#EFE9D4] dark:border-slate-800 pb-1.5">
-                  <span className="text-[11px] font-bold text-[#5C4E0E] dark:text-white">
-                    Rentang History Sales
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowHistoryDatePopover(false)}
-                    className="p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="block text-[10px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
-                      Start Date
-                    </label>
-                    <input
-                      type="date"
-                      value={currentScopeState.historyStartISO}
-                      onChange={(e) =>
-                        setData((prev) => ({
-                          ...prev,
-                          [editableScopeKey]: {
-                            ...prev[editableScopeKey],
-                            historyStartISO: e.target.value,
-                          },
-                        }))
-                      }
-                      className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num text-[11px] text-[#5C4E0E] dark:text-slate-100"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
-                      End Date
-                    </label>
-                    <input
-                      type="date"
-                      value={currentScopeState.historyEndISO}
-                      onChange={(e) =>
-                        setData((prev) => ({
-                          ...prev,
-                          [editableScopeKey]: {
-                            ...prev[editableScopeKey],
-                            historyEndISO: e.target.value,
-                          },
-                        }))
-                      }
-                      className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num text-[11px] text-[#5C4E0E] dark:text-slate-100"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setData((prev) => ({
-                        ...prev,
-                        [editableScopeKey]: {
-                          ...prev[editableScopeKey],
-                          historyStartISO: shiftDays(REFERENCE_TODAY_ISO, -29),
-                          historyEndISO: REFERENCE_TODAY_ISO,
-                        },
-                      }))
-                    }
-                    className="px-2 py-1 rounded-lg bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200"
-                  >
-                    30 Hari Terakhir
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const prevMonth = selectedMonth === 1 ? 12 : selectedMonth - 1;
-                      const prevYear = selectedMonth === 1 ? selectedYear - 1 : selectedYear;
-                      const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
-                      const start = `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`;
-                      const end = `${prevYear}-${String(prevMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-                      setData((prev) => ({
-                        ...prev,
-                        [editableScopeKey]: {
-                          ...prev[editableScopeKey],
-                          historyStartISO: start,
-                          historyEndISO: end,
-                        },
-                      }));
-                    }}
-                    className="px-2 py-1 rounded-lg bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200"
-                  >
-                    Bulan Lalu (LM)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const lyYear = selectedYear - 1;
-                      const lastDay = new Date(Date.UTC(lyYear, selectedMonth, 0)).getUTCDate();
-                      const start = `${lyYear}-${String(selectedMonth).padStart(2, '0')}-01`;
-                      const end = `${lyYear}-${String(selectedMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-                      setData((prev) => ({
-                        ...prev,
-                        [editableScopeKey]: {
-                          ...prev[editableScopeKey],
-                          historyStartISO: start,
-                          historyEndISO: end,
-                        },
-                      }));
-                    }}
-                    className="px-2 py-1 rounded-lg bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200"
-                  >
-                    Tahun Lalu (LY)
-                  </button>
-                </div>
-
-                <div className="flex justify-end pt-1 border-t border-[#EFE9D4] dark:border-slate-800">
-                  <button
-                    type="button"
-                    onClick={() => setShowHistoryDatePopover(false)}
-                    className="px-3 py-1 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-[11px] font-semibold"
-                  >
-                    Terapkan
-                  </button>
-                </div>
-              </div>
-            )}
+            <SingleCalendarRangePicker
+              startDate={currentScopeState.historyStartISO}
+              endDate={currentScopeState.historyEndISO}
+              align="left"
+              wrapperClassName="w-full"
+              onChangeRange={(s, e) =>
+                setData((prev) => ({
+                  ...prev,
+                  [editableScopeKey]: {
+                    ...prev[editableScopeKey],
+                    historyStartISO: s,
+                    historyEndISO: e,
+                  },
+                }))
+              }
+              buttonClassName="w-full inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700/80 hover:border-[#7A6A22] dark:hover:border-[#F9A602] font-mono-num text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
+            />
           </div>
 
           <div>

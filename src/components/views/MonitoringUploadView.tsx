@@ -20,6 +20,12 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
+import {
   MasterMonitoringCachedPayload,
   MasterSubmenuCacheKey,
   useMasterCache,
@@ -1541,19 +1547,26 @@ export const MonitoringUploadView: React.FC = () => {
 
           {/* Filter Toolbar */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={yearFilter}
-              onChange={(e) => setYearFilter(e.target.value)}
-              aria-label="Filter Tahun"
-              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap shrink-0"
-            >
-              <option value="all">Semua Tahun</option>
-              {availableYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  Tahun {yr}
-                </option>
-              ))}
-            </select>
+            {(() => {
+              const isAllYears = yearFilter === 'all';
+              const yrNum = isAllYears ? Number(availableYears[0]) || 2026 : Number(yearFilter) || 2026;
+              const { startDate, endDate } = yearToRangeISO(yrNum);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  align="left"
+                  displayLabel={isAllYears ? 'Semua Tahun' : `Tahun ${yrNum}`}
+                  extraActionLabel="Semua Tahun"
+                  onExtraAction={() => setYearFilter('all')}
+                  onChangeRange={(_, endISO) => {
+                    const { year } = extractYearMonthFromISO(endISO);
+                    setYearFilter(String(year));
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
               {(
@@ -1989,43 +2002,54 @@ export const MonitoringUploadView: React.FC = () => {
 
             {/* Body */}
             <div className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
-                    <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400" />
-                    <span>Tahun</span>
-                  </label>
-                  <select
-                    value={deleteYear}
-                    onChange={(e) => setDeleteYear(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#DDD5B8] dark:focus:ring-[#F9A602]"
-                  >
-                    <option value="ALL">Semua Tahun</option>
-                    {deleteModalAvailableYears.map((yr) => (
-                      <option key={yr} value={yr}>
-                        Tahun {yr}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
-                    <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400" />
-                    <span>Bulan</span>
-                  </label>
-                  <select
-                    value={deleteMonth}
-                    onChange={(e) => setDeleteMonth(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#DDD5B8] dark:focus:ring-[#F9A602]"
-                  >
-                    {DELETE_MONTH_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-1.5 text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
+                  <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400" />
+                  <span>Periode (Tahun &amp; Bulan)</span>
+                </label>
+                {(() => {
+                  const fallbackYr = Number(deleteModalAvailableYears[0]) || 2026;
+                  const yrNum = deleteYear === 'ALL' ? fallbackYr : Number(deleteYear) || fallbackYr;
+                  const range =
+                    deleteMonth === 'ALL'
+                      ? yearToRangeISO(yrNum)
+                      : monthYearToRangeISO(yrNum, Number(deleteMonth) || 1);
+                  const monthLabel =
+                    DELETE_MONTH_OPTIONS.find((o) => o.value === deleteMonth)?.label ?? deleteMonth;
+                  const label =
+                    deleteYear === 'ALL' && deleteMonth === 'ALL'
+                      ? 'Semua Tahun · Semua Bulan'
+                      : deleteMonth === 'ALL'
+                        ? `Tahun ${yrNum} · Semua Bulan`
+                        : deleteYear === 'ALL'
+                          ? `Semua Tahun · ${monthLabel}`
+                          : undefined;
+                  return (
+                    <SingleCalendarRangePicker
+                      startDate={range.startDate}
+                      endDate={range.endDate}
+                      align="left"
+                      wrapperClassName="w-full"
+                      displayLabel={label}
+                      extraActionLabel="Semua Periode"
+                      onExtraAction={() => {
+                        setDeleteYear('ALL');
+                        setDeleteMonth('ALL');
+                      }}
+                      onChangeRange={(startISO, endISO) => {
+                        const s = extractYearMonthFromISO(startISO);
+                        const e = extractYearMonthFromISO(endISO);
+                        setDeleteYear(String(e.year));
+                        if (s.year === e.year && s.month === 1 && e.month === 12) {
+                          setDeleteMonth('ALL');
+                        } else {
+                          setDeleteMonth(String(e.month).padStart(2, '0'));
+                        }
+                      }}
+                      buttonClassName="w-full inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
+                    />
+                  );
+                })()}
               </div>
 
               {/* Ringkasan Dampak Penghapusan */}

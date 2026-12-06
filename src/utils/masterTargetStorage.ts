@@ -593,7 +593,8 @@ export async function hydrateMasterTargetFromApi(
   }
 
   const res = await apiFetch<{ data?: MasterTargetStoreData | null }>(
-    `/api/reports/config/${apiKey}`
+    `/api/reports/config/${apiKey}`,
+    { silent: true }
   );
   if (res.ok && res.data?.data && typeof res.data.data === 'object' && res.data.data.years) {
     memoryStoreByChannel[channel] = { version: 1, years: res.data.data.years };

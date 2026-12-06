@@ -17,6 +17,11 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
+import {
   CrmComparisonMetricRow,
   CrmKpiDeltaStrip,
   CrmPeriodComparisonTable,
@@ -127,7 +132,7 @@ export const DigitalMarketingTikTokView: React.FC = () => {
       ]);
       setProgress(95);
       return { curr, m1, m2, ly };
-    });
+    }, { background: true });
     setPeriodData(res.curr);
     setComparePeriodsData({ ly: res.ly, m2: res.m2, m1: res.m1 });
     setPage(1);
@@ -455,31 +460,21 @@ export const DigitalMarketingTikTokView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Pilih Bulan"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(Number(e.target.value))}
-            className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-          >
-            {MONTHS_ID.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Pilih Tahun"
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
-            className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-          >
-            {YEAR_OPTIONS.map((y) => (
-              <option key={y} value={y}>
-                {y}
-              </option>
-            ))}
-          </select>
+          {(() => {
+            const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+            return (
+              <SingleCalendarRangePicker
+                startDate={startDate}
+                endDate={endDate}
+                onChangeRange={(_, endISO) => {
+                  const { year, month } = extractYearMonthFromISO(endISO);
+                  setSelectedYear(year);
+                  setSelectedMonth(month);
+                }}
+                buttonClassName="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              />
+            );
+          })()}
 
           <button
             type="button"

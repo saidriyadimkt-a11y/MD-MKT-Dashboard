@@ -26,6 +26,12 @@ import { HijriCalendarEntry } from '../../types/retail';
 import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
 import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
+import {
   HIJRI_MONTH_NAMES,
   SEASONAL_EVENT_OPTIONS,
   addDaysUTCISO,
@@ -797,42 +803,37 @@ export const MasterKalenderView: React.FC = () => {
 
           <div className="flex flex-wrap items-end gap-2.5">
             {simMode === 'single' ? (
-              <div className="flex-1 min-w-[180px]">
+              <div className="flex-1 min-w-[200px]">
                 <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
                   Pilih Tanggal Masehi (TY)
                 </label>
-                <input
-                  type="date"
-                  value={simSingleDate}
-                  onChange={(e) => e.target.value && setSimSingleDate(e.target.value)}
-                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num text-slate-900 dark:text-white"
+                <SingleCalendarRangePicker
+                  mode="single"
+                  startDate={simSingleDate}
+                  endDate={simSingleDate}
+                  onChangeRange={(s) => s && setSimSingleDate(s)}
+                  align="left"
+                  wrapperClassName="w-full"
+                  buttonClassName="w-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold font-mono-num text-slate-900 dark:text-white transition-colors cursor-pointer"
                 />
               </div>
             ) : (
-              <>
-                <div className="flex-1 min-w-[140px]">
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Dari Tanggal (TY)
-                  </label>
-                  <input
-                    type="date"
-                    value={simRangeStart}
-                    onChange={(e) => e.target.value && setSimRangeStart(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num text-slate-900 dark:text-white"
-                  />
-                </div>
-                <div className="flex-1 min-w-[140px]">
-                  <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                    Sampai Tanggal (TY)
-                  </label>
-                  <input
-                    type="date"
-                    value={simRangeEnd}
-                    onChange={(e) => e.target.value && setSimRangeEnd(e.target.value)}
-                    className="w-full px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono-num text-slate-900 dark:text-white"
-                  />
-                </div>
-              </>
+              <div className="flex-1 min-w-[240px]">
+                <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                  Rentang Tanggal (TY)
+                </label>
+                <SingleCalendarRangePicker
+                  startDate={simRangeStart}
+                  endDate={simRangeEnd}
+                  onChangeRange={(s, e) => {
+                    if (s) setSimRangeStart(s);
+                    if (e) setSimRangeEnd(e);
+                  }}
+                  align="left"
+                  wrapperClassName="w-full"
+                  buttonClassName="w-full inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold font-mono-num text-slate-900 dark:text-white transition-colors cursor-pointer"
+                />
+              </div>
             )}
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1000,39 +1001,47 @@ export const MasterKalenderView: React.FC = () => {
               />
             </div>
 
-            <select
-              value={filterYear}
-              onChange={(e) => {
-                setFilterYear(e.target.value);
-                setCurrentPage(1);
-              }}
-              aria-label="Filter Tahun Masehi"
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Tahun</option>
-              {availableMasehiYears.map((yr) => (
-                <option key={yr} value={yr}>
-                  Tahun {yr}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={filterMonthMasehi}
-              onChange={(e) => {
-                setFilterMonthMasehi(e.target.value);
-                setCurrentPage(1);
-              }}
-              aria-label="Filter Bulan Masehi"
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Bln Masehi</option>
-              {MASEHI_MONTH_LABELS_ID.map((mName, idx) => (
-                <option key={mName} value={String(idx + 1).padStart(2, '0')}>
-                  {mName}
-                </option>
-              ))}
-            </select>
+            {(() => {
+              const fallbackYear = Number(availableMasehiYears[0]) || 2026;
+              const isAllPeriod = filterYear === 'all' && filterMonthMasehi === 'all';
+              const activeYr = filterYear === 'all' ? fallbackYear : Number(filterYear) || fallbackYear;
+              const range =
+                filterMonthMasehi === 'all'
+                  ? yearToRangeISO(activeYr)
+                  : monthYearToRangeISO(activeYr, Number(filterMonthMasehi) || 1);
+              const label = isAllPeriod
+                ? 'Semua Periode Masehi'
+                : filterMonthMasehi === 'all'
+                  ? `Semua Bulan · ${activeYr}`
+                  : filterYear === 'all'
+                    ? `${MASEHI_MONTH_LABELS_ID[(Number(filterMonthMasehi) || 1) - 1] ?? filterMonthMasehi} · Semua Tahun`
+                    : undefined;
+              return (
+                <SingleCalendarRangePicker
+                  startDate={range.startDate}
+                  endDate={range.endDate}
+                  displayLabel={label}
+                  extraActionLabel="Semua Periode"
+                  onExtraAction={() => {
+                    setFilterYear('all');
+                    setFilterMonthMasehi('all');
+                    setCurrentPage(1);
+                  }}
+                  onChangeRange={(startISO, endISO) => {
+                    const s = extractYearMonthFromISO(startISO);
+                    const e = extractYearMonthFromISO(endISO);
+                    setFilterYear(String(e.year));
+                    if (s.year === e.year && s.month === 1 && e.month === 12) {
+                      setFilterMonthMasehi('all');
+                    } else {
+                      setFilterMonthMasehi(String(e.month).padStart(2, '0'));
+                    }
+                    setCurrentPage(1);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             <select
               value={filterMonthHijri}

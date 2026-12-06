@@ -20,6 +20,11 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { getFirstSelectedBranchId } from '../../utils/branchFilter';
 import {
   MasterProductCachedPayload,
@@ -2293,15 +2298,22 @@ export const MasterView: React.FC = () => {
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <select
-                  value={monthlyTargetYear}
-                  onChange={(e) => setMonthlyTargetYear(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100"
-                >
-                  <option value="2026">Tahun 2026</option>
-                  <option value="2025">Tahun 2025</option>
-                  <option value="2027">Tahun 2027</option>
-                </select>
+                {(() => {
+                  const yrNum = Number(monthlyTargetYear) || 2026;
+                  const { startDate, endDate } = yearToRangeISO(yrNum);
+                  return (
+                    <SingleCalendarRangePicker
+                      startDate={startDate}
+                      endDate={endDate}
+                      displayLabel={`Tahun ${yrNum}`}
+                      onChangeRange={(_, endISO) => {
+                        const { year } = extractYearMonthFromISO(endISO);
+                        setMonthlyTargetYear(String(year));
+                      }}
+                      buttonClassName="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    />
+                  );
+                })()}
                 {canEditMaster && (
                   <button
                     type="button"

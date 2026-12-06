@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { useChatbot } from '../../context/ChatbotContext';
 import { useLanguage } from '../../context/LanguageContext';
 import { ERP_MODULES, MainModuleId, isModuleAccessible } from '../../data/erpNavigation';
 import { ModuleLauncherIcon } from '../common/ModuleIcons';
 
 export const MenuUtamaView: React.FC = () => {
   const { currentUser, openModule, isNavigating, pendingNavTarget } = useRetailStore();
+  const { totalChatbotBadgeCount } = useChatbot();
   const { t, tModule } = useLanguage();
   const [clickedModuleId, setClickedModuleId] = useState<MainModuleId | null>(null);
   const allowedMenus = currentUser?.permissions.allowedMenus ?? [];
@@ -23,7 +25,7 @@ export const MenuUtamaView: React.FC = () => {
 
   return (
     <div className="relative flex-1 min-h-[calc(100vh-52px)] w-full overflow-hidden flex flex-col justify-center bg-[#FAF6EF] dark:bg-[#0B1021]">
-      {/* Ultra-Clean Centered 7-Module Floating Launcher (No Card Boxes, No KPI Strip, No Right Sidebar) */}
+      {/* Ultra-Clean Centered 8-Module Floating Launcher (No Card Boxes, No KPI Strip, No Right Sidebar) */}
       <div className="relative z-10 w-full max-w-5xl mx-auto px-6 py-12 sm:py-16">
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-8 gap-y-10 sm:gap-x-12 sm:gap-y-12 place-items-center">
           {accessibleModules.map((mod) => {
@@ -31,6 +33,8 @@ export const MenuUtamaView: React.FC = () => {
             const isOpening =
               clickedModuleId === mod.id ||
               (isNavigating && pendingNavTarget?.moduleId === mod.id);
+            const badgeCount =
+              mod.id === 'customer-service' ? totalChatbotBadgeCount : 0;
 
             return (
               <button
@@ -45,6 +49,14 @@ export const MenuUtamaView: React.FC = () => {
               >
                 <div className="relative transition-transform duration-200 group-hover:scale-105">
                   <ModuleLauncherIcon moduleId={mod.id} className="w-20 h-20 sm:w-[88px] sm:h-[88px]" />
+                  {badgeCount > 0 && !isOpening && (
+                    <span
+                      className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-[11px] font-mono-num font-bold shadow-md ring-2 ring-[#FAF6EF] dark:ring-[#0B1021]"
+                      aria-label={`${badgeCount} unread messages`}
+                    >
+                      {badgeCount > 99 ? '99+' : badgeCount}
+                    </span>
+                  )}
                   {isOpening && (
                     <span
                       className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-white dark:bg-[#151C2C] border border-[#E6DCC6] dark:border-slate-700 shadow-md flex items-center justify-center"

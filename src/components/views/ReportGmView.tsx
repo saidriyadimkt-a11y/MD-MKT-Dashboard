@@ -22,6 +22,12 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  SingleCalendarRangePicker,
+  extractMonthsInRange,
+  monthYearToRangeISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { apiFetch } from '../../lib/apiClient';
 import { DisplayUnit } from '../../types/retail';
 import {
@@ -1795,99 +1801,44 @@ export const ReportGmView: React.FC = () => {
           {/* Period Selector (Tahun & Bulan) + First-Column Display Selector */}
           <div className="flex flex-wrap items-center gap-2.5">
             <TableRefreshButton size="xs" onRefresh={handleRefresh} />
-            {/* Tombol Periode (Tahun & Bulan) */}
+            {/* Tombol Periode (Kalender Terpadu) */}
             <div className="inline-flex items-center gap-1.5">
               <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
                 Periode:
               </span>
-              <div className="inline-flex items-center gap-1 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1">
-                <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 shrink-0" />
-                <select
-                  aria-label="Filter Tahun Detail GM%"
-                  value={effectiveDetailYear}
-                  onChange={(e) => setDetailYear(e.target.value)}
-                  className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-slate-100 focus:outline-none cursor-pointer pr-0.5"
-                >
-                  {availableDetailYears.map((yr) => (
-                    <option
-                      key={yr}
-                      value={yr}
-                      className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-100"
-                    >
-                      {yr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              {/* Multi-Month Checklist Dropdown */}
-              <div ref={monthPickerRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setMonthPickerOpen((v) => !v)}
-                  aria-haspopup="listbox"
-                  aria-expanded={monthPickerOpen}
-                  title={detailMonths
-                    .map((c) => GM_MONTH_OPTIONS.find((m) => m.code === c)?.full ?? c)
-                    .join(', ')}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 px-2.5 py-1 text-[11px] font-bold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap"
-                >
-                  <span>{detailMonthsButtonLabel}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 transition-transform ${
-                      monthPickerOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {monthPickerOpen && (
-                  <ExcelFilterPopover
-                    className="absolute right-0 top-full mt-1.5 z-50"
-                    widthClass="w-64"
-                    options={GM_MONTH_OPTIONS.map((m) => ({
-                      value: m.code,
-                      label: m.full,
-                      searchText: `${m.short} ${m.code}`,
-                    }))}
-                    selectedValues={detailMonths}
-                    headerSlot={({ draftSet, setDraftSet }) => (
-                      <div className="grid grid-cols-4 gap-1">
-                        {(
-                          [
-                            { id: 'Q1', codes: ['01', '02', '03'] },
-                            { id: 'Q2', codes: ['04', '05', '06'] },
-                            { id: 'Q3', codes: ['07', '08', '09'] },
-                            { id: 'Q4', codes: ['10', '11', '12'] },
-                          ] as const
-                        ).map((q) => {
-                          const activeQ =
-                            draftSet.size === 3 && q.codes.every((c) => draftSet.has(c));
-                          return (
-                            <button
-                              key={q.id}
-                              type="button"
-                              onClick={() => setDraftSet(new Set(q.codes))}
-                              className={`px-1.5 py-1 rounded text-[10px] font-bold transition-colors ${
-                                activeQ
-                                  ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
-                                  : 'bg-[#FAF5E4]/80 dark:bg-slate-800 text-[#7A6A22] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-700'
-                              }`}
-                            >
-                              {q.id}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                    onApply={(nextValues) => {
-                      if (nextValues.length > 0) {
-                        setDetailMonths([...nextValues].sort());
-                      }
-                      setMonthPickerOpen(false);
+              {(() => {
+                const yrNum = Number(effectiveDetailYear) || 2026;
+                const sortedM = [...detailMonths].sort();
+                const firstM = Number(sortedM[0]) || 1;
+                const lastM = Number(sortedM[sortedM.length - 1]) || firstM;
+                const range = isAllDetailMonthsSelected
+                  ? yearToRangeISO(yrNum)
+                  : {
+                      startDate: monthYearToRangeISO(yrNum, firstM).startDate,
+                      endDate: monthYearToRangeISO(yrNum, lastM).endDate,
+                    };
+                return (
+                  <SingleCalendarRangePicker
+                    startDate={range.startDate}
+                    endDate={range.endDate}
+                    displayLabel={
+                      isAllDetailMonthsSelected
+                        ? `Semua Bulan · ${yrNum}`
+                        : detailMonths.length > 1
+                          ? `${detailMonthsButtonLabel} · ${yrNum}`
+                          : undefined
+                    }
+                    extraActionLabel="Semua Bulan"
+                    onExtraAction={() => setDetailMonths([...ALL_GM_MONTH_CODES])}
+                    onChangeRange={(startISO, endISO) => {
+                      const { year, months } = extractMonthsInRange(startISO, endISO);
+                      setDetailYear(String(year));
+                      setDetailMonths(months);
                     }}
-                    onCancel={() => setMonthPickerOpen(false)}
+                    buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] px-2.5 py-1 text-[11px] font-bold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   />
-                )}
-              </div>
+                );
+              })()}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">

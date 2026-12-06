@@ -312,8 +312,8 @@ export function downloadBackupJsonFile(
 export async function hydrateBackupMetaFromApi(): Promise<void> {
   if (!isDbConnected()) return;
   const [metaRes, seqRes] = await Promise.all([
-    apiFetch<{ data?: LastBackupMeta | null }>('/api/reports/config/last_backup_meta'),
-    apiFetch<{ data?: BackupDailySeqRecord | null }>('/api/reports/config/backup_daily_seq'),
+    apiFetch<{ data?: LastBackupMeta | null }>('/api/reports/config/last_backup_meta', { silent: true }),
+    apiFetch<{ data?: BackupDailySeqRecord | null }>('/api/reports/config/backup_daily_seq', { silent: true }),
   ]);
   if (metaRes.ok && metaRes.data?.data && typeof metaRes.data.data.createdAtISO === 'string') {
     memoryLastBackupMeta = metaRes.data.data;

@@ -772,7 +772,8 @@ const IDB_KEY_MAP: Record<DmChannelKey, string> = {
 async function readChannelStore<T>(channel: DmChannelKey): Promise<DmChannelStore<T>> {
   if (isDbConnected()) {
     const res = await apiFetch<{ data: DmChannelStore<T> | null }>(
-      `/api/reports/config/${API_KEY_MAP[channel]}`
+      `/api/reports/config/${API_KEY_MAP[channel]}`,
+      { silent: true }
     );
     if (res.ok && res.data?.data && typeof res.data.data === 'object' && res.data.data.periods) {
       await idbSet(IDB_KEY_MAP[channel], res.data.data);

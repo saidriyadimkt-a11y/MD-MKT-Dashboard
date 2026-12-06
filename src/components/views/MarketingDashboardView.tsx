@@ -16,6 +16,11 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { globalLoading } from '../../utils/globalLoading';
 import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  monthYearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
+import {
   MONTHS_ID,
   SimulasiPromoPeriodData,
   buildDefaultPromoPeriodData,
@@ -122,7 +127,7 @@ export const MarketingDashboardView: React.FC = () => {
         setMemberInvoices(memberDs.invoices || []);
         setMemberCustomerCount(memberDs.customers?.length || 0);
         setProgress(98);
-      });
+      }, { background: !showToastOnDone });
       if (showToastOnDone) {
         pushToast(`Data Marketing Dashboard periode ${formatPeriodLabel(targetPeriod)} diperbarui.`);
       }
@@ -388,7 +393,7 @@ export const MarketingDashboardView: React.FC = () => {
 
   const quickAccessItems = [
     {
-      moduleId: 'promosi' as const,
+      moduleId: 'marketing' as const,
       nodeId: 'prm-kkp',
       title: 'Kertas Kerja Promo (KKP)',
       subtitle: `${promoSummary.programCount} program · ${promoSummary.itemCount} SKU disimulasikan`,
@@ -396,7 +401,7 @@ export const MarketingDashboardView: React.FC = () => {
       accent: 'text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50',
     },
     {
-      moduleId: 'promosi' as const,
+      moduleId: 'analytic-report' as const,
       nodeId: 'prm-report-promo',
       title: 'Report Promo',
       subtitle: 'Evaluasi detail sales per toko, mekanisme & item promo',
@@ -404,7 +409,7 @@ export const MarketingDashboardView: React.FC = () => {
       accent: 'text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50',
     },
     {
-      moduleId: 'crm' as const,
+      moduleId: 'marketing' as const,
       nodeId: 'crm-member',
       title: 'Membership',
       subtitle: `${formatIntId(memberSummary.activeMembers)} member aktif · RFM & loyalitas`,
@@ -412,7 +417,7 @@ export const MarketingDashboardView: React.FC = () => {
       accent: 'text-[#7A6A22] dark:text-indigo-400 bg-[#FAF5E4] dark:bg-indigo-950/50',
     },
     {
-      moduleId: 'crm' as const,
+      moduleId: 'marketing' as const,
       nodeId: 'crm-dm-meta',
       title: 'Meta (FB & IG)',
       subtitle: `${formatCompactNum(digitalMetrics.metaReach)} Reach · ${formatCompactNum(digitalMetrics.metaEng)} Engagement`,
@@ -420,7 +425,7 @@ export const MarketingDashboardView: React.FC = () => {
       accent: 'text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50',
     },
     {
-      moduleId: 'crm' as const,
+      moduleId: 'marketing' as const,
       nodeId: 'crm-dm-tiktok',
       title: 'TikTok',
       subtitle: `${formatCompactNum(digitalMetrics.ttViews)} Video Views · +${formatIntId(digitalMetrics.ttNewFollowers)} Followers`,
@@ -428,7 +433,7 @@ export const MarketingDashboardView: React.FC = () => {
       accent: 'text-rose-700 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50',
     },
     {
-      moduleId: 'crm' as const,
+      moduleId: 'marketing' as const,
       nodeId: 'crm-dm-google',
       title: 'Google (Search & Maps)',
       subtitle: `${formatIntId(digitalMetrics.gSearchClicks)} Search Clicks · ${formatIntId(digitalMetrics.gDirectionReq)} Rute Maps`,
@@ -451,31 +456,21 @@ export const MarketingDashboardView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Pilih Bulan"
-            value={selectedMonth}
-            onChange={(e) => setSelectedMonth(Number(e.target.value))}
-            className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-indigo-500/40"
-          >
-            {MONTHS_ID.map((m) => (
-              <option key={m.value} value={m.value}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Pilih Tahun"
-            value={selectedYear}
-            onChange={(e) => setSelectedYear(Number(e.target.value))}
-            className="h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-indigo-500/40"
-          >
-            {YEAR_OPTIONS.map((y) => (
-              <option key={y} value={y}>
-                {y}
-              </option>
-            ))}
-          </select>
+          {(() => {
+            const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+            return (
+              <SingleCalendarRangePicker
+                startDate={startDate}
+                endDate={endDate}
+                onChangeRange={(_, endISO) => {
+                  const { year, month } = extractYearMonthFromISO(endISO);
+                  setSelectedYear(year);
+                  setSelectedMonth(month);
+                }}
+                buttonClassName="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              />
+            );
+          })()}
 
           <button
             type="button"
@@ -679,7 +674,7 @@ export const MarketingDashboardView: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => selectNavNode('crm', 'crm-dm-google')}
+                onClick={() => selectNavNode('marketing', 'crm-dm-google')}
                 className="text-[11px] font-semibold text-[#7A6A22] hover:text-[#5C4E0E] dark:text-indigo-400 dark:hover:text-indigo-300 shrink-0 cursor-pointer"
               >
                 Detail →

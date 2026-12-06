@@ -288,7 +288,7 @@ export const DigitalMarketingGoogleView: React.FC = () => {
           m1,
           m2,
         };
-      });
+      }, { background: true });
 
       setPeriodData(result.curr);
       setComparePeriodsData({ ly: result.ly, m2: result.m2, m1: result.m1 });

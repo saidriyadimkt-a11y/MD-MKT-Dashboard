@@ -2414,29 +2414,22 @@ export const MarketplaceReportSalesView: React.FC = () => {
                 </select>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                    {isEn ? 'Start Date' : 'Tanggal Mulai'}
-                  </label>
-                  <input
-                    type="date"
-                    value={deleteStartISO}
-                    onChange={(e) => setDeleteStartISO(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 font-mono-num"
-                  />
-                </div>
-                <div>
-                  <label className="block font-bold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                    {isEn ? 'End Date' : 'Tanggal Akhir'}
-                  </label>
-                  <input
-                    type="date"
-                    value={deleteEndISO}
-                    onChange={(e) => setDeleteEndISO(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 font-mono-num"
-                  />
-                </div>
+              <div>
+                <label className="block font-bold text-[#5C4E0E] dark:text-slate-200 mb-1">
+                  {isEn ? 'Date Range to Delete' : 'Periode Tanggal yang Dihapus'}
+                </label>
+                <SingleCalendarRangePicker
+                  startDate={deleteStartISO}
+                  endDate={deleteEndISO}
+                  onChangeRange={(s, e) => {
+                    setDeleteStartISO(s);
+                    setDeleteEndISO(e);
+                  }}
+                  align="left"
+                  locale={isEn ? 'en' : 'id'}
+                  wrapperClassName="w-full"
+                  buttonClassName="w-full inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 font-mono-num transition-colors cursor-pointer"
+                />
               </div>
 
               <div className="pt-2 border-t border-[#EFE9D4] dark:border-slate-800 flex items-center justify-between">

@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Menu,
-  Calendar,
   Store,
   Settings,
   LogOut,
@@ -29,12 +28,11 @@ import {
   parseSelectedBranchIds,
 } from '../../utils/branchFilter';
 import { hydrateTagProductRulesFromApi } from '../../utils/tagProductRules';
-import { globalLoading } from '../../utils/globalLoading';
+import { globalLoading, GlobalLoaderMode } from '../../utils/globalLoading';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { useMasterCache } from '../../context/MasterCacheContext';
 import { useChatbot } from '../../context/ChatbotContext';
 import { useLanguage } from '../../context/LanguageContext';
-import { DateRangePreset } from '../../types/retail';
 import { AvatarThumb } from '../common/ProductThumb';
 import { MANAGER_AVATAR_PATH } from '../../data/seedData';
 import {
@@ -87,12 +85,12 @@ export const TopBar: React.FC<TopBarProps> = ({
     getRoleLabel,
     logoutAppUser,
     filters,
+    dateBounds,
     settings,
     calendarComparisonMode,
     setCalendarComparisonMode,
     updateSettings,
     setSelectedBranchId,
-    setDateRangePreset,
     setCustomDateRange,
     setActiveMenu,
     openModule,
@@ -112,9 +110,15 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [switcherExpandedIds, setSwitcherExpandedIds] = useState<Set<string>>(() => new Set());
   const [alertsOpen, setAlertsOpen] = useState(false);
   const [branchMenuOpen, setBranchMenuOpen] = useState(false);
-  const [autoOpenCalendar, setAutoOpenCalendar] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isGlobalRefreshing, setIsGlobalRefreshing] = useState(false);
+  const [loaderMode, setLoaderMode] = useState<GlobalLoaderMode>(() => globalLoading.getMode());
+
+  useEffect(() => {
+    return globalLoading.subscribe((snap) => {
+      setLoaderMode(snap.mode);
+    });
+  }, []);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const alertsRef = useRef<HTMLDivElement | null>(null);
@@ -298,13 +302,6 @@ export const TopBar: React.FC<TopBarProps> = ({
       pushToast(language === 'en' ? 'Dashboard data refreshed' : 'Data dashboard diperbarui');
     } finally {
       window.setTimeout(() => setIsGlobalRefreshing(false), 260);
-    }
-  };
-
-  const handlePresetChange = (nextPreset: DateRangePreset) => {
-    setDateRangePreset(nextPreset);
-    if (nextPreset === 'custom') {
-      setAutoOpenCalendar(true);
     }
   };
 
@@ -637,31 +634,13 @@ export const TopBar: React.FC<TopBarProps> = ({
                 )}
               </div>
 
-              {/* Date Range Preset Selector */}
-              <div className="relative flex items-center">
-                <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 pointer-events-none" />
-                <select
-                  value={filters.dateRangePreset}
-                  onChange={(e) => handlePresetChange(e.target.value as DateRangePreset)}
-                  aria-label="Date Range"
-                  className="pl-7 pr-6 py-1 text-xs font-medium rounded-lg border border-[#C9C09D] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-[#F9A602]/30 cursor-pointer whitespace-nowrap"
-                >
-                  <option value="7d">{t('days7')}</option>
-                  <option value="30d">{t('days30')}</option>
-                  <option value="6m">{t('months6')}</option>
-                  <option value="custom">{t('customDate')}</option>
-                </select>
-              </div>
-
-              {filters.dateRangePreset === 'custom' && (
-                <SingleCalendarRangePicker
-                  startDate={filters.customStartDate}
-                  endDate={filters.customEndDate}
-                  onChangeRange={(s, e) => setCustomDateRange(s, e)}
-                  autoOpen={autoOpenCalendar}
-                  onAutoOpenHandled={() => setAutoOpenCalendar(false)}
-                />
-              )}
+              {/* Unified Period Calendar Range Picker */}
+              <SingleCalendarRangePicker
+                startDate={dateBounds.startISO}
+                endDate={dateBounds.endISO}
+                onChangeRange={(s, e) => setCustomDateRange(s, e)}
+                locale={language === 'en' ? 'en' : 'id'}
+              />
 
               {/* Global LY Basis Switch: Masehi / Hijriyah */}
               <div
@@ -780,7 +759,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       type="button"
                       onClick={() => {
                         setAlertsOpen(false);
-                        selectNavNode('crm', 'crm-cs-chatbot-wa');
+                        selectNavNode('customer-service', 'crm-cs-chatbot-wa');
                       }}
                       className="w-full text-left flex items-start gap-2.5 p-2.5 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-800/60 hover:bg-rose-100/70 dark:hover:bg-rose-950/50 transition-colors"
                     >
@@ -801,7 +780,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       type="button"
                       onClick={() => {
                         setAlertsOpen(false);
-                        selectNavNode('analytic-report', 'ar-inventory');
+                        selectNavNode('analytic-report', 'ar-inventory-stock');
                       }}
                       className="w-full text-left flex items-start gap-2.5 p-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/60 hover:bg-amber-100/70 dark:hover:bg-amber-950/50 transition-colors"
                     >
@@ -1003,6 +982,46 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
 
                 <div className="p-1.5 space-y-1">
+                  {/* Opsi Mode Loader: Hanya Saat Klik vs Selalu di Balik Layar */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next: GlobalLoaderMode =
+                        loaderMode === 'background' ? 'click-only' : 'background';
+                      globalLoading.setMode(next);
+                      pushToast(
+                        next === 'background'
+                          ? 'Mode Loader di Balik Layar aktif — proses berjalan tanpa popup layar penuh'
+                          : 'Mode Loader Hanya Saat Klik aktif'
+                      );
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-left hover:bg-[#FAF6EF] dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#3B2314] dark:text-slate-200">
+                        Loader di Balik Layar
+                      </div>
+                      <div className="text-[10px] text-[#7A6A22] dark:text-slate-400 leading-tight mt-0.5">
+                        {loaderMode === 'background'
+                          ? 'Aktif: tanpa popup penuh'
+                          : 'Standar: hanya saat klik proses'}
+                      </div>
+                    </div>
+                    <span
+                      className={`inline-flex items-center w-9 h-5 rounded-full p-0.5 transition-colors shrink-0 ${
+                        loaderMode === 'background'
+                          ? 'bg-emerald-600'
+                          : 'bg-[#D6CCB0] dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`w-4 h-4 rounded-full bg-white shadow-xs transition-transform ${
+                          loaderMode === 'background' ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
                   {canOpenSeting && (
                     <button
                       type="button"

@@ -7,12 +7,18 @@ interface SingleCalendarRangePickerProps {
   startDate: string;
   endDate: string;
   onChangeRange: (startISO: string, endISO: string) => void;
+  mode?: 'range' | 'single';
   autoOpen?: boolean;
   onAutoOpenHandled?: () => void;
   prefixLabel?: string;
+  displayLabel?: string;
   align?: 'left' | 'right';
   buttonClassName?: string;
+  wrapperClassName?: string;
   locale?: 'id' | 'en';
+  showFullMonthButton?: boolean;
+  extraActionLabel?: string;
+  onExtraAction?: () => void;
 }
 
 const MONTHS_ID = [
@@ -97,17 +103,70 @@ function getDaysInMonth(year: number, month0: number): number {
   return new Date(Date.UTC(year, month0 + 1, 0)).getUTCDate();
 }
 
+export function monthYearToRangeISO(year: number, month1Based: number): { startDate: string; endDate: string } {
+  const safeYear = Number.isFinite(year) && year >= 2000 && year <= 2100 ? Math.trunc(year) : 2026;
+  const safeMonth = Math.min(12, Math.max(1, Math.trunc(month1Based || 1)));
+  const total = getDaysInMonth(safeYear, safeMonth - 1);
+  return {
+    startDate: toISODate(safeYear, safeMonth - 1, 1),
+    endDate: toISODate(safeYear, safeMonth - 1, total),
+  };
+}
+
+export function yearToRangeISO(year: number): { startDate: string; endDate: string } {
+  const safeYear = Number.isFinite(year) && year >= 2000 && year <= 2100 ? Math.trunc(year) : 2026;
+  return {
+    startDate: `${safeYear}-01-01`,
+    endDate: `${safeYear}-12-31`,
+  };
+}
+
+export function extractYearMonthFromISO(iso: string): { year: number; month: number } {
+  const m = /^(\d{4})-(\d{2})/.exec(iso || '');
+  if (!m) {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  }
+  return {
+    year: Number(m[1]) || 2026,
+    month: Math.min(12, Math.max(1, Number(m[2]) || 1)),
+  };
+}
+
+export function extractMonthsInRange(startISO: string, endISO: string): { year: number; months: string[] } {
+  const s = extractYearMonthFromISO(startISO);
+  const e = extractYearMonthFromISO(endISO);
+  const targetYear = e.year;
+  const startM = s.year === targetYear ? s.month : 1;
+  const endM = e.month;
+  const lo = Math.min(startM, endM);
+  const hi = Math.max(startM, endM);
+  const months: string[] = [];
+  for (let m = lo; m <= hi; m++) {
+    months.push(String(m).padStart(2, '0'));
+  }
+  return { year: targetYear, months: months.length > 0 ? months : [String(e.month).padStart(2, '0')] };
+}
+
 export const SingleCalendarRangePicker: React.FC<SingleCalendarRangePickerProps> = ({
   startDate,
   endDate,
   onChangeRange,
+  mode = 'range',
   autoOpen = false,
   onAutoOpenHandled,
   prefixLabel,
+  displayLabel,
   align = 'right',
   buttonClassName,
+  wrapperClassName,
   locale = 'id',
+  showFullMonthButton,
+  extraActionLabel,
+  onExtraAction,
 }) => {
+  const isSingleMode = mode === 'single';
+  const shouldShowFullMonth = showFullMonthButton ?? !isSingleMode;
   const isEn = locale === 'en';
   const monthsList = isEn ? MONTHS_EN : MONTHS_ID;
   const weekdaysList = isEn ? WEEKDAYS_EN : WEEKDAYS_ID;
@@ -250,6 +309,14 @@ export const SingleCalendarRangePicker: React.FC<SingleCalendarRangePickerProps>
   };
 
   const handleDayClick = (iso: string) => {
+    if (isSingleMode) {
+      setDraftStart(iso);
+      setDraftEnd(iso);
+      onChangeRange(iso, iso);
+      setOpen(false);
+      return;
+    }
+
     // Either starting fresh or restarting when a full range is already picked
     if (!draftStart || (draftStart && draftEnd)) {
       setDraftStart(iso);
@@ -353,7 +420,11 @@ export const SingleCalendarRangePicker: React.FC<SingleCalendarRangePickerProps>
 
             {/* Prompt Status */}
             <div className="text-[11px] text-center text-slate-500 dark:text-slate-400">
-              {draftStart && !draftEnd ? (
+              {isSingleMode ? (
+                <span>
+                  {isEn ? 'Click a date on the calendar' : 'Klik tanggal pada kalender'}
+                </span>
+              ) : draftStart && !draftEnd ? (
                 <span>
                   {isEn ? 'Start:' : 'Awal:'}{' '}
                   <strong className="text-[#3B2314] dark:text-[#F9A602] font-mono-num">
@@ -418,13 +489,29 @@ export const SingleCalendarRangePicker: React.FC<SingleCalendarRangePickerProps>
 
             {/* Footer Quick Actions */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-              <button
-                type="button"
-                onClick={handleSelectFullMonth}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 font-semibold cursor-pointer"
-              >
-                {isEn ? 'Select Full Month' : 'Pilih 1 Bulan Penuh'}
-              </button>
+              <div className="flex items-center gap-1.5">
+                {shouldShowFullMonth && (
+                  <button
+                    type="button"
+                    onClick={handleSelectFullMonth}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 font-semibold cursor-pointer"
+                  >
+                    {isEn ? 'Select Full Month' : 'Pilih 1 Bulan Penuh'}
+                  </button>
+                )}
+                {extraActionLabel && onExtraAction && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExtraAction();
+                      setOpen(false);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 font-semibold cursor-pointer"
+                  >
+                    {extraActionLabel}
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => {
@@ -442,13 +529,23 @@ export const SingleCalendarRangePicker: React.FC<SingleCalendarRangePickerProps>
         )
       : null;
 
+  const resolvedLabel =
+    displayLabel ??
+    (isSingleMode
+      ? formatShortYearDate(startDate, locale)
+      : `${formatShortYearDate(startDate, locale)} – ${formatShortYearDate(endDate, locale)}`);
+
+  const resolvedTitle = isSingleMode
+    ? formatDateID(startDate)
+    : `${formatDateID(startDate)} — ${formatDateID(endDate)}`;
+
   return (
-    <div ref={containerRef} className="relative inline-flex">
+    <div ref={containerRef} className={`relative inline-flex ${wrapperClassName ?? ''}`}>
       <button
         ref={triggerRef}
         type="button"
         onClick={handleToggleOpen}
-        title={`${formatDateID(startDate)} — ${formatDateID(endDate)}`}
+        title={resolvedTitle}
         className={`${triggerClasses} ${open ? 'border-[#7A6A22] dark:border-[#F9A602]' : ''}`}
         aria-label={isEn ? 'Select Date Range' : 'Pilih Rentang Tanggal Periode'}
         aria-expanded={open}
@@ -459,11 +556,9 @@ export const SingleCalendarRangePicker: React.FC<SingleCalendarRangePickerProps>
             {prefixLabel}
           </span>
         )}
-        <span className="font-mono-num">
-          {formatShortYearDate(startDate, locale)} – {formatShortYearDate(endDate, locale)}
-        </span>
+        <span className="font-mono-num truncate">{resolvedLabel}</span>
         <ChevronDown
-          className={`w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 transition-transform shrink-0 ${
+          className={`w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 transition-transform shrink-0 ml-auto ${
             open ? 'rotate-180' : ''
           }`}
         />

@@ -37,18 +37,20 @@ import {
   ClipboardList,
   Ticket,
   CalendarDays,
+  CalendarX,
   FileText,
   Activity,
   ShieldCheck,
   Layers,
   Presentation,
+  Gauge,
 } from 'lucide-react';
 import { ImportKind, MenuKey } from '../types/retail';
 
 export type MainModuleId =
   | 'inventory'
-  | 'crm'
-  | 'promosi'
+  | 'marketing'
+  | 'customer-service'
   | 'target'
   | 'master'
   | 'marketplace'
@@ -67,12 +69,15 @@ export type ChatbotChannelKey = 'whatsapp' | 'instagram' | 'facebook' | 'tiktok'
 
 export type TargetChannel = 'store' | 'marketplace';
 
+export type ReportStockTab = 'overview' | 'oos' | 'dsi';
+
 export interface ErpNavNode {
   id: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
   targetMenu?: Exclude<MenuKey, 'menu-utama'>;
   targetChannel?: TargetChannel;
+  stockTab?: ReportStockTab;
   masterTab?: 'produk' | 'cabang' | 'target' | 'import';
   masterScope?: MasterScope;
   masterDatasetKind?: MasterDatasetKind;
@@ -139,46 +144,53 @@ export const ERP_MODULES: ErpModuleConfig[] = [
     ],
   },
   {
-    id: 'crm',
-    title: 'CRM',
-    subtitle: 'Membership, Digital Marketing, Event, Program & CS',
-    icon: Users,
+    id: 'marketing',
+    title: 'Marketing',
+    subtitle: 'CRM (Digital Marketing & Membership), Event, Program & Promosi',
+    icon: Megaphone,
     nodes: [
       {
-        id: 'crm-membership',
-        label: 'Membership',
+        id: 'mkt-crm',
+        label: 'CRM',
         icon: Users,
         children: [
           {
-            id: 'crm-member',
-            label: 'Member',
-            icon: UserCheck,
-            targetMenu: 'report-member',
+            id: 'crm-digital-marketing',
+            label: 'Digital Marketing',
+            icon: Globe,
+            children: [
+              {
+                id: 'crm-dm-meta',
+                label: 'Meta',
+                icon: Share2,
+                targetMenu: 'dm-meta',
+              },
+              {
+                id: 'crm-dm-tiktok',
+                label: 'Tiktok',
+                icon: PlaySquare,
+                targetMenu: 'dm-tiktok',
+              },
+              {
+                id: 'crm-dm-google',
+                label: 'Google',
+                icon: MapPin,
+                targetMenu: 'dm-google',
+              },
+            ],
           },
-        ],
-      },
-      {
-        id: 'crm-digital-marketing',
-        label: 'Digital Marketing',
-        icon: Globe,
-        children: [
           {
-            id: 'crm-dm-meta',
-            label: 'Meta',
-            icon: Share2,
-            targetMenu: 'dm-meta',
-          },
-          {
-            id: 'crm-dm-tiktok',
-            label: 'Tiktok',
-            icon: PlaySquare,
-            targetMenu: 'dm-tiktok',
-          },
-          {
-            id: 'crm-dm-google',
-            label: 'Google',
-            icon: MapPin,
-            targetMenu: 'dm-google',
+            id: 'crm-membership',
+            label: 'Membership',
+            icon: Users,
+            children: [
+              {
+                id: 'crm-member',
+                label: 'Member',
+                icon: UserCheck,
+                targetMenu: 'report-member',
+              },
+            ],
           },
         ],
       },
@@ -232,82 +244,76 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         ],
       },
       {
-        id: 'crm-cs',
-        label: 'Customer Service',
-        icon: Headphones,
+        id: 'mkt-promosi',
+        label: 'Promosi',
+        icon: Megaphone,
         children: [
           {
-            id: 'crm-cs-overview',
-            label: 'Overview & Report',
-            icon: BarChart3,
-            placeholderDescription:
-              'Ringkasan SLA layanan pelanggan, volume interaksi per kanal, dan evaluasi kepuasan pelanggan.',
-          },
-          {
-            id: 'crm-cs-chatbot',
-            label: 'Chatbot',
-            icon: Bot,
-            children: [
-              {
-                id: 'crm-cs-chatbot-wa',
-                label: 'Whatsapp',
-                icon: MessageCircle,
-                chatbotChannel: 'whatsapp',
-              },
-              {
-                id: 'crm-cs-chatbot-ig',
-                label: 'Instagram',
-                icon: Instagram,
-                chatbotChannel: 'instagram',
-              },
-              {
-                id: 'crm-cs-chatbot-fb',
-                label: 'Facebook',
-                icon: Facebook,
-                chatbotChannel: 'facebook',
-              },
-              {
-                id: 'crm-cs-chatbot-tt',
-                label: 'Tiktok',
-                icon: PlaySquare,
-                chatbotChannel: 'tiktok',
-              },
-              {
-                id: 'crm-cs-chatbot-setting',
-                label: 'Setting',
-                icon: Settings2,
-                isChatbotSettings: true,
-              },
-            ],
-          },
-          {
-            id: 'crm-cs-tickets',
-            label: 'Tiket & Eskalasi CS',
-            icon: Ticket,
-            placeholderDescription:
-              'Antrean tiket komplain pelanggan, eskalasi dari chatbot AI, dan pelacakan penyelesaian CS.',
+            id: 'prm-kkp',
+            label: 'Kertas Kerja Promo (KKP)',
+            icon: Calculator,
+            targetMenu: 'simulasi-promo',
           },
         ],
       },
     ],
   },
   {
-    id: 'promosi',
-    title: 'Promosi',
-    subtitle: 'Report Promo & Kertas Kerja Promo (KKP)',
-    icon: Megaphone,
+    id: 'customer-service',
+    title: 'Customer Service',
+    subtitle: 'Chatbot, Overview & Report, serta Tiket & Eskalasi CS',
+    icon: Headphones,
     nodes: [
       {
-        id: 'prm-report-promo',
-        label: 'Report Promo',
-        icon: FileSpreadsheet,
-        targetMenu: 'report-promo',
+        id: 'crm-cs-chatbot',
+        label: 'Chatbot',
+        icon: Bot,
+        children: [
+          {
+            id: 'crm-cs-chatbot-wa',
+            label: 'Whatsapp',
+            icon: MessageCircle,
+            chatbotChannel: 'whatsapp',
+          },
+          {
+            id: 'crm-cs-chatbot-ig',
+            label: 'Instagram',
+            icon: Instagram,
+            chatbotChannel: 'instagram',
+          },
+          {
+            id: 'crm-cs-chatbot-fb',
+            label: 'Facebook',
+            icon: Facebook,
+            chatbotChannel: 'facebook',
+          },
+          {
+            id: 'crm-cs-chatbot-tt',
+            label: 'Tiktok',
+            icon: PlaySquare,
+            chatbotChannel: 'tiktok',
+          },
+          {
+            id: 'crm-cs-chatbot-setting',
+            label: 'Setting',
+            icon: Settings2,
+            isChatbotSettings: true,
+          },
+        ],
       },
       {
-        id: 'prm-kkp',
-        label: 'Kertas Kerja Promo (KKP)',
-        icon: Calculator,
-        targetMenu: 'simulasi-promo',
+        id: 'crm-cs-overview',
+        label: 'Overview & Report',
+        icon: BarChart3,
+        placeholderDescription:
+          'Ringkasan SLA layanan pelanggan, volume interaksi per kanal, dan evaluasi kepuasan pelanggan.',
+      },
+      {
+        id: 'crm-cs-tickets',
+        label: 'Tiket & Eskalasi CS',
+        icon: Ticket,
+        placeholderDescription:
+          'Antrean tiket komplain pelanggan, eskalasi dari chatbot AI, dan pelacakan penyelesaian CS.',
       },
     ],
   },
@@ -528,10 +534,38 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         targetMenu: 'report-gm',
       },
       {
+        id: 'prm-report-promo',
+        label: 'Report Promo',
+        icon: FileSpreadsheet,
+        targetMenu: 'report-promo',
+      },
+      {
         id: 'ar-inventory',
         label: 'Inventory',
         icon: Boxes,
-        targetMenu: 'report-stok',
+        children: [
+          {
+            id: 'ar-inventory-oos',
+            label: 'OOS',
+            icon: CalendarX,
+            targetMenu: 'report-stok',
+            stockTab: 'oos',
+          },
+          {
+            id: 'ar-inventory-dsi',
+            label: 'DSI',
+            icon: Gauge,
+            targetMenu: 'report-stok',
+            stockTab: 'dsi',
+          },
+          {
+            id: 'ar-inventory-stock',
+            label: 'Stock dan Nilai Persediaan',
+            icon: Boxes,
+            targetMenu: 'report-stok',
+            stockTab: 'overview',
+          },
+        ],
       },
       {
         id: 'ar-monthly-pptx',
@@ -551,8 +585,8 @@ export const ERP_MODULES: ErpModuleConfig[] = [
 
 export const ERP_MODULE_MAP: Record<MainModuleId, ErpModuleConfig> = {
   inventory: ERP_MODULES[0],
-  crm: ERP_MODULES[1],
-  promosi: ERP_MODULES[2],
+  marketing: ERP_MODULES[1],
+  'customer-service': ERP_MODULES[2],
   target: ERP_MODULES[3],
   master: ERP_MODULES[4],
   marketplace: ERP_MODULES[5],
@@ -768,7 +802,8 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
   'rpt-sales-performance': ['ar-sales-perform'],
   'rpt-daily-sales': ['ar-daily-sales'],
   'rpt-report-gm': ['ar-gm'],
-  'rpt-inventory': ['ar-inventory', 'inv-mino-pkm'],
+  'rpt-inventory': ['ar-inventory-oos', 'ar-inventory-dsi', 'ar-inventory-stock', 'inv-mino-pkm'],
+  'ar-inventory': ['ar-inventory-oos', 'ar-inventory-dsi', 'ar-inventory-stock'],
   'rpt-ai-analisa': ['ar-ai-analytic'],
   'rpt-ai-analisis': ['ar-ai-analytic'],
 };
@@ -809,9 +844,16 @@ export function getEffectiveAllowedNavSet(permissions?: {
       out.add('ar-gm');
     }
     if (allowedMenus.includes('report-stok')) {
-      out.add('ar-inventory');
+      out.add('ar-inventory-oos');
+      out.add('ar-inventory-dsi');
+      out.add('ar-inventory-stock');
       out.add('inv-mino-pkm');
     }
+    const hasAnyArInventory =
+      out.has('ar-inventory') ||
+      out.has('ar-inventory-oos') ||
+      out.has('ar-inventory-dsi') ||
+      out.has('ar-inventory-stock');
     if (
       allowedMenus.includes('inv-product-view') ||
       allowedMenus.includes('inv-po-jwp') ||
@@ -822,7 +864,7 @@ export function getEffectiveAllowedNavSet(permissions?: {
       allowedMenus.includes('sales-perform') ||
       allowedMenus.includes('seting') ||
       out.has('inv-mino-pkm') ||
-      out.has('ar-inventory')
+      hasAnyArInventory
     ) {
       out.add('inv-product-view');
       out.add('inv-po-jwp');
@@ -836,7 +878,7 @@ export function getEffectiveAllowedNavSet(permissions?: {
       allowedMenus.includes('report-stok') ||
       allowedMenus.includes('seting') ||
       out.has('ar-sales-perform') ||
-      out.has('ar-inventory')
+      hasAnyArInventory
     ) {
       out.add('ar-monthly-pptx');
     }

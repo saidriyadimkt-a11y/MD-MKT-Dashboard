@@ -17,6 +17,11 @@ import {
 import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  SingleCalendarRangePicker,
+  extractYearMonthFromISO,
+  yearToRangeISO,
+} from '../common/SingleCalendarRangePicker';
 import { Branch, DisplayUnit } from '../../types/retail';
 import { buildCanonicalDailyPerfRecords } from '../../utils/salesDedup';
 import {
@@ -1331,28 +1336,24 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
         {/* Filter Bar: Year-Only Period + Display Unit Toggle */}
         <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            {/* Periode Tahun (Tahun saja tanpa bulan) */}
-            <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700">
-              <Calendar className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-              <span className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                Periode Tahun:
-              </span>
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                className="bg-transparent font-mono-num text-xs font-bold text-[#5C4E0E] dark:text-white outline-none cursor-pointer pr-1"
-              >
-                {AVAILABLE_YEARS.map((y) => (
-                  <option
-                    key={y}
-                    value={y}
-                    className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
-                  >
-                    {y} (Budget {y} vs Actual {y - 1})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Periode Tahun (Kalender Terpadu) */}
+            {(() => {
+              const { startDate, endDate } = yearToRangeISO(selectedYear);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  align="left"
+                  prefixLabel="Periode Tahun:"
+                  displayLabel={`${selectedYear} (Budget ${selectedYear} vs Actual ${selectedYear - 1})`}
+                  onChangeRange={(_, endISO) => {
+                    const { year } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                  }}
+                  buttonClassName="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-bold text-[#5C4E0E] dark:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
             {/* Pilihan Tampilan Angka: Penuh | Jutaan | Milyar */}
             <div className="inline-flex items-center gap-2">
