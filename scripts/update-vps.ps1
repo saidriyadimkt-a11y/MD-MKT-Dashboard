@@ -180,7 +180,7 @@ Write-Step "3/3" "Menjalankan update & build di VPS ($VpsHost)..."
 Write-Host "  (Jika diminta password root VPS, ketik password lalu tekan Enter)" -ForegroundColor Yellow
 Write-Host ""
 
-$remoteCmd = "cd $VpsDir && PREV=`$(git rev-parse HEAD) && git pull && (git diff --name-only `$PREV HEAD | grep -qx package.json && npm install || true) && npm run build && pm2 restart $Pm2App && pm2 status $Pm2App"
+$remoteCmd = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:`$PATH && (test -s /root/.nvm/nvm.sh && . /root/.nvm/nvm.sh || true) && cd $VpsDir && git log -1 --oneline && PREV=`$(git rev-parse HEAD) && git pull origin main && git log -1 --oneline && (git diff --name-only `$PREV HEAD | grep -qx package.json && npm install || true) && npm run build && ls -lh dist/index.html && pm2 restart $Pm2App && pm2 status $Pm2App"
 
 & ssh -t -o ServerAliveInterval=15 -o ServerAliveCountMax=4 $VpsHost $remoteCmd
 
