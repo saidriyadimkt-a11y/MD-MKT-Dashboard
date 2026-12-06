@@ -174,20 +174,101 @@ if ($needsDesktopPush) {
 }
 
 # ------------------------------------------------------------------------------
-# STEP 3: Pull, Build & Restart PM2 di VPS
+# STEP 3: Pull, Build & Restart PM2 di VPS (dukung SSH Key otomatis)
 # ------------------------------------------------------------------------------
 Write-Step "3/3" "Menjalankan update & build di VPS ($VpsHost)..."
-Write-Host "  (Jika diminta password root VPS, ketik password lalu tekan Enter)" -ForegroundColor Yellow
-Write-Host ""
+
+$localCfgDir = Join-Path $env:LOCALAPPDATA 'MD-MKT-Dashboard'
+$savedKeyFile = Join-Path $localCfgDir 'vps-key-path.txt'
+
+function Find-CandidateSshKeys {
+    $found = @()
+    $searchDirs = @(
+        (Join-Path $env:USERPROFILE '.ssh'),
+        'D:\APLIKASI',
+        $SourceDir,
+        (Join-Path $env:USERPROFILE 'Desktop'),
+        (Join-Path $env:USERPROFILE 'Downloads')
+    )
+    foreach ($dir in $searchDirs) {
+        if (-not (Test-Path $dir)) { continue }
+        $items = Get-ChildItem -Path $dir -File -ErrorAction SilentlyContinue | Where-Object {
+            ($_.Extension -in '.pem', '.key', '.ppk') -or
+            ($_.Name -match '^id_(ed25519|rsa|ecdsa)$')
+        }
+        foreach ($it in $items) {
+            if ($it.Extension -ne '.ppk') {
+                $found += $it.FullName
+            }
+        }
+    }
+    return ($found | Select-Object -Unique)
+}
+
+$sshKeyPath = ''
+if (Test-Path $savedKeyFile) {
+    $candidate = (Get-Content -Path $savedKeyFile -Raw -ErrorAction SilentlyContinue)
+    if ($candidate) {
+        $candidate = $candidate.Trim().Trim('"')
+        if (Test-Path $candidate) { $sshKeyPath = $candidate }
+    }
+}
+
+if (-not $sshKeyPath) {
+    $candidates = @(Find-CandidateSshKeys)
+    if ($candidates.Count -eq 1) {
+        $sshKeyPath = $candidates[0]
+        Write-Host "  -> SSH Key terdeteksi otomatis: $sshKeyPath" -ForegroundColor Gray
+    } elseif ($candidates.Count -gt 1) {
+        Write-Host "  Ditemukan beberapa file SSH Key di komputer Anda:" -ForegroundColor Yellow
+        for ($i = 0; $i -lt $candidates.Count; $i++) {
+            Write-Host "    [$($i + 1)] $($candidates[$i])" -ForegroundColor White
+        }
+        $pick = Read-Host "  Pilih nomor key untuk VPS (atau tekan Enter untuk ketik/drag path lain)"
+        $idx = 0
+        if ([int]::TryParse($pick, [ref]$idx) -and $idx -ge 1 -and $idx -le $candidates.Count) {
+            $sshKeyPath = $candidates[$idx - 1]
+        }
+    }
+}
 
 $remoteCmd = "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:`$PATH && (test -s /root/.nvm/nvm.sh && . /root/.nvm/nvm.sh || true) && cd $VpsDir && git log -1 --oneline && PREV=`$(git rev-parse HEAD) && git pull origin main && git log -1 --oneline && (git diff --name-only `$PREV HEAD | grep -qx package.json && npm install || true) && npm run build && ls -lh dist/index.html && pm2 restart $Pm2App && pm2 status $Pm2App"
 
-& ssh -t -o ServerAliveInterval=15 -o ServerAliveCountMax=4 $VpsHost $remoteCmd
+function Invoke-VpsSsh($keyPath) {
+    $sshArgs = @('-t', '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=4')
+    if ($keyPath -and (Test-Path $keyPath)) {
+        $sshArgs += @('-i', $keyPath)
+    }
+    $sshArgs += @($VpsHost, $remoteCmd)
+    & ssh @sshArgs
+    return $LASTEXITCODE
+}
 
-if ($LASTEXITCODE -ne 0) {
+$sshExit = Invoke-VpsSsh $sshKeyPath
+
+if ($sshExit -ne 0) {
     Write-Host ""
-    Write-Host "[ERROR] Update di VPS gagal (exit code: $LASTEXITCODE)." -ForegroundColor Red
-    Write-Host "Pastikan koneksi internet & password SSH VPS benar, lalu jalankan ulang." -ForegroundColor Yellow
+    Write-Host "  [INFO] Koneksi SSH ditolak (VPS membutuhkan file SSH Private Key, misal .pem / id_rsa / id_ed25519)." -ForegroundColor Yellow
+    Write-Host "  Silakan DRAG & DROP file SSH Key VPS Anda ke jendela ini (atau paste lokasinya), lalu tekan ENTER." -ForegroundColor White
+    $inputKey = Read-Host "  Path file SSH Key (kosongkan untuk batal)"
+    $inputKey = if ($inputKey) { $inputKey.Trim().Trim('"').Trim("'") } else { '' }
+    if ($inputKey -and (Test-Path $inputKey)) {
+        if (-not (Test-Path $localCfgDir)) { New-Item -ItemType Directory -Path $localCfgDir -Force | Out-Null }
+        Set-Content -Path $savedKeyFile -Value $inputKey -Encoding UTF8
+        Write-Host "  [OK] Lokasi SSH Key disimpan lokal untuk pemakaian berikutnya." -ForegroundColor Green
+        $sshExit = Invoke-VpsSsh $inputKey
+    }
+}
+
+if ($sshExit -eq 0 -and $sshKeyPath) {
+    if (-not (Test-Path $localCfgDir)) { New-Item -ItemType Directory -Path $localCfgDir -Force | Out-Null }
+    Set-Content -Path $savedKeyFile -Value $sshKeyPath -Encoding UTF8
+}
+
+if ($sshExit -ne 0) {
+    Write-Host ""
+    Write-Host "[ERROR] Update di VPS gagal (exit code: $sshExit)." -ForegroundColor Red
+    Write-Host "Jika Anda biasanya login VPS pakai file key (.pem/.key) atau port khusus, silakan beri tahu format perintah ssh Anda." -ForegroundColor Yellow
     exit 1
 }
 
