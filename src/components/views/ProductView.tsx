@@ -37,6 +37,7 @@ import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopo
 import {
   MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
   MasterWholesalePriceStore,
+  WHOLESALE_CONFIG_UPDATED_EVENT,
   WHOLESALE_RULE_LEVEL_LABELS,
   WHOLESALE_TIERS,
   WholesalePricingConfig,
@@ -276,10 +277,20 @@ export const ProductView: React.FC = () => {
         setMasterWholesaleStore(readMasterWholesalePricesSync());
       }
     };
+    const onWholesaleConfigUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<WholesalePricingConfig>)?.detail;
+      if (detail && Array.isArray(detail.specialRules)) {
+        setWholesaleConfig(detail);
+      } else {
+        setWholesaleConfig(readWholesalePricingConfigSync());
+      }
+    };
     window.addEventListener(MASTER_WHOLESALE_PRICE_UPDATED_EVENT, onMasterGrsUpdated);
+    window.addEventListener(WHOLESALE_CONFIG_UPDATED_EVENT, onWholesaleConfigUpdated);
     return () => {
       cancelled = true;
       window.removeEventListener(MASTER_WHOLESALE_PRICE_UPDATED_EVENT, onMasterGrsUpdated);
+      window.removeEventListener(WHOLESALE_CONFIG_UPDATED_EVENT, onWholesaleConfigUpdated);
     };
   }, [ensureFullProductDailyPrices]);
 

@@ -91,6 +91,7 @@ export interface MasterWholesalePriceStore {
 }
 
 export const MASTER_WHOLESALE_PRICE_UPDATED_EVENT = 'mdmkt:master-wholesale-price-updated';
+export const WHOLESALE_CONFIG_UPDATED_EVENT = 'mdmkt:wholesale-config-updated';
 
 export const DEFAULT_WHOLESALE_STANDARD_DISCOUNTS: WholesaleDiscounts = {
   t1_5: 0,
@@ -550,6 +551,12 @@ export async function saveWholesalePricingConfig(
     // Ignore quota
   }
   void idbSet(LS_WHOLESALE_CONFIG_KEY, normalized);
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent(WHOLESALE_CONFIG_UPDATED_EVENT, { detail: normalized })
+    );
+  }
 
   if (isDbConnected()) {
     await apiFetch(`/api/reports/config/${API_WHOLESALE_CONFIG_KEY}`, {
