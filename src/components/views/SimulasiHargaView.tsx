@@ -80,20 +80,18 @@ import {
   MasterWholesalePriceStore,
   WHOLESALE_CONFIG_UPDATED_EVENT,
   WHOLESALE_RULE_LEVEL_LABELS,
+  WHOLESALE_TIERS,
   WholesaleItemInput,
   WholesalePricingConfig,
-  WholesaleSpecialRule,
+  WholesaleRowComputed,
   buildMasterWholesalePriceLookup,
   buildWholesaleRuleLookupIndex,
-  clampMarkupPct,
-  clampMinQty,
-  computeUnitGmPct,
+  computeWholesaleRow,
   hydrateMasterWholesalePrices,
   hydrateWholesalePricingConfig,
   lookupMasterWholesalePrice,
   readMasterWholesalePricesSync,
   readWholesalePricingConfigSync,
-  resolveWholesaleRuleForItem,
 } from '../../utils/wholesalePricing';
 
 const ALL_ROLE_GROUPS: string[] = [...ROLE_CATEGORY_GROUPS, 'LAINNYA'];
@@ -120,73 +118,61 @@ type DetailColKey =
   | 'stok'
   | 'hpp'
   | 'actualHargaJual'
-  | 'actualDiskonRp'
-  | 'actualDiskonPct'
-  | 'actualFixed'
   | 'actualGmPct'
-  | 'actualHGrs'
-  | 'actualGmGrs'
   | 'recHargaJual'
+  | 'recGmPct'
   | 'recDiskonRp'
   | 'recDiskonPct'
   | 'recFixed'
-  | 'recDppUnit'
-  | 'recGmPct'
-  | 'recHGrs'
-  | 'recGmGrs'
-  | 'targetGmPct'
-  | 'sumberTarget'
+  | 'actualHGrs'
+  | 'tier_t1_5'
+  | 'tier_t6_20'
+  | 'tier_t21_50'
+  | 'tier_t51_99'
+  | 'tier_t100_299'
+  | 'tier_t300_plus'
   | 'targetQty'
   | 'targetNs'
   | 'targetGpTotal'
-  | 'statusAktual';
+  | 'targetGmPct';
 
 const NUMERIC_COLS = new Set<DetailColKey>([
   'stok',
   'hpp',
   'actualHargaJual',
-  'actualDiskonRp',
-  'actualDiskonPct',
-  'actualFixed',
   'actualGmPct',
-  'actualHGrs',
-  'actualGmGrs',
   'recHargaJual',
+  'recGmPct',
   'recDiskonRp',
   'recDiskonPct',
   'recFixed',
-  'recDppUnit',
-  'recGmPct',
-  'recHGrs',
-  'recGmGrs',
-  'targetGmPct',
+  'actualHGrs',
+  'tier_t1_5',
+  'tier_t6_20',
+  'tier_t21_50',
+  'tier_t51_99',
+  'tier_t100_299',
+  'tier_t300_plus',
   'targetQty',
   'targetNs',
   'targetGpTotal',
+  'targetGmPct',
 ]);
 
 const RIGHT_ALIGNED_POPOVER_COLS = new Set<DetailColKey>([
-  'recFixed',
-  'recDppUnit',
-  'recGmPct',
-  'recHGrs',
-  'recGmGrs',
-  'targetGmPct',
-  'sumberTarget',
+  'tier_t51_99',
+  'tier_t100_299',
+  'tier_t300_plus',
   'targetQty',
   'targetNs',
   'targetGpTotal',
-  'statusAktual',
+  'targetGmPct',
 ]);
 
 interface ComputedHargaEntry {
   row: SimulasiHargaRow;
   derived: SimulasiHargaRowDerived;
-  actualHGrs: number;
-  actualGmGrs: number;
-  recHGrs: number;
-  recGmGrs: number;
-  matchedWholesaleRule: WholesaleSpecialRule | null;
+  wholesale: WholesaleRowComputed;
 }
 
 function pickExcelCellFlexible(raw: Record<string, unknown>, candidates: string[]): unknown {
@@ -236,7 +222,7 @@ function formatIntegerDots(val: number): string {
 }
 
 function getColumnRawValue(entry: ComputedHargaEntry, col: DetailColKey): string | number {
-  const { row, derived } = entry;
+  const { row, derived, wholesale } = entry;
   switch (col) {
     case 'itemCode':
       return row.itemCode;
@@ -260,46 +246,40 @@ function getColumnRawValue(entry: ComputedHargaEntry, col: DetailColKey): string
       return Math.round(row.hpp);
     case 'actualHargaJual':
       return Math.round(row.actualHargaJual);
-    case 'actualDiskonRp':
-      return Math.round(row.actualDiskonRp);
-    case 'actualDiskonPct':
-      return Number(derived.actualDiskonPct.toFixed(1));
-    case 'actualFixed':
-      return Math.round(derived.actualFixed);
     case 'actualGmPct':
       return Number(derived.actualGmPct.toFixed(1));
-    case 'actualHGrs':
-      return Math.round(entry.actualHGrs);
-    case 'actualGmGrs':
-      return entry.actualHGrs > 0 ? Number(entry.actualGmGrs.toFixed(1)) : -9999;
     case 'recHargaJual':
       return Math.round(derived.effectiveRecHargaJual);
+    case 'recGmPct':
+      return Number(derived.recGmPct.toFixed(1));
     case 'recDiskonRp':
       return Math.round(row.recDiskonRp);
     case 'recDiskonPct':
       return Number(derived.recDiskonPct.toFixed(1));
     case 'recFixed':
       return Math.round(derived.recFixed);
-    case 'recDppUnit':
-      return Math.round(derived.recDppUnit);
-    case 'recGmPct':
-      return Number(derived.recGmPct.toFixed(1));
-    case 'recHGrs':
-      return Math.round(entry.recHGrs);
-    case 'recGmGrs':
-      return entry.recHGrs > 0 ? Number(entry.recGmGrs.toFixed(1)) : -9999;
-    case 'targetGmPct':
-      return Number(derived.targetGmPct.toFixed(1));
-    case 'sumberTarget':
-      return derived.sumberTarget;
+    case 'actualHGrs':
+      return Math.round(wholesale.masterWholesalePrice);
+    case 'tier_t1_5':
+      return Math.round(wholesale.tiers.t1_5.price);
+    case 'tier_t6_20':
+      return Math.round(wholesale.tiers.t6_20.price);
+    case 'tier_t21_50':
+      return Math.round(wholesale.tiers.t21_50.price);
+    case 'tier_t51_99':
+      return Math.round(wholesale.tiers.t51_99.price);
+    case 'tier_t100_299':
+      return Math.round(wholesale.tiers.t100_299.price);
+    case 'tier_t300_plus':
+      return Math.round(wholesale.tiers.t300_plus.price);
     case 'targetQty':
       return Math.round(derived.recTargetQty);
     case 'targetNs':
       return Math.round(derived.targetDppTotal);
     case 'targetGpTotal':
       return Math.round(derived.targetGpTotal);
-    case 'statusAktual':
-      return derived.statusAktual;
+    case 'targetGmPct':
+      return Number(derived.targetGmPct.toFixed(1));
   }
 }
 
@@ -309,25 +289,23 @@ function getColumnFilterLabel(entry: ComputedHargaEntry, col: DetailColKey): str
   switch (col) {
     case 'hpp':
     case 'actualHargaJual':
-    case 'actualDiskonRp':
-    case 'actualFixed':
     case 'recHargaJual':
     case 'recDiskonRp':
     case 'recFixed':
-    case 'recDppUnit':
+    case 'tier_t1_5':
+    case 'tier_t6_20':
+    case 'tier_t21_50':
+    case 'tier_t51_99':
+    case 'tier_t100_299':
+    case 'tier_t300_plus':
     case 'targetNs':
     case 'targetGpTotal':
       return formatIDR(raw);
     case 'actualHGrs':
-    case 'recHGrs':
       return raw > 0 ? formatIDR(raw) : '-';
-    case 'actualGmGrs':
-    case 'recGmGrs':
-      return raw <= -9990 ? '-' : formatPercent(raw, false, 1);
-    case 'actualDiskonPct':
     case 'actualGmPct':
-    case 'recDiskonPct':
     case 'recGmPct':
+    case 'recDiskonPct':
     case 'targetGmPct':
       return formatPercent(raw, false, 1);
     case 'stok':
@@ -1039,32 +1017,43 @@ export const SimulasiHargaView: React.FC = () => {
     [liveRows, masterWholesaleLookup]
   );
 
-  // Derived rows across full dataset (including Master H.Grs & Rekomendasi H.Grs from Wholesale Scheme)
+  // Derived rows across full dataset (including Master H.Jual Grs & 6 Harga per Range from Wholesale Engine)
   const computedRows = useMemo<ComputedHargaEntry[]>(() => {
     return liveRows.map((row) => {
       const derived = computeSimulasiHargaRowDerived(row, data.targetGmTotalPct, data.rules);
       const actualHGrs = lookupMasterWholesalePrice(row.itemCode, masterWholesaleLookup);
-      const actualGmGrs = actualHGrs > 0 ? computeUnitGmPct(actualHGrs, row.hpp) : 0;
-      const matchedWholesaleRule = resolveWholesaleRuleForItem(row, wholesaleRuleIndex);
-
-      let recHGrs = actualHGrs;
-      if (matchedWholesaleRule?.mode === 'markup_from_wholesale' && actualHGrs > 0) {
-        const markupPct = clampMarkupPct(matchedWholesaleRule.wholesaleMarkupPct ?? 0);
-        recHGrs = Math.max(0, Math.round(actualHGrs * (1 + markupPct / 100)));
-      }
-      const recGmGrs = recHGrs > 0 ? computeUnitGmPct(recHGrs, row.hpp) : 0;
+      const baseRetailForTiers =
+        derived.recFixed > 0 ? derived.recFixed : derived.effectiveRecHargaJual;
+      const wholesale = computeWholesaleRow(
+        {
+          itemCode: row.itemCode,
+          itemName: row.itemName,
+          dept: row.dept,
+          subdept: row.subdept,
+          category: row.category,
+          subcategory: row.subcategory,
+          hpp: row.hpp,
+          sellPrice: baseRetailForTiers,
+          masterWholesalePrice: actualHGrs,
+        },
+        wholesaleConfig,
+        wholesaleRuleIndex
+      );
 
       return {
         row,
         derived,
-        actualHGrs,
-        actualGmGrs,
-        recHGrs,
-        recGmGrs,
-        matchedWholesaleRule,
+        wholesale,
       };
     });
-  }, [liveRows, data.targetGmTotalPct, data.rules, masterWholesaleLookup, wholesaleRuleIndex]);
+  }, [
+    liveRows,
+    data.targetGmTotalPct,
+    data.rules,
+    masterWholesaleLookup,
+    wholesaleConfig,
+    wholesaleRuleIndex,
+  ]);
 
   // On-demand distinct options for currently opened column filter popover
   const openColDistinctOptions = useMemo(() => {
@@ -2412,46 +2401,44 @@ export const SimulasiHargaView: React.FC = () => {
                   void exportWorkbookXLSX(`Simulasi_Harga_${periodKey}.xlsx`, [
                     {
                       name: 'Detail Peritem',
-                      rows: filteredRows.map(
-                        ({ row, derived, actualHGrs, actualGmGrs, recHGrs, recGmGrs, matchedWholesaleRule }) => ({
-                          'Item Code': row.itemCode,
-                          'Item Name': row.itemName,
-                          'Tag Product': row.tagProduct,
-                          'Product Role': row.productRole,
-                          Department: row.dept,
-                          'Sub Dept': row.subdept,
-                          Category: row.category,
-                          Subcategory: row.subcategory,
-                          Stok: Math.round(row.stok ?? 0),
-                          HPP: Math.round(row.hpp),
-                          'Actual Harga Jual': Math.round(row.actualHargaJual),
-                          'Actual Diskon Rp': Math.round(row.actualDiskonRp),
-                          'Actual Diskon %': Number(derived.actualDiskonPct.toFixed(2)),
-                          'Actual Harga Fixed': Math.round(derived.actualFixed),
-                          'Actual GM%': Number(derived.actualGmPct.toFixed(2)),
-                          'Actual H.Grs': actualHGrs > 0 ? Math.round(actualHGrs) : 0,
-                          'Actual GM% Grs': actualHGrs > 0 ? Number(actualGmGrs.toFixed(2)) : 0,
-                          'Rec Harga Jual': Math.round(derived.effectiveRecHargaJual),
-                          'Rec Diskon Rp': Math.round(row.recDiskonRp),
-                          'Rec Diskon %': Number(derived.recDiskonPct.toFixed(2)),
-                          'Rec Harga Fixed': Math.round(derived.recFixed),
-                          'Rec DPP': Math.round(derived.recDppUnit),
-                          'Rec GM%': Number(derived.recGmPct.toFixed(2)),
-                          'Rec H.Grs': recHGrs > 0 ? Math.round(recHGrs) : 0,
-                          'Rec GM% Grs': recHGrs > 0 ? Number(recGmGrs.toFixed(2)) : 0,
-                          'Skema Grosir': matchedWholesaleRule
-                            ? matchedWholesaleRule.mode === 'markup_from_wholesale'
-                              ? `+${matchedWholesaleRule.wholesaleMarkupPct ?? 0}% H.Grs (Min ${matchedWholesaleRule.minQty ?? 1} pcs)`
-                              : `Potongan Range (${WHOLESALE_RULE_LEVEL_LABELS[matchedWholesaleRule.level]}: ${matchedWholesaleRule.label})`
-                            : '-',
-                          'Target GM%': derived.targetGmPct,
-                          'Sumber Target': derived.sumberTarget,
-                          'Target Qty': derived.recTargetQty,
-                          'Target NS DPP': Math.round(derived.targetDppTotal),
-                          'Target GP': Math.round(derived.targetGpTotal),
-                          'Status Aktual': derived.statusAktual,
-                        })
-                      ),
+                      rows: filteredRows.map(({ row, derived, wholesale }) => ({
+                        'Item Code': row.itemCode,
+                        'Item Name': row.itemName,
+                        'Tag Product': row.tagProduct,
+                        'Product Role': row.productRole,
+                        Department: row.dept,
+                        'Sub Dept': row.subdept,
+                        Category: row.category,
+                        Subcategory: row.subcategory,
+                        Stok: Math.round(row.stok ?? 0),
+                        HPP: Math.round(row.hpp),
+                        'H.Jual Act': Math.round(row.actualHargaJual),
+                        'GM%': Number(derived.actualGmPct.toFixed(2)),
+                        'HJ.Suggest': Math.round(derived.effectiveRecHargaJual),
+                        'GM% Suggest': Number(derived.recGmPct.toFixed(2)),
+                        'Diskon Rp': Math.round(row.recDiskonRp),
+                        'Diskon %': Number(derived.recDiskonPct.toFixed(2)),
+                        'Harga Fix': Math.round(derived.recFixed),
+                        'H.Jual Grs':
+                          wholesale.masterWholesalePrice > 0
+                            ? Math.round(wholesale.masterWholesalePrice)
+                            : 0,
+                        'Range 1-5': wholesale.tiers.t1_5.price,
+                        'Range 6-20': wholesale.tiers.t6_20.price,
+                        'Range 21-50': wholesale.tiers.t21_50.price,
+                        'Range 51-99': wholesale.tiers.t51_99.price,
+                        'Range 100-299': wholesale.tiers.t100_299.price,
+                        'Range >300': wholesale.tiers.t300_plus.price,
+                        'Target QTY': derived.recTargetQty,
+                        'Target NS DPP': Math.round(derived.targetDppTotal),
+                        'Target GP': Math.round(derived.targetGpTotal),
+                        'Target GM%': derived.targetGmPct,
+                        'Skema Grosir': wholesale.matchedRule
+                          ? wholesale.matchedRule.mode === 'markup_from_wholesale'
+                            ? `+${wholesale.matchedRule.wholesaleMarkupPct ?? 0}% H.Grs (Min ${wholesale.matchedRule.minQty ?? 1} pcs)`
+                            : `Potongan Range (${WHOLESALE_RULE_LEVEL_LABELS[wholesale.matchedRule.level]}: ${wholesale.matchedRule.label})`
+                          : 'Tanpa Potongan (0%)',
+                      })),
                     },
                   ])
                 }
@@ -2572,47 +2559,32 @@ export const SimulasiHargaView: React.FC = () => {
                 })}
 
                 <th
-                  colSpan={8}
+                  colSpan={9}
                   className="sticky top-0 z-20 h-[32px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center whitespace-nowrap"
                 >
-                  Harga Actual
-                </th>
-                <th
-                  colSpan={8}
-                  className="sticky top-0 z-20 h-[32px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center whitespace-nowrap"
-                >
-                  Harga Rekomendasi
+                  Harga
                 </th>
                 <th
                   colSpan={6}
+                  className="sticky top-0 z-20 h-[32px] bg-[#E8E2CC] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center whitespace-nowrap"
+                >
+                  Harga per Range
+                </th>
+                <th
+                  colSpan={4}
                   className="sticky top-0 z-20 h-[32px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-[#C9BE98] dark:border-slate-700 px-2 py-1.5 text-center whitespace-nowrap"
                 >
-                  Target &amp; Status
+                  Target
                 </th>
               </tr>
 
-              {/* Row 2: Sub-headers for Harga Actual, Harga Rekomendasi, Target & Status */}
+              {/* Row 2: Sub-headers for Harga, Harga per Range, Target */}
               <tr className="bg-[#FAF5E4] dark:bg-slate-800/95 text-[#5C4E0E] dark:text-slate-200 font-semibold">
-                {/* Harga Actual */}
+                {/* Harga */}
                 {renderSortableFilterHeader({ col: 'hpp', label: 'HPP', align: 'right' })}
                 {renderSortableFilterHeader({
                   col: 'actualHargaJual',
-                  label: 'Harga Jual',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'actualDiskonRp',
-                  label: 'Diskon Rp',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'actualDiskonPct',
-                  label: 'Diskon %',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'actualFixed',
-                  label: 'Harga Fixed',
+                  label: 'H.Jual Act',
                   align: 'right',
                 })}
                 {renderSortableFilterHeader({
@@ -2621,20 +2593,13 @@ export const SimulasiHargaView: React.FC = () => {
                   align: 'right',
                 })}
                 {renderSortableFilterHeader({
-                  col: 'actualHGrs',
-                  label: 'H.Grs',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'actualGmGrs',
-                  label: 'GM% Grs',
-                  align: 'right',
-                })}
-
-                {/* Harga Rekomendasi */}
-                {renderSortableFilterHeader({
                   col: 'recHargaJual',
-                  label: 'Harga Jual',
+                  label: 'HJ.Suggest',
+                  align: 'right',
+                })}
+                {renderSortableFilterHeader({
+                  col: 'recGmPct',
+                  label: 'GM% Suggest',
                   align: 'right',
                 })}
                 {renderSortableFilterHeader({
@@ -2649,44 +2614,28 @@ export const SimulasiHargaView: React.FC = () => {
                 })}
                 {renderSortableFilterHeader({
                   col: 'recFixed',
-                  label: 'Harga Fixed',
+                  label: 'Harga Fix',
                   align: 'right',
                 })}
                 {renderSortableFilterHeader({
-                  col: 'recDppUnit',
-                  label: 'DPP',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'recGmPct',
-                  label: 'GM%',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'recHGrs',
-                  label: 'H.Grs',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'recGmGrs',
-                  label: 'GM% Grs',
+                  col: 'actualHGrs',
+                  label: 'H.Jual Grs',
                   align: 'right',
                 })}
 
-                {/* Target & Status */}
-                {renderSortableFilterHeader({
-                  col: 'targetGmPct',
-                  label: 'Target GM%',
-                  align: 'right',
-                })}
-                {renderSortableFilterHeader({
-                  col: 'sumberTarget',
-                  label: 'Sumber Target',
-                  align: 'left',
-                })}
+                {/* Harga per Range (6 ranges) */}
+                {WHOLESALE_TIERS.map((tier) =>
+                  renderSortableFilterHeader({
+                    col: `tier_${tier.key}` as DetailColKey,
+                    label: tier.label,
+                    align: 'right',
+                  })
+                )}
+
+                {/* Target */}
                 {renderSortableFilterHeader({
                   col: 'targetQty',
-                  label: 'Target Qty',
+                  label: 'QTY',
                   align: 'right',
                 })}
                 {renderSortableFilterHeader({
@@ -2696,37 +2645,19 @@ export const SimulasiHargaView: React.FC = () => {
                 })}
                 {renderSortableFilterHeader({
                   col: 'targetGpTotal',
-                  label: 'Target GP',
+                  label: 'GP',
                   align: 'right',
                 })}
                 {renderSortableFilterHeader({
-                  col: 'statusAktual',
-                  label: 'Status Aktual',
-                  align: 'left',
+                  col: 'targetGmPct',
+                  label: 'GM%',
+                  align: 'right',
                 })}
               </tr>
             </thead>
             <tbody>
-              {pagedRows.map(
-                ({
-                  row,
-                  derived,
-                  actualHGrs,
-                  actualGmGrs,
-                  recHGrs,
-                  recGmGrs,
-                  matchedWholesaleRule,
-                }) => {
-                  const isMarkupRule = matchedWholesaleRule?.mode === 'markup_from_wholesale';
-                  const markupPct = isMarkupRule
-                    ? clampMarkupPct(matchedWholesaleRule?.wholesaleMarkupPct ?? 0)
-                    : 0;
-                  const markupMinQty = isMarkupRule
-                    ? clampMinQty(matchedWholesaleRule?.minQty ?? 1)
-                    : 1;
-                  const missingMasterGrsForMarkup = isMarkupRule && actualHGrs <= 0;
-
-                  const updateRecPrice = (nextVal: number) => {
+              {pagedRows.map(({ row, derived, wholesale }) => {
+                const updateRecPrice = (nextVal: number) => {
                   updateData((prev) => ({
                     ...prev,
                     rows: prev.rows.map((r) =>
@@ -2787,21 +2718,12 @@ export const SimulasiHargaView: React.FC = () => {
                       {Math.round(row.stok ?? 0).toLocaleString('id-ID')}
                     </td>
 
-                    {/* HARGA ACTUAL (READ-ONLY from Master) */}
+                    {/* HARGA */}
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-slate-200">
                       {formatIDR(row.hpp)}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-slate-200">
                       {formatIDR(row.actualHargaJual)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#7A6A22] dark:text-slate-300">
-                      {formatIDR(row.actualDiskonRp)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#7A6A22] dark:text-slate-300">
-                      {formatPercent(derived.actualDiskonPct, false, 1)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap">
-                      {formatIDR(derived.actualFixed)}
                     </td>
                     <td
                       className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap ${
@@ -2814,48 +2736,21 @@ export const SimulasiHargaView: React.FC = () => {
                     >
                       {formatPercent(derived.actualGmPct, false, 1)}
                     </td>
-                    <td
-                      title="Harga Jual Grosir (H.Grs) dari Master Data > Pricing"
-                      className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap bg-[#FAF5E4]/35 dark:bg-slate-800/30"
-                    >
-                      {actualHGrs > 0 ? (
-                        <span className="text-[#5C4E0E] dark:text-amber-300">
-                          {formatIDR(actualHGrs)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300 dark:text-slate-600 font-normal">-</span>
-                      )}
-                    </td>
-                    <td
-                      title="Gross Margin (%) berdasarkan H.Grs Master (H.Grs ÷ 1,11 − HPP)"
-                      className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap bg-[#FAF5E4]/35 dark:bg-slate-800/30"
-                    >
-                      {actualHGrs > 0 ? (
-                        <span
-                          className={
-                            actualGmGrs < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : actualGmGrs >= 20
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : actualGmGrs >= 10
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                          }
-                        >
-                          {formatPercent(actualGmGrs, false, 1)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300 dark:text-slate-600 font-normal">-</span>
-                      )}
-                    </td>
-
-                    {/* HARGA REKOMENDASI */}
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1.5 py-1 text-right font-mono-num">
                       <FormattedPriceInput
                         value={derived.effectiveRecHargaJual}
                         onChangeValue={updateRecPrice}
                         isManualOverride={row.recPriceManualOverride}
                       />
+                    </td>
+                    <td
+                      className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap ${
+                        derived.recGmPct < derived.targetGmPct - 0.05
+                          ? 'text-rose-600 dark:text-rose-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {formatPercent(derived.recGmPct, false, 1)}
                     </td>
                     <td
                       className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap ${
@@ -2880,53 +2775,29 @@ export const SimulasiHargaView: React.FC = () => {
                     >
                       {formatPercent(derived.recDiskonPct, false, 1)}
                     </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap text-[#5C4E0E] dark:text-white">
                       {formatIDR(derived.recFixed)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                      {formatIDR(derived.recDppUnit)}
-                    </td>
-                    <td
-                      className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap ${
-                        derived.recGmPct < derived.targetGmPct - 0.05
-                          ? 'text-rose-600 dark:text-rose-400'
-                          : 'text-emerald-700 dark:text-emerald-400'
-                      }`}
-                    >
-                      {formatPercent(derived.recGmPct, false, 1)}
                     </td>
                     <td
                       title={
-                        isMarkupRule && actualHGrs > 0
-                          ? `Skema Di Atas H.Grs: Master H.Grs (${formatIDR(actualHGrs)}) + ${markupPct}% = ${formatIDR(recHGrs)} (Min ${markupMinQty} pcs · ${WHOLESALE_RULE_LEVEL_LABELS[matchedWholesaleRule!.level]}: ${matchedWholesaleRule!.label})`
-                          : missingMasterGrsForMarkup
-                            ? `Terkena skema +${markupPct}% H.Grs (Min ${markupMinQty} pcs), namun H.Grs Master belum diisi`
-                            : 'H.Grs dari Master Data > Pricing'
+                        wholesale.masterWholesalePrice > 0
+                          ? `Master H.Jual Grosir: ${formatIDR(wholesale.masterWholesalePrice)} · GM% Grs: ${formatPercent(wholesale.masterWholesaleGmPct, false, 1)}`
+                          : wholesale.missingMasterWholesaleForRule
+                            ? 'Skema Di Atas H.Grs aktif, namun Master H.Jual Grosir belum diisi'
+                            : 'Master H.Jual Grosir (Master Data > Pricing)'
                       }
-                      className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap ${
-                        isMarkupRule && actualHGrs > 0
-                          ? 'bg-emerald-50/50 dark:bg-emerald-950/25'
-                          : 'bg-[#FAF5E4]/35 dark:bg-slate-800/30'
-                      }`}
+                      className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap bg-[#FAF5E4]/35 dark:bg-slate-800/30"
                     >
-                      {recHGrs > 0 ? (
-                        <div className="flex flex-col items-end gap-0.5">
-                          <span
-                            className={`font-bold ${
-                              isMarkupRule
-                                ? 'text-emerald-700 dark:text-emerald-300'
-                                : 'text-[#5C4E0E] dark:text-amber-300'
-                            }`}
-                          >
-                            {formatIDR(recHGrs)}
+                      {wholesale.masterWholesalePrice > 0 ? (
+                        <div className="flex flex-col items-end">
+                          <span className="font-bold text-[#5C4E0E] dark:text-amber-300">
+                            {formatIDR(wholesale.masterWholesalePrice)}
                           </span>
-                          {isMarkupRule && (
-                            <span className="text-[9px] leading-tight font-semibold text-emerald-700 dark:text-emerald-400">
-                              +{markupPct}% ≥{markupMinQty} pcs
-                            </span>
-                          )}
+                          <span className="text-[9px] leading-tight text-[#7A6A22] dark:text-slate-400">
+                            GM {wholesale.masterWholesaleGmPct.toFixed(1)}%
+                          </span>
                         </div>
-                      ) : missingMasterGrsForMarkup ? (
+                      ) : wholesale.missingMasterWholesaleForRule ? (
                         <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[9px] font-bold text-amber-800 dark:text-amber-300">
                           <AlertTriangle className="w-2.5 h-2.5" />
                           No H.Grs
@@ -2935,40 +2806,51 @@ export const SimulasiHargaView: React.FC = () => {
                         <span className="text-slate-300 dark:text-slate-600 font-normal">-</span>
                       )}
                     </td>
-                    <td
-                      title="Gross Margin (%) berdasarkan H.Grs Rekomendasi (Rec H.Grs ÷ 1,11 − HPP)"
-                      className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap ${
-                        isMarkupRule && actualHGrs > 0
-                          ? 'bg-emerald-50/50 dark:bg-emerald-950/25'
-                          : 'bg-[#FAF5E4]/35 dark:bg-slate-800/30'
-                      }`}
-                    >
-                      {recHGrs > 0 ? (
-                        <span
-                          className={
-                            recGmGrs < 0
-                              ? 'text-rose-600 dark:text-rose-400'
-                              : recGmGrs >= 20
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : recGmGrs >= 10
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-rose-600 dark:text-rose-400'
-                          }
-                        >
-                          {formatPercent(recGmGrs, false, 1)}
-                        </span>
-                      ) : (
-                        <span className="text-slate-300 dark:text-slate-600 font-normal">-</span>
-                      )}
-                    </td>
 
-                    {/* TARGET & STATUS */}
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap">
-                      {formatPercent(derived.targetGmPct, false, 1)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap text-[#7A6A22] dark:text-slate-300">
-                      {derived.sumberTarget}
-                    </td>
+                    {/* HARGA PER RANGE (6 Tiers) */}
+                    {WHOLESALE_TIERS.map((tierDef) => {
+                      const t = wholesale.tiers[tierDef.key];
+                      const isThinMargin = row.hpp > 0 && t.gmPct < 10;
+                      const isFromGrs = t.source === 'markup_from_wholesale';
+                      return (
+                        <td
+                          key={tierDef.key}
+                          title={
+                            isFromGrs
+                              ? `Range ${t.label}: H.Jual Grs (${formatIDR(wholesale.masterWholesalePrice)}) + ${t.wholesaleMarkupPct}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                              : `Range ${t.label}: Diskon ${t.discountPct}% dari Harga Fix (${formatIDR(wholesale.sellPrice)}) = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                          }
+                          className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap ${
+                            isFromGrs
+                              ? 'bg-emerald-50/45 dark:bg-emerald-950/20'
+                              : t.discountPct > 0
+                                ? 'bg-indigo-50/30 dark:bg-indigo-950/15'
+                                : ''
+                          }`}
+                        >
+                          <div className="font-semibold text-[#5C4E0E] dark:text-slate-100">
+                            {formatIDR(t.price)}
+                          </div>
+                          <div
+                            className={`text-[9px] leading-tight ${
+                              isThinMargin
+                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                : isFromGrs
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                  : t.discountPct > 0
+                                    ? 'text-[#5E5CE6] dark:text-indigo-300 font-semibold'
+                                    : 'text-[#7A6A22]/75 dark:text-slate-400'
+                            }`}
+                          >
+                            {isFromGrs
+                              ? `+${t.wholesaleMarkupPct}% Grs · GM ${t.gmPct.toFixed(1)}%`
+                              : `-${t.discountPct}% · GM ${t.gmPct.toFixed(1)}%`}
+                          </div>
+                        </td>
+                      );
+                    })}
+
+                    {/* TARGET (QTY, NS DPP, GP, GM%) */}
                     <td
                       title={`Qty Target Toko (Actual): ${Math.round(row.targetQty).toLocaleString('id-ID')} unit → Qty Rekomendasi (menyesuaikan NS DPP sama): ${derived.recTargetQty.toLocaleString('id-ID')} unit`}
                       className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap"
@@ -2986,18 +2868,11 @@ export const SimulasiHargaView: React.FC = () => {
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
                       {formatIDR(derived.targetGpTotal)}
                     </td>
-                    <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          derived.statusAktual === 'OK'
-                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                            : derived.statusAktual === 'Update Harga naik'
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                              : 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300'
-                        }`}
-                      >
-                        {derived.statusAktual}
-                      </span>
+                    <td
+                      title={`Sumber Target: ${derived.sumberTarget}`}
+                      className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap"
+                    >
+                      {formatPercent(derived.targetGmPct, false, 1)}
                     </td>
                   </tr>
                 );
@@ -3005,7 +2880,7 @@ export const SimulasiHargaView: React.FC = () => {
               {pagedRows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={31}
+                    colSpan={28}
                     className="px-4 py-8 text-center text-xs text-[#7A6A22] dark:text-slate-400"
                   >
                     Tidak ada item yang sesuai dengan filter aktif.
