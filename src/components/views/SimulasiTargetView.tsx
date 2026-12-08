@@ -99,6 +99,7 @@ import {
 } from '../../utils/masterTargetStorage';
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
+import { WholesalePriceSection } from './WholesalePriceSection';
 import { globalLoading } from '../../utils/globalLoading';
 
 const SHORT_MONTHS_ID = [
@@ -1060,6 +1061,21 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
   const activeItemsDerived = useMemo(
     () => activeItems.map((it) => computeTargetItemDerived(it)),
     [activeItems]
+  );
+
+  const wholesaleItems = useMemo(
+    () =>
+      activeItemsDerived.map((d) => ({
+        itemCode: d.itemCode,
+        itemName: d.itemName,
+        dept: d.dept,
+        subdept: d.subdept,
+        category: d.category,
+        subcategory: d.subcategory,
+        hpp: d.hpp,
+        sellPrice: d.baseSellPrice && d.baseSellPrice > 0 ? d.baseSellPrice : d.unitPrice,
+      })),
+    [activeItemsDerived]
   );
 
   // Status Badges for Parameter Panel
@@ -3066,6 +3082,16 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
           unitLabel="item"
         />
       </div>
+
+      {/* PANEL 3 — Harga Grosir (Target > Simulasi Target > Store) */}
+      {!isMarketplace && (
+        <WholesalePriceSection
+          items={wholesaleItems}
+          periodKey={periodKey}
+          canExport={canExport}
+          pushToast={pushToast}
+        />
+      )}
 
       {/* Modal 1: Master Penentuan Target Berdasarkan Stock */}
       {showStockModal && (

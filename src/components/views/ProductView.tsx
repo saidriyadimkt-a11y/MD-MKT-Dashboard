@@ -34,6 +34,21 @@ import {
   searchProductsForProductView,
 } from '../../utils/productViewEngine';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import {
+  MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
+  MasterWholesalePriceStore,
+  WHOLESALE_RULE_LEVEL_LABELS,
+  WHOLESALE_TIERS,
+  WholesalePricingConfig,
+  buildMasterWholesalePriceLookup,
+  buildWholesaleRuleLookupIndex,
+  computeWholesaleRow,
+  hydrateMasterWholesalePrices,
+  hydrateWholesalePricingConfig,
+  lookupMasterWholesalePrice,
+  readMasterWholesalePricesSync,
+  readWholesalePricingConfigSync,
+} from '../../utils/wholesalePricing';
 
 type StoreTableColKey =
   | 'branchCode'
@@ -221,6 +236,12 @@ export const ProductView: React.FC = () => {
   const [jwpRows, setJwpRows] = useState<JwpScheduleRow[]>([]);
   const [specsMap, setSpecsMap] = useState<ProductViewSpecsMap>({});
   const [promoByItem, setPromoByItem] = useState<Map<string, ProductViewPromoHit>>(() => new Map());
+  const [wholesaleConfig, setWholesaleConfig] = useState<WholesalePricingConfig>(() =>
+    readWholesalePricingConfigSync()
+  );
+  const [masterWholesaleStore, setMasterWholesaleStore] = useState<MasterWholesalePriceStore>(() =>
+    readMasterWholesalePricesSync()
+  );
 
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
@@ -230,11 +251,13 @@ export const ProductView: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
-      const [, poStore, specs, promoIdx] = await Promise.all([
+      const [, poStore, specs, promoIdx, loadedWConfig, loadedMasterGrs] = await Promise.all([
         ensureFullProductDailyPrices().catch(() => {}),
         loadPurchaseOrderStore().catch(() => ({ jwp: [], po: [], ro: [], kendala: {} })),
         loadProductViewSpecs().catch(() => ({})),
         loadLatestPromoIndex().catch(() => ({ byItemCode: new Map(), scannedPeriods: [] })),
+        hydrateWholesalePricingConfig().catch(() => readWholesalePricingConfigSync()),
+        hydrateMasterWholesalePrices().catch(() => readMasterWholesalePricesSync()),
       ]);
       if (cancelled) return;
       setPoLines(poStore.po);
@@ -242,9 +265,21 @@ export const ProductView: React.FC = () => {
       setJwpRows(poStore.jwp);
       setSpecsMap(specs);
       setPromoByItem(promoIdx.byItemCode);
+      setWholesaleConfig(loadedWConfig);
+      setMasterWholesaleStore(loadedMasterGrs);
     })();
+    const onMasterGrsUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<MasterWholesalePriceStore>)?.detail;
+      if (detail && Array.isArray(detail.items)) {
+        setMasterWholesaleStore(detail);
+      } else {
+        setMasterWholesaleStore(readMasterWholesalePricesSync());
+      }
+    };
+    window.addEventListener(MASTER_WHOLESALE_PRICE_UPDATED_EVENT, onMasterGrsUpdated);
     return () => {
       cancelled = true;
+      window.removeEventListener(MASTER_WHOLESALE_PRICE_UPDATED_EVENT, onMasterGrsUpdated);
     };
   }, [ensureFullProductDailyPrices]);
 
@@ -580,11 +615,61 @@ export const ProductView: React.FC = () => {
     return `${col.shortLabel} (${sel.length})`;
   };
 
-  // ==================== 2-COLUMN SYMMETRIC MASTER DATA ROWS (9 ROWS × 2 COLS) ====================
+  // ==================== WHOLESALE PRICING (MASTER H.GRS + 6 RANGE BELANJA) ====================
+
+  const masterWholesaleLookup = useMemo(
+    () => buildMasterWholesalePriceLookup(masterWholesaleStore),
+    [masterWholesaleStore]
+  );
+
+  const wholesaleRuleIndex = useMemo(
+    () => buildWholesaleRuleLookupIndex(wholesaleConfig.specialRules),
+    [wholesaleConfig.specialRules]
+  );
+
+  const wholesaleComputed = useMemo(() => {
+    if (!resolved || !selectedProduct) return null;
+    const masterGrs =
+      lookupMasterWholesalePrice(resolved.itemCode, masterWholesaleLookup) ||
+      lookupMasterWholesalePrice(selectedProduct.sku, masterWholesaleLookup);
+    const computed = computeWholesaleRow(
+      {
+        itemCode: resolved.itemCode,
+        itemName: resolved.itemName,
+        dept: selectedProduct.dept || '',
+        subdept: selectedProduct.subdept || '',
+        category: selectedProduct.category || '',
+        subcategory: selectedProduct.subcategory || '',
+        hpp: effectivePrices.hargaBeli,
+        sellPrice: effectivePrices.hargaJual,
+        masterWholesalePrice: masterGrs,
+      },
+      wholesaleConfig,
+      wholesaleRuleIndex
+    );
+    const gmGrosirPct =
+      masterGrs > 0
+        ? computeMarginPct(effectivePrices.hargaBeli, masterGrs, resolved.ppnStatus)
+        : null;
+    return {
+      ...computed,
+      gmGrosirPct,
+    };
+  }, [
+    resolved,
+    selectedProduct,
+    effectivePrices.hargaBeli,
+    effectivePrices.hargaJual,
+    masterWholesaleLookup,
+    wholesaleConfig,
+    wholesaleRuleIndex,
+  ]);
+
+  // ==================== 2-COLUMN SYMMETRIC MASTER DATA ROWS (10 ROWS × 2 COLS) ====================
 
   const masterRows = useMemo(() => {
     if (!resolved) return [];
-    const promoDisplayText = effectivePrices.isSimulated
+    const promoBaseText = effectivePrices.isSimulated
       ? effectivePrices.hargaPromo > 0
         ? `Simulasi Harga Promo · ${formatIDR(effectivePrices.hargaPromo)}`
         : 'Tidak Ada Promo'
@@ -594,7 +679,18 @@ export const ProductView: React.FC = () => {
           : resolved.promoLabel
         : '-';
 
-    const periodeDisplayText = resolved.promoActive ? resolved.promoPeriode : '-';
+    const promoPeriodeNote =
+      resolved.promoActive && resolved.promoPeriode && resolved.promoPeriode !== '-'
+        ? `Periode: ${resolved.promoPeriode}`
+        : '';
+
+    const masterGrsPrice = wholesaleComputed?.masterWholesalePrice ?? 0;
+    const gmGrosirPct = wholesaleComputed?.gmGrosirPct ?? null;
+    const skemaGrosirLabel = wholesaleComputed?.matchedRule
+      ? wholesaleComputed.matchedRule.mode === 'markup_from_wholesale'
+        ? `Di Atas H.Grs (+${wholesaleComputed.matchedRule.wholesaleMarkupPct ?? 0}% · Min ≥${wholesaleComputed.matchedRule.minQty ?? 1} pcs)`
+        : `Potongan Range (${WHOLESALE_RULE_LEVEL_LABELS[wholesaleComputed.matchedRule.level]}: ${wholesaleComputed.matchedRule.label})`
+      : 'Tanpa Potongan (0%)';
 
     return [
       {
@@ -625,20 +721,28 @@ export const ProductView: React.FC = () => {
         rightValue: resolved.category,
       },
       {
+        leftLabel: 'PPN',
+        leftValue: resolved.ppnStatus,
+        leftBadge: true,
+        rightLabel: 'SUB CATEGORY',
+        rightValue: resolved.subCategory,
+      },
+      {
         leftLabel: 'H. BELI',
         leftValue: effectivePrices.hargaBeli > 0 ? formatIDR(effectivePrices.hargaBeli) : '-',
         leftMono: true,
         leftHighlightSim: effectivePrices.isSimulated,
-        rightLabel: 'SUB CATEGORY',
-        rightValue: resolved.subCategory,
+        rightLabel: 'SUPPLIER',
+        rightValue: resolved.supplier,
       },
       {
         leftLabel: 'H. JUAL',
         leftValue: effectivePrices.hargaJual > 0 ? formatIDR(effectivePrices.hargaJual) : '-',
         leftMono: true,
         leftHighlightSim: effectivePrices.isSimulated,
-        rightLabel: 'SUPPLIER',
-        rightValue: resolved.supplier,
+        rightLabel: 'TOTAL STOK',
+        rightValue: `${fmtQty(resolved.stokTotal)} ${resolved.baseUom}`,
+        rightMono: true,
       },
       {
         leftLabel: 'GM%',
@@ -646,17 +750,20 @@ export const ProductView: React.FC = () => {
         leftMono: true,
         leftColorClass: getMarginColorClass(effectivePrices.gmPct),
         leftDeltaPp: effectivePrices.gmDeltaPp,
-        rightLabel: 'TOTAL STOK',
-        rightValue: `${fmtQty(resolved.stokTotal)} ${resolved.baseUom}`,
+        rightLabel: 'HARGA GROSIR',
+        rightValue: masterGrsPrice > 0 ? formatIDR(masterGrsPrice) : '-',
         rightMono: true,
       },
       {
         leftLabel: 'PROMO',
-        leftValue: promoDisplayText,
+        leftValue: promoBaseText,
+        leftSubNote: promoPeriodeNote,
         leftHighlightSim: effectivePrices.isSimulated && effectivePrices.hargaPromo > 0,
-        rightLabel: 'PERIODE',
-        rightValue: periodeDisplayText,
-        isPromoRow: true,
+        isPromoLeft: true,
+        rightLabel: 'GM% GROSIR',
+        rightValue: fmtPct(gmGrosirPct),
+        rightMono: true,
+        rightColorClass: getMarginColorClass(gmGrosirPct),
       },
       {
         leftLabel: 'GM% PROMO',
@@ -664,12 +771,11 @@ export const ProductView: React.FC = () => {
         leftMono: true,
         leftColorClass: getMarginColorClass(effectivePrices.gmPromoPct),
         leftDeltaPp: effectivePrices.gmPromoDeltaPp,
-        rightLabel: 'PPN',
-        rightValue: resolved.ppnStatus,
-        rightBadge: true,
+        rightLabel: 'SKEMA GROSIR',
+        rightValue: skemaGrosirLabel,
       },
     ];
-  }, [resolved, effectivePrices]);
+  }, [resolved, effectivePrices, wholesaleComputed]);
 
   return (
     <div className="space-y-4">
@@ -973,34 +1079,51 @@ export const ProductView: React.FC = () => {
         ) : (
           <div className="divide-y divide-slate-200/80 dark:divide-slate-800">
             {masterRows.map((row) => {
-              const isPromo = Boolean(row.isPromoRow);
+              const isPromoLeft = Boolean('isPromoLeft' in row && row.isPromoLeft);
               return (
                 <div
                   key={row.leftLabel}
-                  className={`grid grid-cols-1 md:grid-cols-2 ${
-                    isPromo
-                      ? 'bg-[#EFECE6]/90 dark:bg-slate-800/80'
-                      : 'bg-white dark:bg-[#151C2C]'
-                  }`}
+                  className="grid grid-cols-1 md:grid-cols-2 bg-white dark:bg-[#151C2C]"
                 >
                   {/* LEFT COLUMN CELL */}
-                  <div className="flex items-baseline gap-3 px-4 py-2.5 md:border-r border-slate-200/90 dark:border-slate-800">
+                  <div
+                    className={`flex items-baseline gap-3 px-4 py-2.5 md:border-r border-slate-200/90 dark:border-slate-800 ${
+                      isPromoLeft ? 'bg-[#EFECE6]/90 dark:bg-slate-800/80' : ''
+                    }`}
+                  >
                     <div className="w-[128px] shrink-0 flex items-center justify-between text-xs font-semibold text-slate-500 dark:text-slate-400">
                       <span>{row.leftLabel}</span>
                       <span>:</span>
                     </div>
                     <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-2">
-                      <span
-                        className={`text-[13px] font-semibold leading-snug break-words ${
-                          row.leftColorClass
-                            ? row.leftColorClass
-                            : row.leftHighlightSim
-                              ? 'text-[#F9A602] dark:text-indigo-300'
-                              : 'text-slate-900 dark:text-slate-100'
-                        } ${row.leftMono ? 'font-mono-num' : ''}`}
-                      >
-                        {row.leftValue}
-                      </span>
+                      {'leftBadge' in row && row.leftBadge ? (
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border ${
+                            row.leftValue === 'PKP'
+                              ? 'bg-indigo-50 text-[#F9A602] border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800'
+                              : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                          }`}
+                        >
+                          {row.leftValue}
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-[13px] font-semibold leading-snug break-words ${
+                            row.leftColorClass
+                              ? row.leftColorClass
+                              : row.leftHighlightSim
+                                ? 'text-[#F9A602] dark:text-indigo-300'
+                                : 'text-slate-900 dark:text-slate-100'
+                          } ${row.leftMono ? 'font-mono-num' : ''}`}
+                        >
+                          {row.leftValue}
+                        </span>
+                      )}
+                      {'leftSubNote' in row && row.leftSubNote && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium bg-white/85 dark:bg-slate-900/70 border border-[#E6DCC6] dark:border-slate-700 text-[#5C4E0E] dark:text-amber-300">
+                          {row.leftSubNote}
+                        </span>
+                      )}
                       {typeof row.leftDeltaPp === 'number' &&
                         Math.abs(row.leftDeltaPp) >= 0.01 && (
                           <span
@@ -1024,25 +1147,15 @@ export const ProductView: React.FC = () => {
                       <span>:</span>
                     </div>
                     <div className="min-w-0 flex-1">
-                      {row.rightBadge ? (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border ${
-                            row.rightValue === 'PKP'
-                              ? 'bg-indigo-50 text-[#F9A602] border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800'
-                              : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-                          }`}
-                        >
-                          {row.rightValue}
-                        </span>
-                      ) : (
-                        <span
-                          className={`text-[13px] font-semibold leading-snug text-slate-900 dark:text-slate-100 break-words ${
-                            row.rightMono ? 'font-mono-num' : ''
-                          }`}
-                        >
-                          {row.rightValue}
-                        </span>
-                      )}
+                      <span
+                        className={`text-[13px] font-semibold leading-snug break-words ${
+                          'rightColorClass' in row && row.rightColorClass
+                            ? row.rightColorClass
+                            : 'text-slate-900 dark:text-slate-100'
+                        } ${row.rightMono ? 'font-mono-num' : ''}`}
+                      >
+                        {row.rightValue}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -1151,6 +1264,7 @@ export const ProductView: React.FC = () => {
                     return (
                       <th
                         key={col.key}
+                        rowSpan={2}
                         className={`sticky top-0 ${
                           isStickyLeft ? `${col.stickyLeftClass} z-30` : 'z-20'
                         } ${col.minWidthClass} bg-[#F5F1E6] dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 px-3 py-2.5 whitespace-nowrap select-none ${
@@ -1209,6 +1323,54 @@ export const ProductView: React.FC = () => {
                       </th>
                     );
                   })}
+
+                  {/* Harga Jual Grosir (Master H.Grs) */}
+                  <th
+                    rowSpan={2}
+                    title="Harga Jual Toko Grosir dari Master > Harga"
+                    className="sticky top-0 z-20 min-w-[130px] bg-[#EFE9D8] dark:bg-slate-800/95 border-b border-l border-r border-slate-300 dark:border-slate-700 px-3 py-2 text-right font-bold text-[#5C4E0E] dark:text-amber-300 whitespace-nowrap select-none"
+                  >
+                    Harga Jual Grosir
+                  </th>
+
+                  {/* Harga Jual per Range Belanja (6 ranges) */}
+                  <th
+                    colSpan={WHOLESALE_TIERS.length}
+                    className="sticky top-0 z-20 h-[28px] bg-[#F5F1E6] dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700 px-3 py-1 text-center font-bold text-[#5C4E0E] dark:text-slate-200 whitespace-nowrap select-none"
+                  >
+                    Harga Jual per Range Belanja
+                  </th>
+                </tr>
+
+                <tr>
+                  {WHOLESALE_TIERS.map((tier) => {
+                    const tierInfo = wholesaleComputed?.tiers[tier.key];
+                    const subLabel =
+                      tierInfo?.source === 'markup_from_wholesale'
+                        ? `+${tierInfo.wholesaleMarkupPct ?? 0}% Grs`
+                        : `-${tierInfo?.discountPct ?? wholesaleConfig.standardDiscounts[tier.key]}%`;
+                    return (
+                      <th
+                        key={tier.key}
+                        className="sticky top-[28px] z-20 min-w-[105px] bg-[#FAF6EC] dark:bg-slate-800/90 border-b border-r border-slate-300 dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap select-none"
+                      >
+                        <div className="flex flex-col items-end leading-tight">
+                          <span className="font-bold text-[#5C4E0E] dark:text-slate-200">
+                            {tier.label}
+                          </span>
+                          <span
+                            className={`text-[9px] font-mono-num ${
+                              tierInfo?.source === 'markup_from_wholesale'
+                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                : 'text-[#7A6A22] dark:text-slate-400'
+                            }`}
+                          >
+                            {subLabel}
+                          </span>
+                        </div>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
 
@@ -1216,7 +1378,7 @@ export const ProductView: React.FC = () => {
                 {displayedStoreRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={STORE_TABLE_COLS.length}
+                      colSpan={STORE_TABLE_COLS.length + 1 + WHOLESALE_TIERS.length}
                       className="px-4 py-8 text-center text-xs text-slate-400 bg-white dark:bg-[#151C2C]"
                     >
                       Tidak ada toko/cabang yang sesuai dengan pencarian atau filter.
@@ -1228,6 +1390,7 @@ export const ProductView: React.FC = () => {
                       idx % 2 === 1
                         ? 'bg-slate-50 dark:bg-slate-900/70'
                         : 'bg-white dark:bg-[#151C2C]';
+                    const masterGrsPrice = wholesaleComputed?.masterWholesalePrice ?? 0;
                     return (
                       <tr
                         key={row.branchId}
@@ -1300,6 +1463,44 @@ export const ProductView: React.FC = () => {
                             {row.statusStok}
                           </span>
                         </td>
+
+                        {/* Harga Jual Grosir */}
+                        <td
+                          className={`px-3 py-2.5 border-b border-l border-r border-slate-200/70 dark:border-slate-800 text-right font-mono-num font-bold whitespace-nowrap ${zebraBg}`}
+                        >
+                          {masterGrsPrice > 0 ? (
+                            <span className="text-[#5C4E0E] dark:text-amber-300">
+                              {formatIDR(masterGrsPrice)}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 font-normal">-</span>
+                          )}
+                        </td>
+
+                        {/* Harga Jual per Range Belanja (1-5 .. >300) */}
+                        {WHOLESALE_TIERS.map((tier) => {
+                          const t = wholesaleComputed?.tiers[tier.key];
+                          const isFromGrs = t?.source === 'markup_from_wholesale';
+                          return (
+                            <td
+                              key={tier.key}
+                              title={
+                                t
+                                  ? isFromGrs
+                                    ? `Range ${tier.label}: H.Grs + ${t.wholesaleMarkupPct ?? 0}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                                    : `Range ${tier.label}: Diskon ${t.discountPct}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                                  : undefined
+                              }
+                              className={`px-2.5 py-2.5 border-b border-r border-slate-100 dark:border-slate-800/80 text-right font-mono-num font-semibold whitespace-nowrap ${
+                                isFromGrs
+                                  ? 'bg-emerald-50/45 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300'
+                                  : `${zebraBg} text-slate-800 dark:text-slate-100`
+                              }`}
+                            >
+                              {t && t.price > 0 ? formatIDR(t.price) : '-'}
+                            </td>
+                          );
+                        })}
                       </tr>
                     );
                   })
@@ -1352,6 +1553,22 @@ export const ProductView: React.FC = () => {
                       )}
                     </div>
                   </td>
+                  <td className="sticky bottom-0 z-20 px-3 py-2.5 bg-[#FAF5E4] dark:bg-slate-800 border-t-2 border-l border-r border-slate-300 dark:border-slate-600 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300 whitespace-nowrap">
+                    {wholesaleComputed && wholesaleComputed.masterWholesalePrice > 0
+                      ? formatIDR(wholesaleComputed.masterWholesalePrice)
+                      : '-'}
+                  </td>
+                  {WHOLESALE_TIERS.map((tier) => {
+                    const t = wholesaleComputed?.tiers[tier.key];
+                    return (
+                      <td
+                        key={tier.key}
+                        className="sticky bottom-0 z-20 px-2.5 py-2.5 bg-[#FAF5E4] dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 text-right font-mono-num font-bold text-[#3B2314] dark:text-white whitespace-nowrap"
+                      >
+                        {t && t.price > 0 ? formatIDR(t.price) : '-'}
+                      </td>
+                    );
+                  })}
                 </tr>
               </tfoot>
             </table>

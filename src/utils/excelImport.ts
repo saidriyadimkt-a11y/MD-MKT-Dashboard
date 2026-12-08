@@ -2964,15 +2964,17 @@ export interface ParsedHargaRow {
   productName: string;
   costPrice: number;
   sellPrice: number;
+  wholesalePrice?: number;
   dailyValuesByDate?: Record<string, number>;
   dailyCostByDate?: Record<string, number>;
   dailySellPriceByDate?: Record<string, number>;
+  dailyWholesalePriceByDate?: Record<string, number>;
 }
 
 export interface ParsedMasterHargaResult {
   rows: ParsedHargaRow[];
   format: 'daily-matrix' | 'flat';
-  detectedMetric: 'hpp' | 'price' | 'both';
+  detectedMetric: 'hpp' | 'price' | 'grosir' | 'both';
   dates: string[];
 }
 
@@ -2988,6 +2990,10 @@ export function parseMasterHargaRows(
     'PRODUCT NAME',
     'AVG COST',
     'Harga Jual',
+    'H.Jual Retail',
+    'H.Jual Grosir',
+    'Harga Grosir',
+    'H.Grs',
     'HPP',
     'Sell Price',
   ]);
@@ -3021,11 +3027,20 @@ export function parseMasterHargaRows(
       .map((r) => (r || []).map((c) => String(c ?? '')).join(' '))
       .join(' ');
     const hintSource = `${fileName} ${preHeaderText}`.toLowerCase();
+    const looksLikeGrosir =
+      /\b(grosir|h\.?\s*grs|wholesale|h\.?\s*jual\s*grosir)\b/i.test(hintSource) &&
+      !/\b(avg\s*cost|hpp|modal)\b/i.test(hintSource);
     const looksLikeSellPrice =
-      /\b(harga\s*jual|sell\s*price|selling\s*price|retail\s*price|price\s*list|daftar\s*price)\b/i.test(
+      !looksLikeGrosir &&
+      /\b(harga\s*jual|h\.?\s*jual|sell\s*price|selling\s*price|retail\s*price|price\s*list|daftar\s*price)\b/i.test(
         hintSource
-      ) && !/\b(avg\s*cost|hpp|cost|modal)\b/i.test(hintSource);
-    const detectedMetric: 'hpp' | 'price' = looksLikeSellPrice ? 'price' : 'hpp';
+      ) &&
+      !/\b(avg\s*cost|hpp|cost|modal)\b/i.test(hintSource);
+    const detectedMetric: 'hpp' | 'price' | 'grosir' = looksLikeGrosir
+      ? 'grosir'
+      : looksLikeSellPrice
+        ? 'price'
+        : 'hpp';
 
     const distinctDates = Array.from(new Set(dateCols.map((d) => d.dateISO))).sort();
     const map = new Map<string, ParsedHargaRow>();
@@ -3079,10 +3094,13 @@ export function parseMasterHargaRows(
         productName: productName || existing?.productName || '',
         costPrice: detectedMetric === 'hpp' ? latestVal : existing?.costPrice ?? 0,
         sellPrice: detectedMetric === 'price' ? latestVal : existing?.sellPrice ?? 0,
+        wholesalePrice: detectedMetric === 'grosir' ? latestVal : existing?.wholesalePrice ?? 0,
         dailyValuesByDate: dailyValues,
         ...(detectedMetric === 'hpp'
           ? { dailyCostByDate: dailyValues }
-          : { dailySellPriceByDate: dailyValues }),
+          : detectedMetric === 'grosir'
+            ? { dailyWholesalePriceByDate: dailyValues }
+            : { dailySellPriceByDate: dailyValues }),
       });
     }
 
@@ -3094,13 +3112,33 @@ export function parseMasterHargaRows(
     };
   }
 
-  // Case 2: Classic Flat Format (SKU | Product Name | HPP | Harga Jual [+ optional Tanggal])
+  // Case 2: Classic Flat Format (SKU | Product Name | HPP | H.Jual Retail | H.Jual Grosir [+ optional Tanggal])
   const idxDate = findColIndex(headers, ['Tanggal', 'Date', 'Tgl']);
   const idxCost = findColIndex(headers, ['Avg Cost', 'HPP', 'Harga Beli', 'Cost Price', 'Cost', 'Modal']);
-  const idxSell = findColIndex(headers, ['Harga Jual', 'Sell Price', 'Price', 'Harga']);
+  const idxGrosir = findColIndex(headers, [
+    'H.Jual Grosir',
+    'Harga Jual Grosir',
+    'Harga Grosir',
+    'H.Grs',
+    'H Grs',
+    'Wholesale Price',
+    'Grosir',
+  ]);
+  const idxSell = findColIndex(headers, [
+    'H.Jual Retail',
+    'Harga Jual Retail',
+    'Retail Price',
+    'Harga Jual',
+    'Sell Price',
+    'Price',
+    'Harga',
+  ]);
 
   const map = new Map<string, ParsedHargaRow>();
   const dateSet = new Set<string>();
+  let anyCost = false;
+  let anySell = false;
+  let anyGrosir = false;
 
   for (let r = headerIndex + 1; r < rows.length; r++) {
     const row = rows[r];
@@ -3110,17 +3148,29 @@ export function parseMasterHargaRows(
     if (!itemCode || itemCode.toLowerCase().startsWith('total')) continue;
     const productName = String(idxName >= 0 ? row[idxName] : '').trim();
     const costPrice = Math.max(0, round2(parseLocaleNumber(idxCost >= 0 ? row[idxCost] : 0)));
-    const sellPrice = Math.max(0, round2(parseLocaleNumber(idxSell >= 0 ? row[idxSell] : 0)));
-    if (costPrice === 0 && sellPrice === 0) continue;
+    const wholesalePrice = Math.max(
+      0,
+      round2(parseLocaleNumber(idxGrosir >= 0 ? row[idxGrosir] : 0))
+    );
+    const sellPrice =
+      idxSell >= 0 && idxSell !== idxGrosir
+        ? Math.max(0, round2(parseLocaleNumber(row[idxSell])))
+        : 0;
+    if (costPrice === 0 && sellPrice === 0 && wholesalePrice === 0) continue;
+
+    if (costPrice > 0) anyCost = true;
+    if (sellPrice > 0) anySell = true;
+    if (wholesalePrice > 0) anyGrosir = true;
 
     const dateISO = idxDate >= 0 ? parseAnyDateISO(row[idxDate]) : '';
     const mapKey = itemCode.toLowerCase();
     const prev = map.get(mapKey);
 
-    const nextDailyCost = prev?.dailyCostByDate ? { ...prev.dailyCostByDate } : undefined;
-    const nextDailySell = prev?.dailySellPriceByDate ? { ...prev.dailySellPriceByDate } : undefined;
-    let dailyCostObj = nextDailyCost;
-    let dailySellObj = nextDailySell;
+    let dailyCostObj = prev?.dailyCostByDate ? { ...prev.dailyCostByDate } : undefined;
+    let dailySellObj = prev?.dailySellPriceByDate ? { ...prev.dailySellPriceByDate } : undefined;
+    let dailyGrosirObj = prev?.dailyWholesalePriceByDate
+      ? { ...prev.dailyWholesalePriceByDate }
+      : undefined;
 
     if (dateISO) {
       dateSet.add(dateISO);
@@ -3130,6 +3180,9 @@ export function parseMasterHargaRows(
       if (sellPrice > 0) {
         dailySellObj = { ...(dailySellObj ?? {}), [dateISO]: sellPrice };
       }
+      if (wholesalePrice > 0) {
+        dailyGrosirObj = { ...(dailyGrosirObj ?? {}), [dateISO]: wholesalePrice };
+      }
     }
 
     map.set(mapKey, {
@@ -3137,15 +3190,26 @@ export function parseMasterHargaRows(
       productName: productName || prev?.productName || '',
       costPrice: costPrice > 0 ? costPrice : prev?.costPrice ?? 0,
       sellPrice: sellPrice > 0 ? sellPrice : prev?.sellPrice ?? 0,
+      wholesalePrice: wholesalePrice > 0 ? wholesalePrice : prev?.wholesalePrice ?? 0,
       ...(dailyCostObj ? { dailyCostByDate: dailyCostObj } : {}),
       ...(dailySellObj ? { dailySellPriceByDate: dailySellObj } : {}),
+      ...(dailyGrosirObj ? { dailyWholesalePriceByDate: dailyGrosirObj } : {}),
     });
   }
+
+  const flatDetectedMetric: 'hpp' | 'price' | 'grosir' | 'both' =
+    anyGrosir && !anyCost && !anySell
+      ? 'grosir'
+      : anySell && !anyCost && !anyGrosir
+        ? 'price'
+        : anyCost && !anySell && !anyGrosir
+          ? 'hpp'
+          : 'both';
 
   return {
     rows: Array.from(map.values()),
     format: 'flat',
-    detectedMetric: 'both',
+    detectedMetric: flatDetectedMetric,
     dates: Array.from(dateSet).sort(),
   };
 }
