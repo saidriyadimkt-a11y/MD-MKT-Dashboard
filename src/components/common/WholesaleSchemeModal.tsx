@@ -34,6 +34,7 @@ import {
   clampMarkupPct,
   clampMinQty,
   lookupMasterWholesalePrice,
+  roundToNearest500,
   saveWholesalePricingConfig,
   tierQualifiesForMinQty,
 } from '../../utils/wholesalePricing';
@@ -263,7 +264,7 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
     selectedItemSample && selectedItemSample.sellPrice > 0 ? selectedItemSample.sellPrice : 100_000;
   const markupPreviewGrs =
     selectedItemSample && selectedItemSample.masterGrs > 0 ? selectedItemSample.masterGrs : 80_000;
-  const markupPreviewResultPrice = Math.round(
+  const markupPreviewResultPrice = roundToNearest500(
     markupPreviewGrs * (1 + clampMarkupPct(ruleMarkupPct) / 100)
   );
 
@@ -1037,7 +1038,7 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
                       </span>
                     </div>
                     <p className="text-[10px] text-[#7A6A22] dark:text-slate-400">
-                      Rumus: <strong>H.Grs (Master) × (1 + {ruleMarkupPct}%)</strong>
+                      Rumus: <strong>H.Grs (Master) × (1 + {ruleMarkupPct}%)</strong> (dibulatkan ke kelipatan Rp 500 terdekat)
                     </p>
                   </div>
 

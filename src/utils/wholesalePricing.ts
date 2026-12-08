@@ -128,6 +128,17 @@ export function clampMinQty(raw: unknown): number {
   return Math.max(1, Math.min(100_000, Math.round(n)));
 }
 
+/**
+ * Pembulatan harga skema grosir ke kelipatan Rp 500 yang paling mendekati.
+ * Contoh: 12.249 -> 12.000, 12.250 -> 12.500, 12.749 -> 12.500, 12.750 -> 13.000.
+ */
+export function roundToNearest500(val: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  const rounded = Math.round(n / 500) * 500;
+  return rounded > 0 ? rounded : 500;
+}
+
 export function tierQualifiesForMinQty(tier: WholesaleTierDef, minQty: number): boolean {
   const safeMin = Math.max(1, Math.round(Number(minQty) || 1));
   return tier.maxQty === null || tier.maxQty >= safeMin;
@@ -430,7 +441,7 @@ export function computeWholesaleRow(
       isMarkupRule && safeMasterGrs > 0 && tierQualifiesForMinQty(def, minQty);
 
     if (applyMarkupFromGrs) {
-      const tierPrice = Math.max(0, Math.round(safeMasterGrs * (1 + markupPct / 100)));
+      const tierPrice = roundToNearest500(safeMasterGrs * (1 + markupPct / 100));
       const effectiveDiscPct =
         safePrice > 0 ? Math.round(((safePrice - tierPrice) / safePrice) * 1000) / 10 : 0;
       sumTierPrices += tierPrice;
@@ -445,7 +456,9 @@ export function computeWholesaleRow(
       };
     } else {
       const discountPct = clampDiscountPct(fallbackDiscounts[def.key]);
-      const tierPrice = Math.max(0, Math.round(safePrice * (1 - discountPct / 100)));
+      const rawTierPrice = safePrice * (1 - discountPct / 100);
+      const tierPrice =
+        discountPct > 0 ? roundToNearest500(rawTierPrice) : Math.max(0, Math.round(rawTierPrice));
       sumTierPrices += tierPrice;
       tiers[def.key] = {
         key: def.key,
