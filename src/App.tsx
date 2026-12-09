@@ -111,6 +111,11 @@ const SimulasiHargaView = lazy(() =>
     default: m.SimulasiHargaView,
   }))
 );
+const TargetGmView = lazy(() =>
+  import('./components/views/TargetGmView').then((m) => ({
+    default: m.TargetGmView,
+  }))
+);
 const SimulasiTargetView = lazy(() =>
   import('./components/views/SimulasiTargetView').then((m) => ({
     default: m.SimulasiTargetView,
@@ -169,6 +174,11 @@ const PurchaseOrderView = lazy(() =>
 const ProductView = lazy(() =>
   import('./components/views/ProductView').then((m) => ({
     default: m.ProductView,
+  }))
+);
+const MinorMpkmView = lazy(() =>
+  import('./components/views/MinorMpkmView').then((m) => ({
+    default: m.MinorMpkmView,
   }))
 );
 
@@ -392,6 +402,8 @@ const DashboardShell: React.FC = () => {
       }
       case 'inv-product-view':
         return <ProductView />;
+      case 'inv-mino-pkm':
+        return <MinorMpkmView />;
       case 'inv-po-jwp':
         return <PurchaseOrderView key="po-jwp" mode="jwp" />;
       case 'inv-po-monitoring':
@@ -430,6 +442,8 @@ const DashboardShell: React.FC = () => {
         return <SimulasiPromoView />;
       case 'simulasi-harga':
         return <SimulasiHargaView />;
+      case 'target-gm':
+        return <TargetGmView />;
       case 'simulasi-target': {
         const ch = activeNode?.targetChannel ?? 'store';
         return <SimulasiTargetView key={`simulasi-target-${ch}`} channel={ch} />;

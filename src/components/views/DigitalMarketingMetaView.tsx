@@ -16,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
   SingleCalendarRangePicker,
@@ -588,19 +589,22 @@ export const DigitalMarketingMetaView: React.FC = () => {
             ))}
           </div>
 
-          <select
-            aria-label="Filter Platform Meta"
-            value={platformFilter}
-            onChange={(e) => {
-              setPlatformFilter(e.target.value as PlatformFilter);
+          <ExcelColumnFilter
+            variant="pill"
+            label="Platform Meta"
+            shortLabel="Platform"
+            options={[
+              { value: 'Instagram', label: 'Instagram' },
+              { value: 'Facebook', label: 'Facebook' },
+            ]}
+            selectedValues={platformFilter === 'all' ? [] : [platformFilter]}
+            onApply={(vals, isAll) => {
+              setPlatformFilter(
+                isAll || vals.length !== 1 ? 'all' : (vals[0] as PlatformFilter)
+              );
               setPage(1);
             }}
-            className="h-9 px-3 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-          >
-            <option value="all">All Meta (IG &amp; FB)</option>
-            <option value="Instagram">Instagram</option>
-            <option value="Facebook">Facebook</option>
-          </select>
+          />
         </div>
 
         <div className="relative w-full lg:w-72">

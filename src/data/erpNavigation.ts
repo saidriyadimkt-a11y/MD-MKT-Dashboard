@@ -113,8 +113,7 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         id: 'inv-mino-pkm',
         label: 'Minor - MPKM',
         icon: Layers,
-        placeholderDescription:
-          'Pengelolaan parameter Minor dan MPKM (Minimum Order & Maksimum Persediaan) per toko dan SKU.',
+        targetMenu: 'inv-mino-pkm',
       },
       {
         id: 'inv-purchase-order',
@@ -320,7 +319,7 @@ export const ERP_MODULES: ErpModuleConfig[] = [
   {
     id: 'target',
     title: 'Target',
-    subtitle: 'Simulasi Harga, Simulasi Target & Master Target',
+    subtitle: 'Simulasi Harga, Target GM%, Simulasi Target & Master Target',
     icon: Target,
     nodes: [
       {
@@ -328,6 +327,12 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         label: 'Simulasi Harga',
         icon: BadgeDollarSign,
         targetMenu: 'simulasi-harga',
+      },
+      {
+        id: 'tgt-target-gm',
+        label: 'Target GM%',
+        icon: Percent,
+        targetMenu: 'target-gm',
       },
       {
         id: 'tgt-simulasi-target',
@@ -827,7 +832,11 @@ export function getEffectiveAllowedNavSet(permissions?: {
       out.add('tgt-simulasi-target-store');
       out.add('tgt-simulasi-target-marketplace');
     }
-    if (allowedMenus.includes('simulasi-harga')) out.add('tgt-simulasi-harga');
+    if (allowedMenus.includes('simulasi-harga')) {
+      out.add('tgt-simulasi-harga');
+      out.add('tgt-target-gm');
+    }
+    if (allowedMenus.includes('target-gm')) out.add('tgt-target-gm');
     if (allowedMenus.includes('master-target') || allowedMenus.includes('master') || allowedMenus.includes('simulasi-target')) {
       out.add('tgt-master-target-store');
       out.add('tgt-master-target-marketplace');
@@ -856,6 +865,7 @@ export function getEffectiveAllowedNavSet(permissions?: {
       out.has('ar-inventory-stock');
     if (
       allowedMenus.includes('inv-product-view') ||
+      allowedMenus.includes('inv-mino-pkm') ||
       allowedMenus.includes('inv-po-jwp') ||
       allowedMenus.includes('inv-po-monitoring') ||
       allowedMenus.includes('inv-po-report') ||
@@ -867,6 +877,7 @@ export function getEffectiveAllowedNavSet(permissions?: {
       hasAnyArInventory
     ) {
       out.add('inv-product-view');
+      out.add('inv-mino-pkm');
       out.add('inv-po-jwp');
       out.add('inv-po-monitoring');
       out.add('inv-po-report');

@@ -42,8 +42,10 @@ import {
   sumStoreMatrix,
 } from '../../utils/promoMerchEngine';
 import { normalizeItemCodeExact, normalizeItemCodeLoose } from '../../utils/gmMetrics';
+import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { globalLoading } from '../../utils/globalLoading';
 
 const TIPE_PROMO_OPTIONS: TipePromo[] = [
@@ -67,15 +69,27 @@ export const SimulasiPromoView: React.FC = () => {
     dailyStockSnapshots,
     currentUser,
     pushToast,
+    dateBounds,
     isTransactionsPartial,
     ensureTransactionRangesLoaded,
   } = useRetailStore();
   const canImport = currentUser?.permissions.canImport ?? true;
   const canExport = currentUser?.permissions.canExport ?? true;
 
-  const [selectedMonth, setSelectedMonth] = useState<number>(11);
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
+  const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<number>(initialPeriod.year);
   const periodKey = formatPeriodKey(selectedYear, selectedMonth);
+
+  const prevGlobalEndRef = useRef<string>(dateBounds.endISO);
+  useEffect(() => {
+    if (dateBounds.endISO && dateBounds.endISO !== prevGlobalEndRef.current) {
+      prevGlobalEndRef.current = dateBounds.endISO;
+      const next = resolveActiveYearMonth(dateBounds.endISO);
+      setSelectedYear(next.year);
+      setSelectedMonth(next.month);
+    }
+  }, [dateBounds.endISO]);
 
   const [periodData, setPeriodData] = useState<SimulasiPromoPeriodData>(() =>
     buildDefaultPromoPeriodData(
@@ -92,7 +106,7 @@ export const SimulasiPromoView: React.FC = () => {
   const [isSyncing, setIsSyncing] = useState(false);
 
   // Program Simulasi Toolbar & Pagination
-  const [selectedProgramId, setSelectedProgramId] = useState<string>('all');
+  const [selectedProgramIds, setSelectedProgramIds] = useState<string[]>([]);
   const [progSearch, setProgSearch] = useState('');
   const [progPage, setProgPage] = useState(1);
   const [progPageSize, setProgPageSize] = useState(25);
@@ -352,7 +366,7 @@ export const SimulasiPromoView: React.FC = () => {
   const filteredProgItems = useMemo(() => {
     const q = progSearch.trim().toLowerCase();
     return progComputed.filter(({ item, derived }) => {
-      if (selectedProgramId !== 'all' && item.programId !== selectedProgramId) return false;
+      if (selectedProgramIds.length > 0 && !selectedProgramIds.includes(item.programId)) return false;
       if (q) {
         const hit =
           derived.namaProgram.toLowerCase().includes(q) ||
@@ -363,7 +377,7 @@ export const SimulasiPromoView: React.FC = () => {
       }
       return true;
     });
-  }, [progComputed, selectedProgramId, progSearch]);
+  }, [progComputed, selectedProgramIds, progSearch]);
 
   const pagedProgItems = useMemo(() => {
     const start = (progPage - 1) * progPageSize;
@@ -402,7 +416,7 @@ export const SimulasiPromoView: React.FC = () => {
       ...prev,
       programs: [...prev.programs, newProg],
     }));
-    setSelectedProgramId(newProg.id);
+    setSelectedProgramIds([newProg.id]);
     setNewProgName('');
     setShowAddProgramModal(false);
     pushToast(`Program "${newProg.namaProgram}" ditambahkan.`, 'success');
@@ -412,7 +426,7 @@ export const SimulasiPromoView: React.FC = () => {
     e.preventDefault();
     const progId =
       addProgTargetId ||
-      (selectedProgramId !== 'all' ? selectedProgramId : periodData.programs[0]?.id);
+      (selectedProgramIds.length === 1 ? selectedProgramIds[0] : periodData.programs[0]?.id);
     if (!progId) {
       pushToast('Buat program terlebih dahulu via tombol + Program.', 'warning');
       return;
@@ -790,28 +804,27 @@ export const SimulasiPromoView: React.FC = () => {
                   + Program
                 </button>
 
-                <select
-                  value={selectedProgramId}
-                  onChange={(e) => {
-                    setSelectedProgramId(e.target.value);
+                <ExcelColumnFilter
+                  variant="pill"
+                  label={`Program (${periodData.programs.length})`}
+                  shortLabel="Program"
+                  options={periodData.programs.map((p) => ({
+                    value: p.id,
+                    label: `${p.namaProgram} (+${p.estKenaikanPct}%)`,
+                  }))}
+                  selectedValues={selectedProgramIds}
+                  onApply={(vals, isAll) => {
+                    setSelectedProgramIds(isAll ? [] : vals);
                     setProgPage(1);
                   }}
-                  className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-100"
-                >
-                  <option value="all">Semua Program ({periodData.programs.length})</option>
-                  {periodData.programs.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.namaProgram} (+{p.estKenaikanPct}%)
-                    </option>
-                  ))}
-                </select>
+                />
 
                 <button
                   type="button"
                   onClick={() => {
                     setAddProgTargetId(
-                      selectedProgramId !== 'all'
-                        ? selectedProgramId
+                      selectedProgramIds.length === 1
+                        ? selectedProgramIds[0]
                         : periodData.programs[0]?.id ?? ''
                     );
                     setAddProgItemCode(products[0]?.itemCode ?? '');

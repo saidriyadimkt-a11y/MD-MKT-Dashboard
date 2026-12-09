@@ -97,9 +97,11 @@ import {
   getMasterTargetNsForScope,
   hydrateMasterTargetFromApi,
 } from '../../utils/masterTargetStorage';
+import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import { WholesalePriceSection } from './WholesalePriceSection';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { globalLoading } from '../../utils/globalLoading';
 
 const SHORT_MONTHS_ID = [
@@ -186,6 +188,7 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
     importTargets,
     currentUser,
     pushToast,
+    dateBounds,
     isTransactionsPartial,
     loadedTxFromDateISO,
     ensureTransactionRangesLoaded,
@@ -193,9 +196,20 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
   const canExport = currentUser?.permissions.canExport ?? true;
   const canImport = currentUser?.permissions.canImport ?? true;
 
-  const [selectedMonth, setSelectedMonth] = useState<number>(11);
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
+  const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
+  const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
+  const [selectedYear, setSelectedYear] = useState<number>(initialPeriod.year);
   const periodKey = formatPeriodKey(selectedYear, selectedMonth);
+
+  const prevGlobalEndRef = useRef<string>(dateBounds.endISO);
+  useEffect(() => {
+    if (dateBounds.endISO && dateBounds.endISO !== prevGlobalEndRef.current) {
+      prevGlobalEndRef.current = dateBounds.endISO;
+      const next = resolveActiveYearMonth(dateBounds.endISO);
+      setSelectedYear(next.year);
+      setSelectedMonth(next.month);
+    }
+  }, [dateBounds.endISO]);
 
   const [activeStoreTab, setActiveStoreTab] = useState<TargetStoreTab>('same-store');
   const [currencyUnit, setCurrencyUnit] = useState<CurrencyDisplayUnit>('rupiah');
@@ -435,10 +449,10 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
 
   // Panel 2 Detail Filters, Sorting & Pagination
   const [itemSearch, setItemSearch] = useState('');
-  const [tagFilter, setTagFilter] = useState('all');
-  const [roleFilter, setRoleFilter] = useState('all');
-  const [deptFilter, setDeptFilter] = useState('all');
-  const [stockStatusFilter, setStockStatusFilter] = useState<'all' | StockStatusLabel>('all');
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  const [roleFilter, setRoleFilter] = useState<string[]>([]);
+  const [deptFilter, setDeptFilter] = useState<string[]>([]);
+  const [stockStatusFilter, setStockStatusFilter] = useState<string[]>([]);
   const [sortKey, setSortKey] = useState<ItemSortKey>('targetDpp');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
@@ -1670,10 +1684,10 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
         if (selectedDimensionFilter !== 'all' && d[dimensionKey] !== selectedDimensionFilter) {
           return false;
         }
-        if (tagFilter !== 'all' && d.tag !== tagFilter) return false;
-        if (roleFilter !== 'all' && d.productRole !== roleFilter) return false;
-        if (deptFilter !== 'all' && d.dept !== deptFilter) return false;
-        if (stockStatusFilter !== 'all' && d.statusStok !== stockStatusFilter) return false;
+        if (tagFilter.length > 0 && !tagFilter.includes(d.tag)) return false;
+        if (roleFilter.length > 0 && !roleFilter.includes(d.productRole)) return false;
+        if (deptFilter.length > 0 && !deptFilter.includes(d.dept)) return false;
+        if (stockStatusFilter.length > 0 && !stockStatusFilter.includes(d.statusStok)) return false;
         if (q) {
           const hit =
             d.itemCode.toLowerCase().includes(q) ||
@@ -2762,68 +2776,75 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
               />
             </div>
 
-            <select
-              value={tagFilter}
-              onChange={(e) => {
-                setTagFilter(e.target.value);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Tag"
+              shortLabel="Tag"
+              options={filterOptions.tags.map((t) => ({ value: t.code, label: t.label }))}
+              selectedValues={tagFilter}
+              onApply={(vals, isAll) => {
+                setTagFilter(isAll ? [] : vals);
                 setPage(1);
               }}
-              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 max-w-[180px]"
-            >
-              <option value="all">Semua Tag</option>
-              {filterOptions.tags.map((t) => (
-                <option key={t.code} value={t.code}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={roleFilter}
-              onChange={(e) => {
-                setRoleFilter(e.target.value);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Role"
+              shortLabel="Role"
+              options={filterOptions.roles.map((r) => ({ value: r, label: r }))}
+              selectedValues={roleFilter}
+              onApply={(vals, isAll) => {
+                setRoleFilter(isAll ? [] : vals);
                 setPage(1);
               }}
-              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-            >
-              <option value="all">Semua Role</option>
-              {filterOptions.roles.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={deptFilter}
-              onChange={(e) => {
-                setDeptFilter(e.target.value);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Dept"
+              shortLabel="Dept"
+              options={filterOptions.depts.map((dp) => ({ value: dp, label: dp }))}
+              selectedValues={deptFilter}
+              onApply={(vals, isAll) => {
+                setDeptFilter(isAll ? [] : vals);
                 setPage(1);
               }}
-              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-            >
-              <option value="all">Semua Dept</option>
-              {filterOptions.depts.map((dp) => (
-                <option key={dp} value={dp}>
-                  {dp}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={stockStatusFilter}
-              onChange={(e) => {
-                setStockStatusFilter(e.target.value as 'all' | StockStatusLabel);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Status Stok"
+              shortLabel="Status"
+              options={['Aman', 'Not OK', 'Kritis', 'OOS'].map((st) => ({ value: st, label: st }))}
+              selectedValues={stockStatusFilter}
+              onApply={(vals, isAll) => {
+                setStockStatusFilter(isAll ? [] : vals);
                 setPage(1);
               }}
-              className="px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-            >
-              <option value="all">Semua Status Stok</option>
-              <option value="Aman">Aman</option>
-              <option value="Not OK">Not OK</option>
-              <option value="Kritis">Kritis</option>
-              <option value="OOS">OOS</option>
-            </select>
+            />
+
+            {(tagFilter.length > 0 ||
+              roleFilter.length > 0 ||
+              deptFilter.length > 0 ||
+              stockStatusFilter.length > 0 ||
+              itemSearch.trim().length > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTagFilter([]);
+                  setRoleFilter([]);
+                  setDeptFilter([]);
+                  setStockStatusFilter([]);
+                  setItemSearch('');
+                  setPage(1);
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#5E5CE6] hover:underline"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset Filter
+              </button>
+            )}
 
             {canImport && (
               <div className="inline-flex items-center gap-1.5">

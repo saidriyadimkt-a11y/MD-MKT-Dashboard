@@ -25,6 +25,7 @@ import {
 import { HijriCalendarEntry } from '../../types/retail';
 import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
@@ -134,9 +135,9 @@ export const MasterKalenderView: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [filterYear, setFilterYear] = useState<string>('all');
   const [filterMonthMasehi, setFilterMonthMasehi] = useState<string>('all');
-  const [filterMonthHijri, setFilterMonthHijri] = useState<string>('all');
-  const [filterEvent, setFilterEvent] = useState<string>('all');
-  const [filterFlag, setFilterFlag] = useState<'all' | 'edge29' | 'manual'>('all');
+  const [filterMonthHijri, setFilterMonthHijri] = useState<string[]>([]);
+  const [filterEvent, setFilterEvent] = useState<string[]>([]);
+  const [filterFlag, setFilterFlag] = useState<string[]>([]);
   const [pageSize, setPageSize] = useState<number>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
@@ -181,12 +182,15 @@ export const MasterKalenderView: React.FC = () => {
       if (filterMonthMasehi !== 'all' && e.masehiISO.slice(5, 7) !== filterMonthMasehi) {
         return false;
       }
-      if (filterMonthHijri !== 'all' && String(e.hijriMonth) !== filterMonthHijri) {
+      if (filterMonthHijri.length > 0 && !filterMonthHijri.includes(String(e.hijriMonth))) {
         return false;
       }
-      if (filterEvent !== 'all' && e.eventMusiman !== filterEvent) return false;
-      if (filterFlag === 'edge29' && !e.isEdgeCase29) return false;
-      if (filterFlag === 'manual' && !e.isManualOverride) return false;
+      if (filterEvent.length > 0 && !filterEvent.includes(e.eventMusiman)) return false;
+      if (filterFlag.length > 0) {
+        const matchEdge = filterFlag.includes('edge29') && Boolean(e.isEdgeCase29);
+        const matchManual = filterFlag.includes('manual') && Boolean(e.isManualOverride);
+        if (!matchEdge && !matchManual) return false;
+      }
 
       if (q) {
         const mDisp = formatMasehiDisplay(e.masehiISO).toLowerCase();
@@ -623,12 +627,16 @@ export const MasterKalenderView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setFilterFlag(filterFlag === 'manual' ? 'all' : 'manual');
+              setFilterFlag(
+                filterFlag.length === 1 && filterFlag[0] === 'manual' ? [] : ['manual']
+              );
               setCurrentPage(1);
             }}
             className="mt-1 text-[11px] font-semibold text-[#F9A602] dark:text-indigo-400 hover:underline"
           >
-            {filterFlag === 'manual' ? 'Tampilkan semua baris' : 'Filter baris manual/import'}
+            {filterFlag.length === 1 && filterFlag[0] === 'manual'
+              ? 'Tampilkan semua baris'
+              : 'Filter baris manual/import'}
           </button>
         </div>
 
@@ -642,12 +650,14 @@ export const MasterKalenderView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setFilterFlag(filterFlag === 'edge29' ? 'all' : 'edge29');
+              setFilterFlag(
+                filterFlag.length === 1 && filterFlag[0] === 'edge29' ? [] : ['edge29']
+              );
               setCurrentPage(1);
             }}
             className="mt-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline"
           >
-            {filterFlag === 'edge29'
+            {filterFlag.length === 1 && filterFlag[0] === 'edge29'
               ? 'Tampilkan semua baris'
               : 'Tinjau tanggal 30 → 29 otomatis'}
           </button>
@@ -1040,72 +1050,66 @@ export const MasterKalenderView: React.FC = () => {
               );
             })()}
 
-            <select
-              value={filterMonthHijri}
-              onChange={(e) => {
-                setFilterMonthHijri(e.target.value);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Bln Hijriyah"
+              shortLabel="Hijriyah"
+              options={HIJRI_MONTH_NAMES.map((hName, idx) => ({
+                value: String(idx + 1),
+                label: `${idx + 1}. ${hName}`,
+              }))}
+              selectedValues={filterMonthHijri}
+              onApply={(vals, isAll) => {
+                setFilterMonthHijri(isAll ? [] : vals);
                 setCurrentPage(1);
               }}
-              aria-label="Filter Bulan Hijriyah"
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Bln Hijriyah</option>
-              {HIJRI_MONTH_NAMES.map((hName, idx) => (
-                <option key={hName} value={String(idx + 1)}>
-                  {idx + 1}. {hName}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={filterEvent}
-              onChange={(e) => {
-                setFilterEvent(e.target.value);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Event"
+              shortLabel="Event"
+              options={SEASONAL_EVENT_OPTIONS.map((ev) => ({ value: ev, label: ev }))}
+              selectedValues={filterEvent}
+              onApply={(vals, isAll) => {
+                setFilterEvent(isAll ? [] : vals);
                 setCurrentPage(1);
               }}
-              aria-label="Filter Event Musiman"
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Event</option>
-              {SEASONAL_EVENT_OPTIONS.map((ev) => (
-                <option key={ev} value={ev}>
-                  {ev}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={filterFlag}
-              onChange={(e) => {
-                setFilterFlag(e.target.value as 'all' | 'edge29' | 'manual');
+            <ExcelColumnFilter
+              variant="pill"
+              label="Status"
+              shortLabel="Status"
+              options={[
+                { value: 'edge29', label: 'Edge Case 29/30' },
+                { value: 'manual', label: 'Manual / Import' },
+              ]}
+              selectedValues={filterFlag}
+              onApply={(vals, isAll) => {
+                setFilterFlag(isAll ? [] : vals);
                 setCurrentPage(1);
               }}
-              aria-label="Filter Status"
-              className="px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Status</option>
-              <option value="edge29">Edge Case 29/30</option>
-              <option value="manual">Manual / Import</option>
-            </select>
+            />
 
             {(searchTerm ||
               filterYear !== 'all' ||
               filterMonthMasehi !== 'all' ||
-              filterMonthHijri !== 'all' ||
-              filterEvent !== 'all' ||
-              filterFlag !== 'all') && (
+              filterMonthHijri.length > 0 ||
+              filterEvent.length > 0 ||
+              filterFlag.length > 0) && (
               <button
                 type="button"
                 onClick={() => {
                   setSearchTerm('');
                   setFilterYear('all');
                   setFilterMonthMasehi('all');
-                  setFilterMonthHijri('all');
-                  setFilterEvent('all');
-                  setFilterFlag('all');
+                  setFilterMonthHijri([]);
+                  setFilterEvent([]);
+                  setFilterFlag([]);
                   setCurrentPage(1);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#5E5CE6] hover:underline"
               >
                 <Filter className="w-3 h-3" />
                 <span>Reset Filter</span>

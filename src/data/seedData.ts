@@ -17,8 +17,9 @@ import {
   UserPermissions,
 } from '../types/retail';
 import { deriveAllowedNavIdsFromMenus } from './erpNavigation';
+import { getTodayISO } from '../utils/currentDate';
 
-export const REFERENCE_TODAY_ISO = '2026-11-19';
+export const REFERENCE_TODAY_ISO = getTodayISO();
 
 export const MANAGER_AVATAR_PATH = '/src/assets/images/avatar_store_manager_1795093308730.jpg';
 export const PROD_COFFEE_IMG = '/src/assets/images/prod_coffee_bottle_1795093307550.jpg';
@@ -654,6 +655,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
   'report-gm': 'Report GM%',
   'report-stok': 'Report Stok',
   'inv-product-view': 'Product View',
+  'inv-mino-pkm': 'Minor - MPKM',
   'inv-po-jwp': 'JWP (Jadwal PO)',
   'inv-po-monitoring': 'Monitoring PO',
   'inv-po-report': 'Report PO',
@@ -662,6 +664,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
   'report-promo': 'Report Promo',
   'simulasi-promo': 'Simulasi Promo',
   'simulasi-harga': 'Simulasi Harga',
+  'target-gm': 'Target GM%',
   'simulasi-target': 'Target Planning',
   'monitoring-upload': 'Monitoring Upload',
   'ai-analisis': 'AI Analisa Data',
@@ -685,12 +688,14 @@ export const ALL_MENU_OPTIONS: Array<{ key: MenuKey; label: string; group: strin
   { key: 'report-gm', label: 'Report GM%', group: 'Report' },
   { key: 'report-stok', label: 'Report Stok', group: 'Menu Utama' },
   { key: 'inv-product-view', label: 'Product View', group: 'Inventori' },
+  { key: 'inv-mino-pkm', label: 'Minor - MPKM', group: 'Inventori' },
   { key: 'inv-po-jwp', label: 'Purchase Order — JWP (Jadwal PO)', group: 'Inventori' },
   { key: 'inv-po-monitoring', label: 'Purchase Order — Monitoring', group: 'Inventori' },
   { key: 'inv-po-report', label: 'Purchase Order — Report', group: 'Inventori' },
   { key: 'report-monthly-pptx', label: 'Monthly Report PPTX', group: 'Report' },
   { key: 'simulasi-target', label: 'Target Planning (Simulasi Target)', group: 'Merchandise' },
   { key: 'simulasi-harga', label: 'Simulasi Harga', group: 'Merchandise' },
+  { key: 'target-gm', label: 'Target GM%', group: 'Merchandise' },
   { key: 'monitoring-upload', label: 'Monitoring Upload', group: 'Master' },
   { key: 'ai-analisis', label: 'AI Analisa Data', group: 'Menu Utama' },
   { key: 'master', label: 'Master', group: 'Pengelolaan' },
@@ -718,6 +723,7 @@ export const ROLE_PRESETS: Record<
         'report-gm',
         'report-stok',
         'inv-product-view',
+        'inv-mino-pkm',
         'inv-po-jwp',
         'inv-po-monitoring',
         'inv-po-report',
@@ -726,6 +732,7 @@ export const ROLE_PRESETS: Record<
         'report-promo',
         'simulasi-promo',
         'simulasi-harga',
+        'target-gm',
         'simulasi-target',
         'monitoring-upload',
         'ai-analisis',
@@ -757,6 +764,7 @@ export const ROLE_PRESETS: Record<
         'report-gm',
         'report-stok',
         'inv-product-view',
+        'inv-mino-pkm',
         'inv-po-jwp',
         'inv-po-monitoring',
         'inv-po-report',
@@ -765,6 +773,7 @@ export const ROLE_PRESETS: Record<
         'report-promo',
         'simulasi-promo',
         'simulasi-harga',
+        'target-gm',
         'simulasi-target',
         'monitoring-upload',
         'ai-analisis',
@@ -795,6 +804,7 @@ export const ROLE_PRESETS: Record<
         'report-gm',
         'report-stok',
         'inv-product-view',
+        'inv-mino-pkm',
         'inv-po-jwp',
         'inv-po-monitoring',
         'inv-po-report',
@@ -826,6 +836,7 @@ export const ROLE_PRESETS: Record<
         'report-gm',
         'report-stok',
         'inv-product-view',
+        'inv-mino-pkm',
         'inv-po-jwp',
         'inv-po-monitoring',
         'inv-po-report',

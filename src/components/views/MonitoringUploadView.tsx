@@ -32,6 +32,7 @@ import {
   useMasterSubmenuCache,
 } from '../../context/MasterCacheContext';
 import { ImportKind, UploadLogEntry } from '../../types/retail';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
 import { exportToCSV, formatDateID } from '../../utils/formatters';
 import {
@@ -239,7 +240,7 @@ export const MonitoringUploadView: React.FC = () => {
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [fileListKindFilter, setFileListKindFilter] = useState<'all' | ImportKind>('all');
+  const [fileListKindFilter, setFileListKindFilter] = useState<string[]>([]);
 
   // Period-based delete modal state for Monitoring Master Data cards (Sales s/d Tag Product)
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -975,7 +976,7 @@ export const MonitoringUploadView: React.FC = () => {
   const filteredUploadLogs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return uploadLogs.filter((log) => {
-      if (fileListKindFilter !== 'all' && log.importKind !== fileListKindFilter) return false;
+      if (fileListKindFilter.length > 0 && !fileListKindFilter.includes(log.importKind)) return false;
       if (!q) return true;
       return (
         log.fileName.toLowerCase().includes(q) ||
@@ -1809,25 +1810,28 @@ export const MonitoringUploadView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={fileListKindFilter}
-              onChange={(e) => setFileListKindFilter(e.target.value as 'all' | ImportKind)}
-              aria-label="Filter Jenis File Riwayat"
-              className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
-            >
-              <option value="all">Semua Jenis File</option>
-              <option value="customer-invoices">Sales Invoice</option>
-              <option value="daily-sales-perf">SPD, STD &amp; APC</option>
-              <option value="master-harga">Master Harga</option>
-              <option value="daily-stock">Stok Harian</option>
-              <option value="oos-report">Report OOS (Stok 0)</option>
-              <option value="master-member">Master Member</option>
-              <option value="master-social-media">Master Social Media</option>
-              <option value="master-event-cs">Master Event &amp; CS</option>
-              <option value="master-product">Master Produk</option>
-              <option value="targets">Target Item &amp; SPD</option>
-              <option value="master-tag-product">Master Tag Product</option>
-            </select>
+            <ExcelColumnFilter
+              variant="pill"
+              label="Jenis File"
+              shortLabel="Jenis"
+              options={[
+                { value: 'customer-invoices', label: 'Sales Invoice' },
+                { value: 'daily-sales-perf', label: 'SPD, STD & APC' },
+                { value: 'master-harga', label: 'Master Harga' },
+                { value: 'daily-stock', label: 'Stok Harian' },
+                { value: 'oos-report', label: 'Report OOS (Stok 0)' },
+                { value: 'master-member', label: 'Master Member' },
+                { value: 'master-social-media', label: 'Master Social Media' },
+                { value: 'master-event-cs', label: 'Master Event & CS' },
+                { value: 'master-product', label: 'Master Produk' },
+                { value: 'targets', label: 'Target Item & SPD' },
+                { value: 'master-tag-product', label: 'Master Tag Product' },
+              ]}
+              selectedValues={fileListKindFilter}
+              onApply={(vals, isAll) => {
+                setFileListKindFilter(isAll ? [] : vals);
+              }}
+            />
           </div>
         </div>
 

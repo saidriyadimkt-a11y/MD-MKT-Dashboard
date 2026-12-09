@@ -2930,6 +2930,7 @@ export function registerApiRoutes(app: Express): void {
     'inv_po_kendala_notes',
     'target_sim_wholesale_pricing_v1',
     'master_wholesale_prices_v1',
+    'master_target_gm_config_v1',
   ]);
 
   app.get('/api/reports/config/:key', requireAuth, async (req: AuthenticatedRequest, res) => {

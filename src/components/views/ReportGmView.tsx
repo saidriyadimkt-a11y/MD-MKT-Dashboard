@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
   SingleCalendarRangePicker,
   extractMonthsInRange,
@@ -1591,19 +1592,16 @@ export const ReportGmView: React.FC = () => {
         {/* Single-Row Integrated Toolbar: Left = Semua Group + Value Selector (QTY | NS | GP | GM%) | Right = Collapse All + Level Periode */}
         <div className="px-3.5 py-2.5 bg-[#FDF9EC] dark:bg-slate-800/70 border-b border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 no-print">
           <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={group}
-              onChange={(e) => setGroup(e.target.value)}
-              aria-label="Filter Role Group"
-              className="px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-950 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/25"
-            >
-              <option value="ALL">Semua Group</option>
-              {model.filterOptions.groups.map((g) => (
-                <option key={g} value={g}>
-                  {g}
-                </option>
-              ))}
-            </select>
+            <ExcelColumnFilter
+              variant="pill"
+              label="Group"
+              shortLabel="Group"
+              options={model.filterOptions.groups.map((g) => ({ value: g, label: g }))}
+              selectedValues={group === 'ALL' ? [] : [group]}
+              onApply={(vals, isAll) => {
+                setGroup(isAll || vals.length === 0 ? 'ALL' : vals[0]);
+              }}
+            />
 
             {renderMetricToggleGroup()}
 

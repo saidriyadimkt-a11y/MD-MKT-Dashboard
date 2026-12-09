@@ -2976,6 +2976,30 @@ export interface ParsedMasterHargaResult {
   format: 'daily-matrix' | 'flat';
   detectedMetric: 'hpp' | 'price' | 'grosir' | 'both';
   dates: string[];
+  reportSite?: string;
+  reportExportDateISO?: string;
+  isPriceListReport?: boolean;
+}
+
+function extractDateFromFileNameISO(fileName: string): string {
+  const name = String(fileName || '');
+  if (!name) return '';
+  // YYYY-MM-DD or YYYY_MM_DD or YYYY.MM.DD
+  const iso = name.match(/(20\d{2})[-_./](0?[1-9]|1[0-2])[-_./](0?[1-9]|[12]\d|3[01])/);
+  if (iso) {
+    return formatValidUTCDateISO(Number(iso[1]), Number(iso[2]), Number(iso[3]));
+  }
+  // DD-MM-YYYY or DD_MM_YYYY
+  const dmy = name.match(/(0?[1-9]|[12]\d|3[01])[-_./](0?[1-9]|1[0-2])[-_./](20\d{2})/);
+  if (dmy) {
+    return formatValidUTCDateISO(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]));
+  }
+  // Compact YYYYMMDD
+  const compact = name.match(/\b(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])\b/);
+  if (compact) {
+    return formatValidUTCDateISO(Number(compact[1]), Number(compact[2]), Number(compact[3]));
+  }
+  return '';
 }
 
 export function parseMasterHargaRows(
@@ -2988,6 +3012,9 @@ export function parseMasterHargaRows(
     'SKU',
     'ITEM NAME',
     'PRODUCT NAME',
+    'COGS',
+    'Unit Price',
+    'Customer ID',
     'AVG COST',
     'Harga Jual',
     'H.Jual Retail',
@@ -2998,6 +3025,54 @@ export function parseMasterHargaRows(
     'Sell Price',
   ]);
   const rawHeaderRow = rows[headerIndex] ?? [];
+
+  // Extract report metadata from rows above the table header (e.g. ERP "PRICE LIST REPORT")
+  let reportSite = '';
+  let reportExportDateISO = '';
+  let reportPeriodDateISO = '';
+  let isPriceListReport = false;
+
+  const extractMetaRightValue = (row: unknown[], labelCellIdx: number): unknown => {
+    const rawLabel = String(row[labelCellIdx] ?? '').trim();
+    const colonIdx = rawLabel.indexOf(':');
+    if (colonIdx >= 0) {
+      const inlineVal = rawLabel.slice(colonIdx + 1).trim();
+      if (inlineVal && inlineVal !== '-') return inlineVal;
+    }
+    for (let c = labelCellIdx + 1; c < Math.min(row.length, labelCellIdx + 6); c++) {
+      const v = row[c];
+      if (v !== null && v !== undefined && String(v).trim() !== '') {
+        return v;
+      }
+    }
+    return '';
+  };
+
+  for (let r = 0; r < Math.min(headerIndex, 12); r++) {
+    const row = rows[r] ?? [];
+    for (let c = 0; c < Math.min(row.length, 8); c++) {
+      const cellStr = String(row[c] ?? '').trim();
+      if (!cellStr) continue;
+      const lower = cellStr.toLowerCase();
+      if (lower.includes('price list report') || lower.includes('pricelist report')) {
+        isPriceListReport = true;
+      } else if (/^(site|outlet|cabang|store)\s*:?/i.test(cellStr)) {
+        const val = String(extractMetaRightValue(row, c) ?? '').trim();
+        if (val && val !== '-') reportSite = val;
+      } else if (/^(export\s*date|tanggal\s*export|tgl\s*export|tanggal\s*tarik)\s*:?/i.test(cellStr)) {
+        const val = extractMetaRightValue(row, c);
+        const parsed = parseAnyDateISO(val);
+        if (parsed) reportExportDateISO = parsed;
+      } else if (/^(period|periode)\s*:?/i.test(cellStr)) {
+        const val = extractMetaRightValue(row, c);
+        const parsed = parseAnyDateISO(val);
+        if (parsed) reportPeriodDateISO = parsed;
+      }
+    }
+  }
+  const effectiveReportDateISO =
+    reportExportDateISO || reportPeriodDateISO || extractDateFromFileNameISO(fileName);
+
   const idxCode = findColIndex(headers, ['SKU', 'Item Code', 'ItemCode', 'Kode Item', 'Kode']);
   const idxName = findColIndex(headers, [
     'Item Name',
@@ -3112,27 +3187,117 @@ export function parseMasterHargaRows(
     };
   }
 
-  // Case 2: Classic Flat Format (SKU | Product Name | HPP | H.Jual Retail | H.Jual Grosir [+ optional Tanggal])
-  const idxDate = findColIndex(headers, ['Tanggal', 'Date', 'Tgl']);
-  const idxCost = findColIndex(headers, ['Avg Cost', 'HPP', 'Harga Beli', 'Cost Price', 'Cost', 'Modal']);
-  const idxGrosir = findColIndex(headers, [
-    'H.Jual Grosir',
-    'Harga Jual Grosir',
-    'Harga Grosir',
-    'H.Grs',
-    'H Grs',
-    'Wholesale Price',
-    'Grosir',
-  ]);
-  const idxSell = findColIndex(headers, [
-    'H.Jual Retail',
-    'Harga Jual Retail',
-    'Retail Price',
-    'Harga Jual',
-    'Sell Price',
-    'Price',
-    'Harga',
-  ]);
+  // Case 2: Classic Flat Format OR ERP "PRICE LIST REPORT" (COGS <Site> & Unit Price <Site> + Export Date)
+  // Avoid matching metadata timestamp columns like "Active Date" or "Last Update Tag" as price date!
+  const idxDate = headers.findIndex((h) => {
+    const clean = String(h ?? '').trim().toLowerCase();
+    if (!clean) return false;
+    if (
+      clean.includes('active') ||
+      clean.includes('update') ||
+      clean.includes('create') ||
+      clean.includes('expir') ||
+      clean.includes('register')
+    ) {
+      return false;
+    }
+    return (
+      clean === 'tanggal' ||
+      clean === 'date' ||
+      clean === 'tgl' ||
+      clean === 'price date' ||
+      clean === 'tanggal harga' ||
+      clean === 'tgl harga' ||
+      clean === 'effective date'
+    );
+  });
+
+  // Collect all COGS/HPP, H.Jual Grosir, and Unit Price/H.Jual Retail columns (supports dynamic site suffixes like "COGS Outlet Gayungsari" & "Unit Price Outlet Gayungsari")
+  const costCols: number[] = [];
+  const grosirCols: number[] = [];
+  const sellCols: number[] = [];
+  headers.forEach((rawH, idx) => {
+    if (idx === idxCode || idx === idxName || idx === idxDate) return;
+    const h = String(rawH ?? '').trim().toLowerCase();
+    if (!h) return;
+    if (/^(cogs|hpp|avg\s*cost|harga\s*beli|h\.?\s*beli|cost\s*price|cost|modal)(\b|$)/i.test(h)) {
+      if (!h.includes('%') && !h.includes('center')) {
+        costCols.push(idx);
+      }
+      return;
+    }
+    if (
+      /^(h\.?\s*jual\s*grosir|harga\s*jual\s*grosir|harga\s*grosir|h\.?\s*grs|h\s*grs|wholesale\s*price|grosir)(\b|$)/i.test(
+        h
+      )
+    ) {
+      grosirCols.push(idx);
+      return;
+    }
+    if (
+      /^(unit\s*price|h\.?\s*jual\s*retail|harga\s*jual\s*retail|retail\s*price|harga\s*jual|h\.?\s*jual|sell(ing)?\s*price|price|harga)(\b|$)/i.test(
+        h
+      )
+    ) {
+      if (!h.includes('%') && !h.includes('grosir') && !h.includes('beli')) {
+        sellCols.push(idx);
+      }
+    }
+  });
+
+  // Fallback to classic findColIndex if regex didn't catch a localized header
+  if (costCols.length === 0) {
+    const fallbackCost = findColIndex(headers, ['Avg Cost', 'COGS', 'HPP', 'Harga Beli', 'Cost Price', 'Cost', 'Modal']);
+    if (fallbackCost >= 0) costCols.push(fallbackCost);
+  }
+  if (grosirCols.length === 0) {
+    const fallbackGrosir = findColIndex(headers, [
+      'H.Jual Grosir',
+      'Harga Jual Grosir',
+      'Harga Grosir',
+      'H.Grs',
+      'H Grs',
+      'Wholesale Price',
+      'Grosir',
+    ]);
+    if (fallbackGrosir >= 0) grosirCols.push(fallbackGrosir);
+  }
+  if (sellCols.length === 0) {
+    const fallbackSell = findColIndex(headers, [
+      'Unit Price',
+      'H.Jual Retail',
+      'Harga Jual Retail',
+      'Retail Price',
+      'Harga Jual',
+      'Sell Price',
+      'Price',
+      'Harga',
+    ]);
+    if (fallbackSell >= 0 && !grosirCols.includes(fallbackSell) && !costCols.includes(fallbackSell)) {
+      sellCols.push(fallbackSell);
+    }
+  }
+
+  const readAvgPositive = (row: unknown[], colIndices: number[]): number => {
+    if (colIndices.length === 0) return 0;
+    let sum = 0;
+    let cnt = 0;
+    for (let i = 0; i < colIndices.length; i++) {
+      const v = Math.max(0, round2(parseLocaleNumber(row[colIndices[i]])));
+      if (v > 0) {
+        sum += v;
+        cnt++;
+      }
+    }
+    return cnt > 0 ? round2(sum / cnt) : 0;
+  };
+
+  if (
+    costCols.some((c) => /^cogs\b/i.test(String(headers[c] ?? '').trim())) &&
+    sellCols.some((c) => /^unit\s*price\b/i.test(String(headers[c] ?? '').trim()))
+  ) {
+    isPriceListReport = true;
+  }
 
   const map = new Map<string, ParsedHargaRow>();
   const dateSet = new Set<string>();
@@ -3145,25 +3310,24 @@ export function parseMasterHargaRows(
     if (isRowEmptyFast(row)) continue;
     const rawCode = String(idxCode >= 0 ? row[idxCode] : row[0] ?? '').trim();
     const itemCode = /^\d+\.0+$/.test(rawCode) ? rawCode.replace(/\.0+$/, '') : rawCode;
-    if (!itemCode || itemCode.toLowerCase().startsWith('total')) continue;
+    if (!itemCode) continue;
+    const lowerCode = itemCode.toLowerCase();
+    if (lowerCode.startsWith('total') || lowerCode.startsWith('grand total') || lowerCode === 'item code' || lowerCode === 'sku') {
+      continue;
+    }
     const productName = String(idxName >= 0 ? row[idxName] : '').trim();
-    const costPrice = Math.max(0, round2(parseLocaleNumber(idxCost >= 0 ? row[idxCost] : 0)));
-    const wholesalePrice = Math.max(
-      0,
-      round2(parseLocaleNumber(idxGrosir >= 0 ? row[idxGrosir] : 0))
-    );
-    const sellPrice =
-      idxSell >= 0 && idxSell !== idxGrosir
-        ? Math.max(0, round2(parseLocaleNumber(row[idxSell])))
-        : 0;
+    const costPrice = readAvgPositive(row, costCols);
+    const wholesalePrice = readAvgPositive(row, grosirCols);
+    const sellPrice = readAvgPositive(row, sellCols);
     if (costPrice === 0 && sellPrice === 0 && wholesalePrice === 0) continue;
 
     if (costPrice > 0) anyCost = true;
     if (sellPrice > 0) anySell = true;
     if (wholesalePrice > 0) anyGrosir = true;
 
-    const dateISO = idxDate >= 0 ? parseAnyDateISO(row[idxDate]) : '';
-    const mapKey = itemCode.toLowerCase();
+    const dateISO =
+      (idxDate >= 0 ? parseAnyDateISO(row[idxDate]) : '') || effectiveReportDateISO;
+    const mapKey = lowerCode;
     const prev = map.get(mapKey);
 
     let dailyCostObj = prev?.dailyCostByDate ? { ...prev.dailyCostByDate } : undefined;
@@ -3211,6 +3375,9 @@ export function parseMasterHargaRows(
     format: 'flat',
     detectedMetric: flatDetectedMetric,
     dates: Array.from(dateSet).sort(),
+    ...(reportSite ? { reportSite } : {}),
+    ...(effectiveReportDateISO ? { reportExportDateISO: effectiveReportDateISO } : {}),
+    ...(isPriceListReport ? { isPriceListReport: true } : {}),
   };
 }
 

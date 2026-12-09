@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
@@ -1607,22 +1608,20 @@ export const ReportPromoView: React.FC = () => {
           </div>
 
           {/* Filter Mekanisme Promo */}
-          <div className="w-full sm:w-48">
+          <div className="w-full sm:w-auto">
             <label className="block text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400 mb-1">
               Mekanisme Promo
             </label>
-            <select
-              value={mechanismFilter}
-              onChange={(e) => setMechanismFilter(e.target.value)}
-              className="w-full h-9 px-2.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              <option value="all">Semua Mekanisme ({allMechanisms.length})</option>
-              {allMechanisms.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+            <ExcelColumnFilter
+              variant="pill"
+              label={`Mekanisme (${allMechanisms.length})`}
+              shortLabel="Mekanisme"
+              options={allMechanisms.map((m) => ({ value: m, label: m }))}
+              selectedValues={mechanismFilter === 'all' ? [] : [mechanismFilter]}
+              onApply={(vals, isAll) => {
+                setMechanismFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+              }}
+            />
           </div>
 
           {/* Pencarian */}
@@ -1912,40 +1911,34 @@ export const ReportPromoView: React.FC = () => {
               <span>Filter:</span>
             </div>
 
-            <select
-              value={storeTableMechanism}
-              onChange={(e) => {
-                setStoreTableMechanism(e.target.value);
+            <ExcelColumnFilter
+              variant="pill"
+              label="Mekanisme"
+              shortLabel="Mekanisme"
+              options={allMechanisms.map((m) => ({ value: m, label: m }))}
+              selectedValues={storeTableMechanism === 'all' ? [] : [storeTableMechanism]}
+              onApply={(vals, isAll) => {
+                setStoreTableMechanism(isAll || vals.length === 0 ? 'all' : vals[0]);
                 setStoreTableItemCode('all');
               }}
-              aria-label="Filter Mekanisme Promo Detail Sales per Toko"
-              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              <option value="all">
-                {mechanismFilter !== 'all'
-                  ? `Ikuti Filter Atas (${mechanismFilter})`
-                  : 'Semua Mekanisme'}
-              </option>
-              {allMechanisms.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
+            />
 
-            <select
-              value={storeTableItemCode}
-              onChange={(e) => setStoreTableItemCode(e.target.value)}
-              aria-label="Filter Item Promo Detail Sales per Toko"
-              className="px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 max-w-[260px]"
-            >
-              <option value="all">Semua Item ({storeTableItemOptions.length})</option>
-              {storeTableItemOptions.slice(0, 300).map((it) => (
-                <option key={`${it.mechanism}-${it.itemCode}`} value={it.itemCode}>
-                  {it.itemCode} — {it.itemName}
-                </option>
-              ))}
-            </select>
+            <ExcelColumnFilter
+              variant="pill"
+              label={`Item (${storeTableItemOptions.length})`}
+              shortLabel="Item"
+              widthClass="w-80"
+              options={storeTableItemOptions.map((it) => ({
+                value: it.itemCode,
+                label: it.itemCode,
+                subLabel: it.itemName,
+                searchText: `${it.itemCode} ${it.itemName}`,
+              }))}
+              selectedValues={storeTableItemCode === 'all' ? [] : [storeTableItemCode]}
+              onApply={(vals, isAll) => {
+                setStoreTableItemCode(isAll || vals.length === 0 ? 'all' : vals[0]);
+              }}
+            />
 
             {(storeTableMechanism !== 'all' || storeTableItemCode !== 'all') && (
               <button

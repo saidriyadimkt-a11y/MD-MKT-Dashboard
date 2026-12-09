@@ -17,12 +17,14 @@ import {
 import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
   yearToRangeISO,
 } from '../common/SingleCalendarRangePicker';
 import { Branch, DisplayUnit } from '../../types/retail';
+import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { buildCanonicalDailyPerfRecords } from '../../utils/salesDedup';
 import {
   ComputedTargetColumn,
@@ -442,6 +444,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
     transactions,
     loadedTxFromDateISO,
     currentUser,
+    dateBounds,
     pushToast,
   } = useRetailStore();
 
@@ -449,9 +452,10 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
   const isMarketplace = channel === 'marketplace';
   const channelLabel = isMarketplace ? 'Marketplace' : 'Store';
 
-  const [selectedYear, setSelectedYear] = useState<number>(2027);
+  const initialYear = resolveActiveYearMonth(dateBounds.endISO).year;
+  const [selectedYear, setSelectedYear] = useState<number>(initialYear);
   const [displayUnit, setDisplayUnit] = useState<DisplayUnit>('full');
-  const [selectedStoreFilter, setSelectedStoreFilter] = useState<string>('ALL');
+  const [selectedStoreFilter, setSelectedStoreFilter] = useState<string[]>([]);
   const [storeData, setStoreData] = useState<MasterTargetStoreData>(() =>
     readMasterTargetStore(channel)
   );
@@ -463,7 +467,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
   const [showImportModal, setShowImportModal] = useState(false);
   const [importFileName, setImportFileName] = useState('');
   const [importParsed, setImportParsed] = useState<ParsedMasterTargetImport | null>(null);
-  const [importTargetYear, setImportTargetYear] = useState<number>(2027);
+  const [importTargetYear, setImportTargetYear] = useState<number>(initialYear);
   const [importIncludeActual, setImportIncludeActual] = useState<boolean>(true);
   const [isParsingExcel, setIsParsingExcel] = useState(false);
   const [isApplyingImport, setIsApplyingImport] = useState(false);
@@ -591,8 +595,8 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
   }, [retailBranches, buildBudgetMatrix, prevYear, canonicalPerfRecords, currentYearData]);
 
   const visibleDetailBranches = useMemo(() => {
-    if (selectedStoreFilter === 'ALL') return retailBranches;
-    return retailBranches.filter((b) => b.id === selectedStoreFilter);
+    if (selectedStoreFilter.length === 0) return retailBranches;
+    return retailBranches.filter((b) => selectedStoreFilter.includes(b.id));
   }, [retailBranches, selectedStoreFilter]);
 
   const cloneYearData = (yd: MasterTargetYearData | undefined): MasterTargetYearData => ({
@@ -1455,25 +1459,19 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
 
           <div className="flex items-center gap-2">
             <TableRefreshButton size="xs" />
-            <label
-              htmlFor="master-target-store-filter"
-              className="text-xs font-bold text-[#7A6A22] dark:text-slate-400 whitespace-nowrap"
-            >
-              Filter Nama Toko:
-            </label>
-            <select
-              id="master-target-store-filter"
-              value={selectedStoreFilter}
-              onChange={(e) => setSelectedStoreFilter(e.target.value)}
-              className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white min-w-[200px]"
-            >
-              <option value="ALL">Semua Toko ({retailBranches.length} Toko)</option>
-              {retailBranches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.storeType})
-                </option>
-              ))}
-            </select>
+            <ExcelColumnFilter
+              variant="pill"
+              label={`Toko (${retailBranches.length})`}
+              shortLabel="Toko"
+              options={retailBranches.map((b) => ({
+                value: b.id,
+                label: `${b.name} (${b.storeType})`,
+              }))}
+              selectedValues={selectedStoreFilter}
+              onApply={(vals, isAll) => {
+                setSelectedStoreFilter(isAll ? [] : vals);
+              }}
+            />
           </div>
         </div>
 

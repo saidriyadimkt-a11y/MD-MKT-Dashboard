@@ -108,6 +108,7 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
 
     // 4. Target
     'tgt-simulasi-harga': 'Simulasi Harga',
+    'tgt-target-gm': 'Target GM%',
     'tgt-simulasi-target': 'Simulasi Target',
     'tgt-simulasi-target-store': 'Store',
     'tgt-simulasi-target-marketplace': 'Marketplace',
@@ -182,6 +183,7 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
 
     // 4. Target
     'tgt-simulasi-harga': 'Price Simulation',
+    'tgt-target-gm': 'Target GM%',
     'tgt-simulasi-target': 'Target Simulation',
     'tgt-simulasi-target-store': 'Store',
     'tgt-simulasi-target-marketplace': 'Marketplace',

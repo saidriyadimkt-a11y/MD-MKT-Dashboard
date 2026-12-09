@@ -12,9 +12,16 @@ export interface JwpScheduleRow {
   hariPo: string; // Senin | Selasa | Rabu | Kamis | Jumat | Sabtu | Minggu
   hariKirim: string;
   leadTime: number; // days
-  periodeMinggu: number; // e.g. 1, 2, 3, 4
+  periodeMinggu: number; // e.g. 1, 2, 3, 4, 8, 12
   mingguKe: string; // e.g. "1", "2", "1, 3"
   keterangan: string;
+  jamPo?: string; // e.g. "9:00"
+  frekPerBulan?: number; // e.g. 4.33, 0.54
+  siklus?: string; // e.g. "tiap 1 mg (ke-1)", "tiap 8 mg (ke-3)"
+  /** Explicit scheduled dates per YYYY-MM imported from REKAP JADWAL PO BULANAN (empty array = 0 POs that month) */
+  scheduledDatesByMonth?: Record<string, string[]>;
+  /** Explicit target PO count per YYYY-MM imported from REKAP JADWAL PO BULANAN */
+  targetPoByMonth?: Record<string, number>;
 }
 
 export interface PurchaseOrderLine {
@@ -519,19 +526,80 @@ export function dayNameToJsWeekday(dayName: string): number {
   }
 }
 
+const JWP_MONTH_TOKEN_MAP: Record<string, number> = {
+  jan: 1, januari: 1, january: 1,
+  feb: 2, februari: 2, february: 2,
+  mar: 3, maret: 3, march: 3,
+  apr: 4, april: 4,
+  mei: 5, may: 5,
+  jun: 6, juni: 6, june: 6,
+  jul: 7, juli: 7, july: 7,
+  agu: 8, ags: 8, agustus: 8, aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  okt: 10, oktober: 10, oct: 10, october: 10,
+  nov: 11, november: 11,
+  des: 12, desember: 12, dec: 12, december: 12,
+};
+
+function parseJwpRecapPeriodKey(text: string): string {
+  const s = String(text || '').trim();
+  if (!s) return '';
+  // e.g. "Periode: Desember 2026 | ..."
+  const mName = s.toLowerCase().match(
+    /(januari|january|jan|februari|february|feb|maret|march|mar|april|apr|mei|may|juni|june|jun|juli|july|jul|agustus|august|agu|ags|aug|september|sept|sep|oktober|october|okt|oct|november|nov|desember|december|des|dec)[\s\-]+(20\d{2})/
+  );
+  if (mName && JWP_MONTH_TOKEN_MAP[mName[1]]) {
+    return `${mName[2]}-${String(JWP_MONTH_TOKEN_MAP[mName[1]]).padStart(2, '0')}`;
+  }
+  const ym = s.match(/\b(20\d{2})[-/](0?[1-9]|1[0-2])\b/);
+  if (ym) return `${ym[1]}-${String(Number(ym[2])).padStart(2, '0')}`;
+  const compact = s.match(/\b(20\d{2})(0[1-9]|1[0-2])\b/);
+  if (compact) return `${compact[1]}-${compact[2]}`;
+  return '';
+}
+
+function formatExcelJamPo(raw: unknown): string {
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw === 'number' && raw > 0 && raw < 1) {
+    const totalMinutes = Math.round(raw * 24 * 60);
+    const hh = Math.floor(totalMinutes / 60) % 24;
+    const mm = totalMinutes % 60;
+    return `${hh}:${String(mm).padStart(2, '0')}`;
+  }
+  return String(raw).trim();
+}
+
+function isScheduledPoMarker(raw: unknown): boolean {
+  if (raw === null || raw === undefined) return false;
+  const s = String(raw).trim().toLowerCase();
+  if (!s || s === '-' || s === '0' || s === 'false' || s === 'tidak' || s === 'no') return false;
+  return true;
+}
+
 export async function parseJwpFile(file: File): Promise<{
   rows: JwpScheduleRow[];
   skipped: number;
+  detectedPeriodKey?: string;
+  format: 'classic' | 'monthly-recap';
 }> {
   const matrix = await readSheetMatrix(file);
-  if (matrix.length === 0) return { rows: [], skipped: 0 };
+  if (matrix.length === 0) return { rows: [], skipped: 0, format: 'classic' };
 
+  let detectedPeriodKey = '';
   let headerIdx = -1;
   let headers: string[] = [];
   for (let r = 0; r < Math.min(20, matrix.length); r++) {
-    const normalized = (matrix[r] || []).map(normalizeHeaderCell);
+    const rawRow = matrix[r] || [];
+    const joined = rawRow.map((c) => String(c ?? '')).join(' ');
+    if (!detectedPeriodKey) {
+      const pk = parseJwpRecapPeriodKey(joined);
+      if (pk) detectedPeriodKey = pk;
+    }
+    const normalized = rawRow.map(normalizeHeaderCell);
     const hasSupplier = normalized.some((h) => h.includes('supplier'));
-    const hasHariPo = normalized.some((h) => h.includes('hari po') || h === 'pic');
+    const hasHariPo = normalized.some(
+      (h) => h.includes('hari po') || h === 'pic' || h.includes('pic staf') || h.includes('siklus')
+    );
     if (hasSupplier && hasHariPo) {
       headerIdx = r;
       headers = normalized;
@@ -540,14 +608,55 @@ export async function parseJwpFile(file: File): Promise<{
   }
   if (headerIdx < 0) {
     throw new Error(
-      'Header tabel JWP tidak ditemukan. Pastikan kolom mencakup: No, Supplier, PIC, Hari PO, Hari Kirim, Lead Time, Periode (minggu), Minggu ke-, Keterangan.'
+      'Header tabel JWP tidak ditemukan. Pastikan format adalah Master JWP (No, Supplier, PIC, Hari PO, ...) atau REKAP JADWAL PO BULANAN (No, Supplier, PIC Staf, Hari PO, Jam PO, Frek/bln, Siklus, tanggal 1–31).'
     );
+  }
+
+  // Detect 2-row calendar matrix header (REKAP JADWAL PO BULANAN: row headerIdx has Sen/Sel/Rab..., row headerIdx+1 has 1..31)
+  const dayColMap: Array<{ colIdx: number; day: number }> = [];
+  let dataStartRow = headerIdx + 1;
+
+  const extractDayColsFromRow = (row: unknown[]): Array<{ colIdx: number; day: number }> => {
+    const out: Array<{ colIdx: number; day: number }> = [];
+    for (let c = 0; c < row.length; c++) {
+      const cell = row[c];
+      if (cell === '' || cell === null || cell === undefined) continue;
+      const num = typeof cell === 'number' ? cell : /^\d{1,2}$/.test(String(cell).trim()) ? Number(String(cell).trim()) : NaN;
+      if (Number.isInteger(num) && num >= 1 && num <= 31) {
+        out.push({ colIdx: c, day: num });
+      }
+    }
+    return out;
+  };
+
+  const nextRow = matrix[headerIdx + 1] || [];
+  const nextRowDayCols = extractDayColsFromRow(nextRow);
+  const sameRowDayCols = extractDayColsFromRow(matrix[headerIdx] || []);
+
+  if (nextRowDayCols.length >= 25) {
+    dayColMap.push(...nextRowDayCols);
+    dataStartRow = headerIdx + 2;
+  } else if (sameRowDayCols.length >= 25) {
+    dayColMap.push(...sameRowDayCols);
+    dataStartRow = headerIdx + 1;
+  }
+
+  const isMonthlyRecap =
+    dayColMap.length >= 25 ||
+    headers.some((h) => h.includes('frek/bln') || h.includes('siklus') || h.includes('total target po'));
+
+  if (isMonthlyRecap && !detectedPeriodKey) {
+    detectedPeriodKey = parseJwpRecapPeriodKey(file.name) || getTodayLocalISO().slice(0, 7);
   }
 
   const idxNo = findColIndex(headers, ['no', 'no.']);
   const idxSupplier = findColIndex(headers, ['supplier', 'supplier name', 'nama supplier']);
-  const idxPic = findColIndex(headers, ['pic', 'md', 'buyer']);
+  const idxPic = findColIndex(headers, ['pic staf', 'pic staff', 'pic', 'md', 'buyer']);
   const idxHariPo = findColIndex(headers, ['hari po', 'jadwal po', 'po day']);
+  const idxJamPo = findColIndex(headers, ['jam po', 'waktu po', 'jam']);
+  const idxFrek = findColIndex(headers, ['frek/bln', 'frek / bln', 'frekuensi']);
+  const idxSiklus = findColIndex(headers, ['siklus', 'cycle']);
+  const idxTotalTarget = findColIndex(headers, ['total target po', 'target po']);
   const idxHariKirim = findColIndex(headers, ['hari kirim', 'jadwal kirim', 'delivery day']);
   const idxLeadTime = findColIndex(headers, ['lead time', 'leadtime', 'lt']);
   const idxPeriode = findColIndex(headers, ['periode (minggu)', 'periode minggu', 'periode']);
@@ -557,26 +666,79 @@ export async function parseJwpFile(file: File): Promise<{
   const rows: JwpScheduleRow[] = [];
   let skipped = 0;
 
-  for (let r = headerIdx + 1; r < matrix.length; r++) {
+  for (let r = dataStartRow; r < matrix.length; r++) {
     const row = matrix[r] || [];
     const supplier = String(idxSupplier >= 0 ? row[idxSupplier] ?? '' : '').trim();
-    if (!supplier || supplier.toLowerCase() === 'supplier') {
+    if (
+      !supplier ||
+      supplier.toLowerCase() === 'supplier' ||
+      supplier.toLowerCase().startsWith('total') ||
+      supplier.toLowerCase().startsWith('grand total')
+    ) {
       skipped++;
       continue;
     }
     const noVal = idxNo >= 0 ? Math.round(parseIdNumber(row[idxNo])) : rows.length + 1;
     const pic = String(idxPic >= 0 ? row[idxPic] ?? '' : '').trim().toUpperCase() || '-';
     const hariPo = normalizeDayNameId(String(idxHariPo >= 0 ? row[idxHariPo] ?? '' : ''));
+    const jamPo = idxJamPo >= 0 ? formatExcelJamPo(row[idxJamPo]) : '';
+    const frekPerBulan =
+      idxFrek >= 0 && String(row[idxFrek] ?? '').trim() !== ''
+        ? Math.round(parseIdNumber(row[idxFrek]) * 100) / 100
+        : undefined;
+    const siklus = String(idxSiklus >= 0 ? row[idxSiklus] ?? '' : '').trim();
+
+    let periodeMinggu = Math.max(
+      1,
+      Math.round(parseIdNumber(idxPeriode >= 0 ? row[idxPeriode] : 0)) || 0
+    );
+    let mingguKeRaw = String(idxMingguKe >= 0 ? row[idxMingguKe] ?? '' : '').trim();
+
+    // Parse "tiap 1 mg (ke-1)", "tiap 8 mg (ke-3)", "tiap 12 mg (ke-8)", "tiap 4 mg (ke-4)"
+    if (siklus) {
+      const mSiklus = siklus.match(/tiap\s*(\d+)\s*mg(?:\s*\(ke-?(\d+)\))?/i);
+      if (mSiklus) {
+        if (!periodeMinggu) periodeMinggu = Math.max(1, Number(mSiklus[1]) || 4);
+        if (!mingguKeRaw && mSiklus[2]) mingguKeRaw = mSiklus[2];
+      }
+    }
+    if (!periodeMinggu) periodeMinggu = 4;
+    if (!mingguKeRaw) mingguKeRaw = '1';
+
     const hariKirim = normalizeDayNameId(String(idxHariKirim >= 0 ? row[idxHariKirim] ?? '' : ''));
     const leadTime = Math.max(0, Math.round(parseIdNumber(idxLeadTime >= 0 ? row[idxLeadTime] : 0)));
-    const periodeMinggu = Math.max(
-      1,
-      Math.round(parseIdNumber(idxPeriode >= 0 ? row[idxPeriode] : 4)) || 4
-    );
-    const mingguKeRaw = String(idxMingguKe >= 0 ? row[idxMingguKe] ?? '' : '').trim() || '1';
-    const keterangan = String(idxKet >= 0 ? row[idxKet] ?? '' : '').trim();
+    const keterangan =
+      String(idxKet >= 0 ? row[idxKet] ?? '' : '').trim() ||
+      (siklus ? `${siklus}${jamPo ? ` · Jam ${jamPo}` : ''}` : '');
 
-    const id = `jwp::${normalizeSupplierName(supplier)}::${hariPo}::${mingguKeRaw}::${noVal}`;
+    let scheduledDatesByMonth: Record<string, string[]> | undefined;
+    let targetPoByMonth: Record<string, number> | undefined;
+
+    if (isMonthlyRecap && detectedPeriodKey && dayColMap.length > 0) {
+      const [yy, mm] = detectedPeriodKey.split('-').map(Number);
+      const maxDay = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+      const datesInMonth: string[] = [];
+      for (const dc of dayColMap) {
+        if (dc.day > maxDay) continue;
+        if (isScheduledPoMarker(row[dc.colIdx])) {
+          datesInMonth.push(
+            `${detectedPeriodKey}-${String(dc.day).padStart(2, '0')}`
+          );
+        }
+      }
+      datesInMonth.sort();
+      scheduledDatesByMonth = { [detectedPeriodKey]: datesInMonth };
+      const parsedTarget =
+        idxTotalTarget >= 0 && String(row[idxTotalTarget] ?? '').trim() !== ''
+          ? Math.max(0, Math.round(parseIdNumber(row[idxTotalTarget])))
+          : datesInMonth.length;
+      targetPoByMonth = { [detectedPeriodKey]: parsedTarget };
+    }
+
+    const id = isMonthlyRecap
+      ? `jwp::${normalizeSupplierName(supplier)}::${hariPo || 'ALL'}`
+      : `jwp::${normalizeSupplierName(supplier)}::${hariPo}::${mingguKeRaw}::${noVal}`;
+
     rows.push({
       id,
       no: noVal || rows.length + 1,
@@ -588,10 +750,20 @@ export async function parseJwpFile(file: File): Promise<{
       periodeMinggu,
       mingguKe: mingguKeRaw,
       keterangan,
+      ...(jamPo ? { jamPo } : {}),
+      ...(frekPerBulan !== undefined ? { frekPerBulan } : {}),
+      ...(siklus ? { siklus } : {}),
+      ...(scheduledDatesByMonth ? { scheduledDatesByMonth } : {}),
+      ...(targetPoByMonth ? { targetPoByMonth } : {}),
     });
   }
 
-  return { rows, skipped };
+  return {
+    rows,
+    skipped,
+    ...(detectedPeriodKey ? { detectedPeriodKey } : {}),
+    format: isMonthlyRecap ? 'monthly-recap' : 'classic',
+  };
 }
 
 // ==================== FILE 2 PARSER: PURCHASE ORDERS (PO) ====================
@@ -984,13 +1156,22 @@ export function generateJwpOccurrencesForRange(params: {
   for (let i = 0; i < jwpRows.length; i++) {
     const rule = jwpRows[i];
     const targetDow = dayNameToJsWeekday(rule.hariPo);
-    if (targetDow < 0) continue;
     const activeWeeks = resolveActiveWeeksForJwp(rule.periodeMinggu, rule.mingguKe);
+    const explicitByMonth = rule.scheduledDatesByMonth;
 
     for (let dIdx = 0; dIdx < dates.length; dIdx++) {
       const dayInfo = dates[dIdx];
-      if (dayInfo.dow !== targetDow) continue;
-      if (!activeWeeks.has(dayInfo.wom)) continue;
+      const ym = dayInfo.iso.slice(0, 7);
+
+      // If this month was explicitly imported from REKAP JADWAL PO BULANAN, obey its exact ● dates (even if empty [])
+      if (explicitByMonth && Object.prototype.hasOwnProperty.call(explicitByMonth, ym)) {
+        const monthDates = explicitByMonth[ym];
+        if (!monthDates || !monthDates.includes(dayInfo.iso)) continue;
+      } else {
+        if (targetDow < 0) continue;
+        if (dayInfo.dow !== targetDow) continue;
+        if (!activeWeeks.has(dayInfo.wom)) continue;
+      }
 
       const scheduledDateISO = dayInfo.iso;
       const estDeliveryDateISO = addDaysISO(scheduledDateISO, rule.leadTime || 0);

@@ -30,6 +30,7 @@ import {
   StoredMasterDataset,
   writeStoredMasterDataset,
 } from '../../utils/masterSubmenuStorage';
+import { getTodayISO, resolveActiveYearMonth } from '../../utils/currentDate';
 import { formatIDR } from '../../utils/formatters';
 import { TablePagination } from '../common/TablePagination';
 import {
@@ -150,9 +151,9 @@ const DATASET_META: Record<
 > = {
   'master-harga': {
     title: 'Master Data Harga',
-    subtitle: 'Import Avg Cost (HPP) & Harga Jual harian per tanggal untuk perhitungan GM% akurat sesuai tanggal penjualan.',
-    hintKeywords: ['ITEM CODE', 'SKU', 'ITEM NAME', 'HPP', 'AVG COST', 'Harga Jual', 'Price'],
-    expectedHint: 'Format harian: ITEM CODE (otomatis dibaca sebagai SKU), ITEM NAME, diikuti kolom tanggal (1-Nov-26, 2-Nov-26, dst.) atau format kolom SKU, Nama Produk, HPP, Harga Jual',
+    subtitle: 'Import Avg Cost (HPP) & Harga Jual harian per tanggal (mendukung format Matriks Harian maupun ERP PRICE LIST REPORT).',
+    hintKeywords: ['ITEM CODE', 'SKU', 'ITEM NAME', 'COGS', 'Unit Price', 'HPP', 'AVG COST', 'Harga Jual', 'Price'],
+    expectedHint: 'Format didukung: ERP PRICE LIST REPORT (otomatis baca Export Date, COGS -> HPP, Unit Price -> H.Jual), Matriks Harian (ITEM CODE, ITEM NAME, kolom tanggal), atau tabel SKU/HPP/Harga Jual',
     icon: DollarSign,
   },
   'master-member': {
@@ -192,6 +193,7 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     importMasterPrices,
     recordUploadLog,
     ensureFullProductDailyPrices,
+    dateBounds,
     pushToast,
   } = useRetailStore();
 
@@ -228,8 +230,18 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
 
   // Daily Harga table filter states (Year, Month, HPP vs H.Jual Retail vs H.Jual Grosir + Excel-standard cascading multi-select filters)
   const [priceMetricFilter, setPriceMetricFilter] = useState<'hpp' | 'price' | 'grosir'>('hpp');
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
-  const [selectedMonth, setSelectedMonth] = useState<number>(11);
+  const initialActivePeriod = resolveActiveYearMonth(dateBounds.endISO);
+  const [selectedYear, setSelectedYear] = useState<number>(initialActivePeriod.year);
+  const [selectedMonth, setSelectedMonth] = useState<number>(initialActivePeriod.month);
+  const prevGlobalEndRef = useRef<string>(dateBounds.endISO);
+  useEffect(() => {
+    if (dateBounds.endISO && dateBounds.endISO !== prevGlobalEndRef.current) {
+      prevGlobalEndRef.current = dateBounds.endISO;
+      const next = resolveActiveYearMonth(dateBounds.endISO);
+      setSelectedYear(next.year);
+      setSelectedMonth(next.month);
+    }
+  }, [dateBounds.endISO]);
   const [masterWholesaleStore, setMasterWholesaleStore] = useState<MasterWholesalePriceStore>(() =>
     readMasterWholesalePricesSync()
   );
@@ -262,7 +274,8 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     }>;
     result: ParsedMasterHargaResult;
   } | null>(null);
-  const [hargaTargetMetric, setHargaTargetMetric] = useState<'hpp' | 'price' | 'grosir'>('hpp');
+  const [hargaTargetMetric, setHargaTargetMetric] = useState<'both' | 'hpp' | 'price' | 'grosir'>('hpp');
+  const [hargaSnapshotDateISO, setHargaSnapshotDateISO] = useState<string>(() => getTodayISO());
 
   // Hydrate Master Harga Grosir (daily + latest) when on Master > Harga
   useEffect(() => {
@@ -352,13 +365,8 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     return { availableYears: sortedYears, latestPopulatedPeriod: latest };
   }, [kind, products, masterWholesaleStore.items]);
 
-  // Auto-select latest populated year & month on initial open if user hasn't picked manually
-  useEffect(() => {
-    if (kind === 'master-harga' && latestPopulatedPeriod && !userTouchedPeriodRef.current) {
-      setSelectedYear(latestPopulatedPeriod.year);
-      setSelectedMonth(latestPopulatedPeriod.month);
-    }
-  }, [kind, latestPopulatedPeriod]);
+  // Keep user's selected/current month as default instead of overriding with older populated dates
+  void latestPopulatedPeriod;
 
   // Build day columns (1..28/29/30/31) for the selected year & month
   const monthDays = useMemo(() => {
@@ -410,6 +418,9 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
         const allDates = new Set<string>();
         let detectedFormat: 'daily-matrix' | 'flat' = 'flat';
         let detectedMetric: 'hpp' | 'price' | 'grosir' | 'both' = 'hpp';
+        let detectedSite = '';
+        let detectedExportDateISO = '';
+        let detectedPriceListReport = false;
         const fileBreakdown: Array<{
           fileName: string;
           rowCount: number;
@@ -431,7 +442,15 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
               continue;
             }
             if (parsed.format === 'daily-matrix') detectedFormat = 'daily-matrix';
-            if (idx === 0 || parsed.detectedMetric === 'price' || parsed.detectedMetric === 'grosir') {
+            if (parsed.reportSite && !detectedSite) detectedSite = parsed.reportSite;
+            if (parsed.reportExportDateISO) detectedExportDateISO = parsed.reportExportDateISO;
+            if (parsed.isPriceListReport) detectedPriceListReport = true;
+            if (
+              idx === 0 ||
+              parsed.detectedMetric === 'both' ||
+              parsed.detectedMetric === 'price' ||
+              parsed.detectedMetric === 'grosir'
+            ) {
               detectedMetric = parsed.detectedMetric;
             }
             parsed.dates.forEach((dt) => allDates.add(dt));
@@ -487,7 +506,9 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
               summaryText:
                 parsed.format === 'daily-matrix'
                   ? `${parsed.rows.length} SKU · ${parsed.dates.length} tanggal`
-                  : `${parsed.rows.length} baris Master Harga`,
+                  : parsed.isPriceListReport
+                    ? `Price List Report (${parsed.rows.length} SKU${parsed.reportExportDateISO ? ` · ${parsed.reportExportDateISO}` : ''})`
+                    : `${parsed.rows.length} baris Master Harga`,
             });
           } catch {
             failedFileNames.push(file.name);
@@ -497,7 +518,7 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
         const combinedRows = Array.from(mergedBySku.values());
         if (combinedRows.length === 0) {
           pushToast(
-            'Tidak ada baris harga valid (ITEM CODE/SKU & nilai Avg Cost/Harga) pada file yang dipilih.',
+            'Tidak ada baris harga valid (ITEM CODE/SKU & nilai COGS/Avg Cost/Unit Price) pada file yang dipilih.',
             'warning'
           );
           return;
@@ -505,12 +526,22 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
         if (failedFileNames.length > 0) {
           pushToast(`${failedFileNames.length} file dilewati: ${failedFileNames.slice(0, 3).join(', ')}`, 'warning');
         }
+        const sortedDates = Array.from(allDates).sort();
+        const resolvedSnapDate =
+          detectedExportDateISO ||
+          (sortedDates.length > 0 ? sortedDates[sortedDates.length - 1] : '') ||
+          getTodayISO();
+        setHargaSnapshotDateISO(resolvedSnapDate);
         setHargaTargetMetric(
-          detectedMetric === 'grosir'
-            ? 'grosir'
-            : detectedMetric === 'price'
-              ? 'price'
-              : priceMetricFilter
+          detectedMetric === 'both'
+            ? 'both'
+            : detectedMetric === 'grosir'
+              ? 'grosir'
+              : detectedMetric === 'price'
+                ? 'price'
+                : detectedMetric === 'hpp'
+                  ? 'hpp'
+                  : priceMetricFilter
         );
         setHargaPreview({
           fileName: batchLabel,
@@ -519,7 +550,10 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
             rows: combinedRows,
             format: detectedFormat,
             detectedMetric,
-            dates: Array.from(allDates).sort(),
+            dates: sortedDates,
+            ...(detectedSite ? { reportSite: detectedSite } : {}),
+            ...(detectedExportDateISO ? { reportExportDateISO: detectedExportDateISO } : {}),
+            ...(detectedPriceListReport ? { isPriceListReport: true } : {}),
           },
         });
       } else {
@@ -664,27 +698,65 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     };
 
     const defaultFallbackDate =
-      result.dates.length > 0
-        ? result.dates[result.dates.length - 1]
-        : `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01`;
+      hargaSnapshotDateISO && /^\d{4}-\d{2}-\d{2}$/.test(hargaSnapshotDateISO)
+        ? hargaSnapshotDateISO
+        : result.dates.length > 0
+          ? result.dates[result.dates.length - 1]
+          : `${selectedYear}-${String(selectedMonth).padStart(2, '0')}-01`;
+
+    // For flat / ERP Price List Report files, bind every row cleanly to the chosen snapshot date (auto-filled from Export Date)
+    const effectiveRows =
+      result.format === 'flat' && defaultFallbackDate
+        ? result.rows.map((r) => {
+            const hasExplicitMultiDates =
+              (r.dailyCostByDate && Object.keys(r.dailyCostByDate).length > 1) ||
+              (r.dailySellPriceByDate && Object.keys(r.dailySellPriceByDate).length > 1);
+            if (hasExplicitMultiDates) return r;
+            return {
+              ...r,
+              ...(r.costPrice > 0
+                ? { dailyCostByDate: { [defaultFallbackDate]: r.costPrice } }
+                : {}),
+              ...(r.sellPrice > 0
+                ? { dailySellPriceByDate: { [defaultFallbackDate]: r.sellPrice } }
+                : {}),
+              ...((r.wholesalePrice ?? 0) > 0
+                ? {
+                    dailyWholesalePriceByDate: {
+                      [defaultFallbackDate]: r.wholesalePrice ?? 0,
+                    },
+                  }
+                : {}),
+            };
+          })
+        : result.rows;
+
+    const effectiveCoveredDates =
+      result.format === 'flat' && defaultFallbackDate
+        ? Array.from(new Set([...(result.dates.length > 1 ? result.dates : []), defaultFallbackDate])).sort()
+        : result.dates;
 
     let updatedCount = 0;
     if (isGrosirImport) {
-      updatedCount = await saveWholesaleRowsToStore(result.rows, defaultFallbackDate);
+      updatedCount = await saveWholesaleRowsToStore(effectiveRows, defaultFallbackDate);
       pushToast(
-        `${updatedCount.toLocaleString('id-ID')} SKU H.Jual Grosir berhasil disimpan & tersinkron ke Simulasi Target dan Product View.`,
+        `${updatedCount.toLocaleString('id-ID')} SKU H.Jual Grosir (${formatShortHeaderDate(defaultFallbackDate)}) berhasil disimpan & tersinkron ke Simulasi Target dan Product View.`,
         'success'
       );
     } else {
       const appliedMetric: 'hpp' | 'price' | 'both' =
-        result.format === 'daily-matrix' ? hargaTargetMetric : 'both';
-      updatedCount = importMasterPrices(result.rows, {
+        hargaTargetMetric === 'both'
+          ? 'both'
+          : hargaTargetMetric === 'hpp'
+            ? 'hpp'
+            : 'price';
+      updatedCount = importMasterPrices(effectiveRows, {
         mode: importMode,
         targetMetric: appliedMetric,
       });
 
       // If a flat file ALSO included a H.Jual Grosir column, persist those too
-      const flatGrosirRows = result.rows.filter((r) => (r.wholesalePrice ?? 0) > 0);
+      const flatGrosirRows = effectiveRows.filter((r) => (r.wholesalePrice ?? 0) > 0);
       if (result.format === 'flat' && flatGrosirRows.length > 0) {
         await saveWholesaleRowsToStore(flatGrosirRows, defaultFallbackDate);
       }
@@ -692,23 +764,27 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
 
     const metricLabel = isGrosirImport
       ? 'H.Jual Grosir'
-      : hargaTargetMetric === 'price'
-        ? 'H.Jual Retail'
-        : 'HPP (Avg Cost)';
+      : hargaTargetMetric === 'both'
+        ? 'HPP & H.Jual Retail'
+        : hargaTargetMetric === 'price'
+          ? 'H.Jual Retail'
+          : 'HPP (Avg Cost)';
 
     if (fileBreakdown.length > 0) {
       fileBreakdown.forEach((fb) => {
+        const fbDates =
+          fb.coveredDates.length > 0 ? fb.coveredDates : effectiveCoveredDates;
         recordUploadLog({
           fileName: fb.fileName,
           importKind: 'master-harga',
           importMode,
           rowCount: fb.rowCount,
-          coveredDates: fb.coveredDates,
-          branchLabels: [],
+          coveredDates: fbDates,
+          branchLabels: result.reportSite ? [result.reportSite] : [],
           summaryText:
             result.format === 'daily-matrix'
-              ? `${fb.rowCount} SKU ${metricLabel} harian · ${fb.coveredDates.length} tanggal (${updatedCount} SKU diperbarui)`
-              : `${fb.rowCount} baris Master Harga ${metricLabel} (${updatedCount} SKU diperbarui)`,
+              ? `${fb.rowCount} SKU ${metricLabel} harian · ${fbDates.length} tanggal (${updatedCount} SKU diperbarui)`
+              : `${fb.rowCount} baris ${metricLabel} (${defaultFallbackDate}) · ${updatedCount} SKU diperbarui`,
         });
       });
     } else {
@@ -716,19 +792,19 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
         fileName,
         importKind: 'master-harga',
         importMode,
-        rowCount: result.rows.length,
-        coveredDates: result.dates,
-        branchLabels: [],
+        rowCount: effectiveRows.length,
+        coveredDates: effectiveCoveredDates,
+        branchLabels: result.reportSite ? [result.reportSite] : [],
         summaryText:
           result.format === 'daily-matrix'
-            ? `${result.rows.length} SKU ${metricLabel} harian · ${result.dates.length} tanggal (${updatedCount} SKU diperbarui)`
-            : `${result.rows.length} baris Master Harga ${metricLabel} (${updatedCount} SKU diperbarui)`,
+            ? `${effectiveRows.length} SKU ${metricLabel} harian · ${effectiveCoveredDates.length} tanggal (${updatedCount} SKU diperbarui)`
+            : `${effectiveRows.length} baris ${metricLabel} (${defaultFallbackDate}) · ${updatedCount} SKU diperbarui`,
       });
     }
 
     // Jump table view directly to uploaded period & metric so user immediately sees results
-    if (result.dates.length > 0) {
-      const latestUploaded = result.dates[result.dates.length - 1];
+    if (effectiveCoveredDates.length > 0) {
+      const latestUploaded = effectiveCoveredDates[effectiveCoveredDates.length - 1];
       const yr = Number(latestUploaded.slice(0, 4));
       const mo = Number(latestUploaded.slice(5, 7));
       if (yr >= 2000 && mo >= 1 && mo <= 12) {
@@ -737,7 +813,11 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
         setSelectedMonth(mo);
       }
     }
-    setPriceMetricFilter(hargaTargetMetric);
+    if (hargaTargetMetric === 'both') {
+      if (priceMetricFilter === 'grosir') setPriceMetricFilter('price');
+    } else {
+      setPriceMetricFilter(hargaTargetMetric);
+    }
 
     setHargaPreview(null);
     invalidateSubmenu('mst-product');
@@ -1203,7 +1283,7 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
                     <div className="text-sm font-bold text-slate-900 dark:text-white">
                       Pratinjau: {hargaPreview.fileName}
                     </div>
-                    <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    <div className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 flex flex-wrap items-center gap-1.5">
                       {hargaPreview.result.format === 'daily-matrix' ? (
                         <>
                           {hargaPreview.result.rows.length.toLocaleString('id-ID')} SKU ·{' '}
@@ -1216,8 +1296,18 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
                         </>
                       ) : (
                         <>
-                          {hargaPreview.result.rows.length.toLocaleString('id-ID')} baris Master
-                          Harga siap diterapkan ke daftar produk
+                          <span>
+                            {hargaPreview.result.isPriceListReport
+                              ? 'ERP Price List Report'
+                              : 'Master Harga'}{' '}
+                            · {hargaPreview.result.rows.length.toLocaleString('id-ID')} SKU siap
+                            diterapkan ke tanggal harian
+                          </span>
+                          {hargaPreview.result.reportSite && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-100/80 dark:bg-amber-900/40 text-amber-800 dark:text-amber-200">
+                              Site: {hargaPreview.result.reportSite}
+                            </span>
+                          )}
                         </>
                       )}
                     </div>
@@ -1239,7 +1329,34 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs">
+                  {hargaPreview.result.format === 'flat' && (
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs">
+                      <span className="font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        Tgl Harga:
+                      </span>
+                      <input
+                        type="date"
+                        value={hargaSnapshotDateISO}
+                        onChange={(e) => setHargaSnapshotDateISO(e.target.value)}
+                        className="bg-transparent text-xs font-mono-num font-semibold text-slate-900 dark:text-white outline-none"
+                      />
+                    </label>
+                  )}
+                  <div className="inline-flex flex-wrap items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-xs gap-0.5">
+                    {hargaPreview.result.format === 'flat' &&
+                      hargaPreview.result.detectedMetric === 'both' && (
+                        <button
+                          type="button"
+                          onClick={() => setHargaTargetMetric('both')}
+                          className={`px-3 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                            hargaTargetMetric === 'both'
+                              ? 'bg-[#7A6A22] dark:bg-[#F9A602] text-white'
+                              : 'text-slate-600 dark:text-slate-300'
+                          }`}
+                        >
+                          HPP &amp; H.Jual Retail
+                        </button>
+                      )}
                     <button
                       type="button"
                       onClick={() => setHargaTargetMetric('hpp')}

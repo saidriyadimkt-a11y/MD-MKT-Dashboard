@@ -63,7 +63,7 @@ import {
   SlideshowTriggerButton,
 } from '../common/ReportSlideshow';
 import { DailyInventoryProgressCard } from './DailyInventoryProgressCard';
-import { ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import { ExcelColumnFilter, ExcelFilterPopover } from '../common/ExcelFilterPopover';
 
 type StockTab = 'overview' | 'oos' | 'dsi';
 type StockStatusFilter = 'all' | 'aman' | 'menipis' | 'habis';
@@ -221,7 +221,9 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
   const prevGlobalEndRef = useRef<string>(dateBounds.endISO);
 
   const [dsiGroupBy, setDsiGroupBy] = useState<DsiGroupByLevel>('dept');
-  const [dsiYear, setDsiYear] = useState<number>(2026);
+  const [dsiYear, setDsiYear] = useState<number>(
+    () => extractYearMonthFromISO(dateBounds.endISO).year
+  );
   const [dsiTargetDays, setDsiTargetDays] = useState<number>(() => readDsiTargetDays());
   const [dsiMinSafeDays, setDsiMinSafeDays] = useState<number>(() => readDsiMinSafeDays());
   const [dsiSearch, setDsiSearch] = useState<string>('');
@@ -2741,56 +2743,58 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
 
           {tab !== 'oos' && (
             <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={localBranchFilter}
-                onChange={(e) => setLocalBranchFilter(e.target.value)}
-                aria-label="Filter Toko"
-                className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
-              >
-                <option value="all">
-                  Ikuti Filter Toko (
-                  {formatBranchSelectionLabel(branches, filters.selectedBranchId, {
-                    allLabel: 'Semua',
-                    compact: true,
-                  })}
-                  )
-                </option>
-                {branches.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+              <ExcelColumnFilter
+                variant="pill"
+                label="Toko"
+                shortLabel="Toko"
+                options={branches.map((b) => ({ value: b.id, label: b.name }))}
+                selectedValues={localBranchFilter === 'all' ? [] : [localBranchFilter]}
+                onApply={(vals, isAll) => {
+                  setLocalBranchFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+                }}
+              />
 
-              <select
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-                aria-label="Filter Category Barang"
-                className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
-              >
-                <option value="all">Semua Category Barang</option>
-                {allCategories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+              <ExcelColumnFilter
+                variant="pill"
+                label="Category"
+                shortLabel="Cat"
+                options={allCategories.map((c) => ({ value: c, label: c }))}
+                selectedValues={categoryFilter === 'all' ? [] : [categoryFilter]}
+                onApply={(vals, isAll) => {
+                  setCategoryFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+                }}
+              />
 
-              <select
-                value={tagFilter}
-                onChange={(e) => setTagFilter(e.target.value)}
-                aria-label="Filter Tag Produk"
-                className="px-3 py-2 text-xs font-medium rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200"
-              >
-                <option value="all">Semua Tag Produk</option>
-                <option value="pb-only">PB Otomatis (Centang P · Aktif)</option>
-                <option value="non-pb">Non-PB Otomatis / Inactive</option>
-                {allProductTags.map((tg) => (
-                  <option key={tg} value={tg}>
-                    Tag {tg}
-                  </option>
-                ))}
-              </select>
+              <ExcelColumnFilter
+                variant="pill"
+                label="Tag Produk"
+                shortLabel="Tag"
+                options={[
+                  { value: 'pb-only', label: 'PB Otomatis (Centang P · Aktif)' },
+                  { value: 'non-pb', label: 'Non-PB Otomatis / Inactive' },
+                  ...allProductTags.map((tg) => ({ value: tg, label: `Tag ${tg}` })),
+                ]}
+                selectedValues={tagFilter === 'all' ? [] : [tagFilter]}
+                onApply={(vals, isAll) => {
+                  setTagFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+                }}
+              />
+
+              {(localBranchFilter !== 'all' ||
+                categoryFilter !== 'all' ||
+                tagFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalBranchFilter('all');
+                    setCategoryFilter('all');
+                    setTagFilter('all');
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#5E5CE6] hover:underline"
+                >
+                  Reset Filter
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { getCurrentYearMonth, getMonthStartEndISO } from '../../utils/currentDate';
+import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
   AlertTriangle,
   ArrowDown,
@@ -182,8 +184,12 @@ export const MarketplaceReportSalesView: React.FC = () => {
   // Delete Revision Modal State
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteChannel, setDeleteChannel] = useState<MarketplaceChannelFilter>('all');
-  const [deleteStartISO, setDeleteStartISO] = useState('2026-11-01');
-  const [deleteEndISO, setDeleteEndISO] = useState('2026-11-30');
+  const defaultDelRange = (() => {
+    const { year, month } = getCurrentYearMonth();
+    return getMonthStartEndISO(year, month);
+  })();
+  const [deleteStartISO, setDeleteStartISO] = useState(defaultDelRange.startISO);
+  const [deleteEndISO, setDeleteEndISO] = useState(defaultDelRange.endISO);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // Fee Rate Policy Modal State (Custom Yearly Reference Rates: 2024 / 2025 / 2026 per Channel)
@@ -1252,34 +1258,44 @@ export const MarketplaceReportSalesView: React.FC = () => {
           {/* Table Search & Tab-Specific Filters */}
           <div className="flex flex-wrap items-center gap-2">
             {activeTab === 'sku' && (
-              <select
-                value={skuStatusFilter}
-                onChange={(e) => {
-                  setSkuStatusFilter(e.target.value as 'all' | 'Normal' | 'Diarsipkan');
+              <ExcelColumnFilter
+                variant="pill"
+                label={isEn ? 'Status' : 'Status'}
+                shortLabel="Status"
+                options={[
+                  { value: 'Normal', label: 'Normal' },
+                  { value: 'Diarsipkan', label: isEn ? 'Archived' : 'Diarsipkan' },
+                ]}
+                selectedValues={skuStatusFilter === 'all' ? [] : [skuStatusFilter]}
+                onApply={(vals, isAll) => {
+                  setSkuStatusFilter(
+                    isAll || vals.length !== 1
+                      ? 'all'
+                      : (vals[0] as 'Normal' | 'Diarsipkan')
+                  );
                   setPage(1);
                 }}
-                className="px-2.5 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white outline-none"
-              >
-                <option value="all">{isEn ? 'All Status' : 'Semua Status'}</option>
-                <option value="Normal">Normal</option>
-                <option value="Diarsipkan">{isEn ? 'Archived' : 'Diarsipkan'}</option>
-              </select>
+              />
             )}
 
             {activeTab === 'content' && (
-              <select
-                value={contentTypeFilter}
-                onChange={(e) => {
-                  setContentTypeFilter(e.target.value as 'all' | MarketplaceContentType);
+              <ExcelColumnFilter
+                variant="pill"
+                label={isEn ? 'Content Channel' : 'Kanal Konten'}
+                shortLabel={isEn ? 'Channel' : 'Kanal'}
+                options={[
+                  { value: 'live', label: 'Live Streaming' },
+                  { value: 'video', label: 'Short Video' },
+                  { value: 'affiliate', label: 'Affiliate' },
+                ]}
+                selectedValues={contentTypeFilter === 'all' ? [] : [contentTypeFilter]}
+                onApply={(vals, isAll) => {
+                  setContentTypeFilter(
+                    isAll || vals.length !== 1 ? 'all' : (vals[0] as MarketplaceContentType)
+                  );
                   setPage(1);
                 }}
-                className="px-2.5 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white outline-none"
-              >
-                <option value="all">{isEn ? 'All Content Channels' : 'Semua Kanal Konten'}</option>
-                <option value="live">Live Streaming</option>
-                <option value="video">Short Video</option>
-                <option value="affiliate">Affiliate</option>
-              </select>
+              />
             )}
 
             <div className="relative">

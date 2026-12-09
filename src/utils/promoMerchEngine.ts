@@ -1227,6 +1227,8 @@ export interface MasterTargetGmConfig {
 
 const LS_MASTER_TARGET_GM_KEY = 'mdmkt_simulasi_harga_master_target_gm_v1';
 const IDB_MASTER_TARGET_GM_KEY = 'simulasi_harga_master_target_gm_v1';
+const API_MASTER_TARGET_GM_KEY = 'master_target_gm_config_v1';
+export const MASTER_TARGET_GM_UPDATED_EVENT = 'mdmkt:master-target-gm-updated';
 
 export function readMasterTargetGmConfig(): MasterTargetGmConfig | null {
   try {
@@ -1262,25 +1264,66 @@ export function writeMasterTargetGmConfig(config: {
     // ignore storage quota errors; IndexedDB retains copy
   }
   void idbSet(IDB_MASTER_TARGET_GM_KEY, next);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MASTER_TARGET_GM_UPDATED_EVENT, { detail: next }));
+  }
+  if (isDbConnected()) {
+    void apiFetch(`/api/reports/config/${API_MASTER_TARGET_GM_KEY}`, {
+      method: 'PUT',
+      body: JSON.stringify({ data: next }),
+      silent: true,
+    });
+  }
   return next;
 }
 
 export async function loadMasterTargetGmConfigAsync(): Promise<MasterTargetGmConfig | null> {
-  const local = readMasterTargetGmConfig();
+  let latest = readMasterTargetGmConfig();
   try {
     const idbVal = await idbGet<MasterTargetGmConfig>(IDB_MASTER_TARGET_GM_KEY);
     if (idbVal && Array.isArray(idbVal.rules)) {
-      if (!local || (idbVal.updatedAtISO && idbVal.updatedAtISO > (local.updatedAtISO || ''))) {
+      if (!latest || (idbVal.updatedAtISO && idbVal.updatedAtISO > (latest.updatedAtISO || ''))) {
+        latest = idbVal;
         try {
           localStorage.setItem(LS_MASTER_TARGET_GM_KEY, JSON.stringify(idbVal));
         } catch {}
-        return idbVal;
       }
     }
   } catch {
     // ignore IDB errors
   }
-  return local;
+  if (isDbConnected()) {
+    try {
+      const res = await apiFetch<{ data?: Partial<MasterTargetGmConfig> | null }>(
+        `/api/reports/config/${API_MASTER_TARGET_GM_KEY}`,
+        { silent: true }
+      );
+      const remote = res.ok ? res.data?.data : null;
+      if (remote && Array.isArray(remote.rules)) {
+        const sanitized: MasterTargetGmConfig = {
+          targetGmTotalPct:
+            typeof remote.targetGmTotalPct === 'number' && Number.isFinite(remote.targetGmTotalPct)
+              ? remote.targetGmTotalPct
+              : 30,
+          rules: remote.rules,
+          updatedAtISO: typeof remote.updatedAtISO === 'string' ? remote.updatedAtISO : '',
+        };
+        if (
+          !latest ||
+          (sanitized.updatedAtISO && sanitized.updatedAtISO >= (latest.updatedAtISO || ''))
+        ) {
+          latest = sanitized;
+          try {
+            localStorage.setItem(LS_MASTER_TARGET_GM_KEY, JSON.stringify(sanitized));
+          } catch {}
+          void idbSet(IDB_MASTER_TARGET_GM_KEY, sanitized);
+        }
+      }
+    } catch {
+      // fallback to local/IDB
+    }
+  }
+  return latest;
 }
 
 export interface SimulasiHargaPeriodData {

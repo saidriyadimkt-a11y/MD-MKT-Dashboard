@@ -176,7 +176,7 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
 
   const [selectedYear, setSelectedYear] = useState<number>(nowYear);
   const [selectedMonth, setSelectedMonth] = useState<number>(nowMonth);
-  const [jwpScope, setJwpScope] = useState<'month' | 'week' | 'today' | 'master'>('month');
+  const [jwpScope, setJwpScope] = useState<'recap' | 'month' | 'week' | 'today' | 'master'>('month');
   const [reportSubTab, setReportSubTab] = useState<'supplier' | 'po' | 'ro'>('supplier');
   const [importMode, setImportMode] = useState<'merge' | 'replace'>('merge');
 
@@ -283,13 +283,50 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
       } else {
         const map = new Map<string, JwpScheduleRow>();
         jwpRows.forEach((r) => map.set(r.id, r));
-        parsed.rows.forEach((r) => map.set(r.id, r));
+        parsed.rows.forEach((r) => {
+          const prev = map.get(r.id);
+          if (!prev) {
+            map.set(r.id, r);
+          } else {
+            map.set(r.id, {
+              ...prev,
+              ...r,
+              scheduledDatesByMonth:
+                prev.scheduledDatesByMonth || r.scheduledDatesByMonth
+                  ? {
+                      ...(prev.scheduledDatesByMonth ?? {}),
+                      ...(r.scheduledDatesByMonth ?? {}),
+                    }
+                  : undefined,
+              targetPoByMonth:
+                prev.targetPoByMonth || r.targetPoByMonth
+                  ? {
+                      ...(prev.targetPoByMonth ?? {}),
+                      ...(r.targetPoByMonth ?? {}),
+                    }
+                  : undefined,
+            });
+          }
+        });
         nextRows = Array.from(map.values()).sort((a, b) => a.no - b.no);
       }
       await saveJwpRows(nextRows);
       setJwpRows(nextRows);
+      if (parsed.detectedPeriodKey && /^\d{4}-\d{2}$/.test(parsed.detectedPeriodKey)) {
+        const yr = Number(parsed.detectedPeriodKey.slice(0, 4));
+        const mo = Number(parsed.detectedPeriodKey.slice(5, 7));
+        if (yr >= 2020 && mo >= 1 && mo <= 12) {
+          setSelectedYear(yr);
+          setSelectedMonth(mo);
+        }
+      }
+      if (parsed.format === 'monthly-recap') {
+        setJwpScope('recap');
+      }
       pushToast(
-        `Import JWP berhasil: ${parsed.rows.length.toLocaleString('id-ID')} jadwal supplier dimuat (${importMode === 'replace' ? 'Replace' : 'Merge'}).`,
+        parsed.format === 'monthly-recap'
+          ? `Import Rekap Jadwal PO Bulanan berhasil: ${parsed.rows.length.toLocaleString('id-ID')} supplier dimuat${parsed.detectedPeriodKey ? ` (${parsed.detectedPeriodKey})` : ''}.`
+          : `Import JWP berhasil: ${parsed.rows.length.toLocaleString('id-ID')} jadwal supplier dimuat (${importMode === 'replace' ? 'Replace' : 'Merge'}).`,
         'success'
       );
     } catch (err) {
@@ -427,6 +464,50 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
       todayISO,
     }).length;
   }, [jwpRows, poLines, todayISO]);
+
+  // Calendar metadata & exact scheduled dates per JWP supplier for the Rekap Bulanan 1..31 grid
+  const recapCalendarDays = useMemo(() => {
+    const SHORT_WD = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'] as const;
+    const lastDay = new Date(Date.UTC(selectedYear, selectedMonth, 0)).getUTCDate();
+    const mm = String(selectedMonth).padStart(2, '0');
+    const out: Array<{ day: number; iso: string; weekdayShort: string; isSunday: boolean }> = [];
+    for (let d = 1; d <= lastDay; d++) {
+      const dt = new Date(Date.UTC(selectedYear, selectedMonth - 1, d));
+      const dow = dt.getUTCDay();
+      out.push({
+        day: d,
+        iso: `${selectedYear}-${mm}-${String(d).padStart(2, '0')}`,
+        weekdayShort: SHORT_WD[dow],
+        isSunday: dow === 0,
+      });
+    }
+    return out;
+  }, [selectedYear, selectedMonth]);
+
+  const recapMonthOccurrences = useMemo(() => {
+    const rng = getMonthDateRange(selectedYear, selectedMonth);
+    return generateJwpOccurrencesForRange({
+      jwpRows,
+      poLines,
+      startISO: rng.startISO,
+      endISO: rng.endISO,
+      todayISO,
+    });
+  }, [jwpRows, poLines, selectedYear, selectedMonth, todayISO]);
+
+  const recapScheduledByRowId = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (let i = 0; i < recapMonthOccurrences.length; i++) {
+      const o = recapMonthOccurrences[i];
+      let set = map.get(o.jwpRow.id);
+      if (!set) {
+        set = new Set<string>();
+        map.set(o.jwpRow.id, set);
+      }
+      set.add(o.scheduledDateISO);
+    }
+    return map;
+  }, [recapMonthOccurrences]);
 
   // 2. Monitoring Analytics
   const monitoringData = useMemo(
@@ -740,13 +821,41 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
 
   const handleExportCurrentView = () => {
     if (mode === 'jwp') {
-      if (jwpScope === 'master') {
+      if (jwpScope === 'recap') {
+        exportJsonToXlsx(
+          jwpFilteredMaster.map((r) => {
+            const set = recapScheduledByRowId.get(r.id);
+            const rowObj: Record<string, string | number> = {
+              No: r.no,
+              Supplier: r.supplier,
+              'PIC Staf': r.pic,
+              'Hari PO': r.hariPo,
+              'Jam PO': r.jamPo || '',
+              'Frek/bln': r.frekPerBulan ?? '',
+              Siklus: r.siklus || `tiap ${r.periodeMinggu} mg (ke-${r.mingguKe})`,
+            };
+            recapCalendarDays.forEach((cd) => {
+              rowObj[`${cd.weekdayShort} ${cd.day}`] = set?.has(cd.iso) ? '●' : '';
+            });
+            rowObj['Total Target PO'] =
+              r.targetPoByMonth?.[periodKey] !== undefined
+                ? r.targetPoByMonth[periodKey]
+                : set?.size ?? 0;
+            return rowObj;
+          }),
+          'Rekap_Jadwal_PO',
+          `Rekap_Jadwal_PO_${periodKey}.xlsx`
+        );
+      } else if (jwpScope === 'master') {
         exportJsonToXlsx(
           jwpFilteredMaster.map((r) => ({
             No: r.no,
             Supplier: r.supplier,
             PIC: r.pic,
             'Hari PO': r.hariPo,
+            'Jam PO': r.jamPo || '',
+            'Frek/bln': r.frekPerBulan ?? '',
+            Siklus: r.siklus || '',
             'Hari Kirim': r.hariKirim,
             'Lead Time': r.leadTime,
             'Periode (minggu)': r.periodeMinggu,
@@ -1042,6 +1151,7 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
               <>
                 {(
                   [
+                    { id: 'recap', label: `Rekap Bulanan (${jwpRows.length})` },
                     { id: 'month', label: `Bulan ${MONTHS_ID[selectedMonth - 1]} (${jwpOccurrences.length})` },
                     { id: 'today', label: `Harus PO Hari Ini (${jwpTodayCount})` },
                     { id: 'week', label: `Minggu Ini (${jwpWeekCount})` },
@@ -1184,7 +1294,132 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
             />
 
             <div className="overflow-auto max-h-[62vh]">
-              {jwpScope === 'master' ? (
+              {jwpScope === 'recap' ? (
+                <table className="w-full text-left border-separate border-spacing-0 text-xs">
+                  <thead className="sticky top-0 z-20">
+                    <tr className="bg-[#1B365D] dark:bg-slate-800 text-white font-bold text-[11px]">
+                      <th rowSpan={2} className="sticky left-0 z-30 bg-[#1B365D] dark:bg-slate-800 py-2 px-2.5 border-b border-r border-slate-600/50 text-center w-10">
+                        No
+                      </th>
+                      <th rowSpan={2} className="sticky left-10 z-30 bg-[#1B365D] dark:bg-slate-800 py-2 px-3 border-b border-r border-slate-600/50 min-w-[180px]">
+                        Supplier
+                      </th>
+                      <th rowSpan={2} className="py-2 px-2.5 border-b border-r border-slate-600/50 whitespace-nowrap">
+                        PIC Staf
+                      </th>
+                      <th rowSpan={2} className="py-2 px-2.5 border-b border-r border-slate-600/50 whitespace-nowrap">
+                        Hari PO
+                      </th>
+                      <th rowSpan={2} className="py-2 px-2 border-b border-r border-slate-600/50 text-center whitespace-nowrap">
+                        Jam PO
+                      </th>
+                      <th rowSpan={2} className="py-2 px-2 border-b border-r border-slate-600/50 text-right whitespace-nowrap">
+                        Frek/bln
+                      </th>
+                      <th rowSpan={2} className="py-2 px-2.5 border-b border-r border-slate-600/50 whitespace-nowrap">
+                        Siklus
+                      </th>
+                      {recapCalendarDays.map((cd) => (
+                        <th
+                          key={`wd-${cd.day}`}
+                          className={`py-1 px-1 text-center border-b border-r border-slate-600/40 min-w-[28px] text-[10px] ${
+                            cd.isSunday ? 'bg-red-700 text-white' : 'bg-[#1B365D] dark:bg-slate-800 text-slate-100'
+                          }`}
+                        >
+                          {cd.weekdayShort}
+                        </th>
+                      ))}
+                      <th rowSpan={2} className="py-2 px-2.5 border-b border-l border-slate-600/50 text-center whitespace-nowrap">
+                        Total Target PO
+                      </th>
+                    </tr>
+                    <tr className="bg-[#23477A] dark:bg-slate-900 text-white font-mono-num text-[11px]">
+                      {recapCalendarDays.map((cd) => (
+                        <th
+                          key={`dn-${cd.day}`}
+                          className={`py-1 px-1 text-center border-b border-r border-slate-600/40 ${
+                            cd.isSunday
+                              ? 'bg-red-800/90 text-white'
+                              : cd.iso === todayISO
+                                ? 'bg-[#F9A602] text-white font-bold'
+                                : ''
+                          }`}
+                        >
+                          {cd.day}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {jwpFilteredMaster.length === 0 ? (
+                      <tr>
+                        <td colSpan={8 + recapCalendarDays.length} className="py-10 text-center text-slate-400">
+                          Belum ada data Rekap Jadwal PO Bulanan. Klik <strong>Import File JWP</strong> untuk mengunggah file REKAP JADWAL PO BULANAN.
+                        </td>
+                      </tr>
+                    ) : (
+                      jwpFilteredMaster.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((r) => {
+                        const scheduledSet = recapScheduledByRowId.get(r.id);
+                        const totalTarget =
+                          r.targetPoByMonth?.[periodKey] !== undefined
+                            ? r.targetPoByMonth[periodKey]
+                            : scheduledSet?.size ?? 0;
+                        return (
+                          <tr key={r.id} className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50">
+                            <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 py-1.5 px-2.5 text-center font-mono-num text-slate-700 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">
+                              {r.no}
+                            </td>
+                            <td className="sticky left-10 z-10 bg-white dark:bg-slate-900 py-1.5 px-3 font-semibold text-slate-900 dark:text-white border-r border-slate-100 dark:border-slate-800 whitespace-nowrap">
+                              {r.supplier}
+                            </td>
+                            <td className="py-1.5 px-2.5 font-semibold text-[#F9A602] dark:text-indigo-300 whitespace-nowrap">
+                              {r.pic}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                              {r.hariPo}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-mono-num text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              {r.jamPo || '-'}
+                            </td>
+                            <td className="py-1.5 px-2 text-right font-mono-num text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              {r.frekPerBulan !== undefined
+                                ? r.frekPerBulan.toLocaleString('id-ID', {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })
+                                : '-'}
+                            </td>
+                            <td className="py-1.5 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                              {r.siklus || `tiap ${r.periodeMinggu} mg (ke-${r.mingguKe})`}
+                            </td>
+                            {recapCalendarDays.map((cd) => {
+                              const hasDot = scheduledSet?.has(cd.iso) ?? false;
+                              return (
+                                <td
+                                  key={`${r.id}-${cd.day}`}
+                                  className={`py-1.5 px-1 text-center border-l border-slate-100 dark:border-slate-800 ${
+                                    hasDot
+                                      ? 'bg-sky-100 dark:bg-sky-900/50 text-sky-900 dark:text-sky-200 font-bold'
+                                      : cd.isSunday
+                                        ? 'bg-rose-50/40 dark:bg-rose-950/20'
+                                        : ''
+                                  }`}
+                                  title={hasDot ? `${r.supplier} · PO ${formatDateID(cd.iso)}` : undefined}
+                                >
+                                  {hasDot ? '●' : ''}
+                                </td>
+                              );
+                            })}
+                            <td className="py-1.5 px-2.5 text-center font-mono-num font-bold bg-sky-50/70 dark:bg-slate-800/80 text-slate-900 dark:text-white border-l border-slate-200 dark:border-slate-700">
+                              {totalTarget}
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              ) : jwpScope === 'master' ? (
                 <table className="w-full text-left border-separate border-spacing-0 text-xs">
                   <thead className="sticky top-0 z-20">
                     <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold">
@@ -1192,6 +1427,9 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
                       <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700">Supplier</th>
                       <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700">PIC</th>
                       <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700">Hari PO</th>
+                      <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700 text-center">Jam PO</th>
+                      <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700 text-right">Frek/bln</th>
+                      <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700">Siklus</th>
                       <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700">Hari Kirim</th>
                       <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700 text-right">Lead Time</th>
                       <th className="py-2.5 px-3 border-b border-slate-200 dark:border-slate-700 text-center">Periode (Mgg)</th>
@@ -1202,7 +1440,7 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {jwpFilteredMaster.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-10 text-center text-slate-400">
+                        <td colSpan={12} className="py-10 text-center text-slate-400">
                           Belum ada data Master JWP. Klik tombol <strong>Import File JWP</strong> untuk mengunggah file jadwal PO.
                         </td>
                       </tr>
@@ -1213,7 +1451,12 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
                           <td className="py-2 px-3 font-semibold text-slate-900 dark:text-white">{r.supplier}</td>
                           <td className="py-2 px-3 font-semibold text-[#F9A602] dark:text-indigo-300">{r.pic}</td>
                           <td className="py-2 px-3 text-slate-800 dark:text-slate-200">{r.hariPo}</td>
-                          <td className="py-2 px-3 text-slate-700 dark:text-slate-300">{r.hariKirim}</td>
+                          <td className="py-2 px-3 text-center font-mono-num text-slate-700 dark:text-slate-300">{r.jamPo || '-'}</td>
+                          <td className="py-2 px-3 text-right font-mono-num text-slate-700 dark:text-slate-300">
+                            {r.frekPerBulan !== undefined ? r.frekPerBulan.toLocaleString('id-ID', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '-'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">{r.siklus || '-'}</td>
+                          <td className="py-2 px-3 text-slate-700 dark:text-slate-300">{r.hariKirim || '-'}</td>
                           <td className="py-2 px-3 text-right font-mono-num text-slate-900 dark:text-slate-200">{r.leadTime} hr</td>
                           <td className="py-2 px-3 text-center font-mono-num text-slate-900 dark:text-slate-200">{r.periodeMinggu}</td>
                           <td className="py-2 px-3 text-center font-mono-num text-slate-900 dark:text-slate-200">{r.mingguKe}</td>
@@ -1342,7 +1585,11 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
               )}
               <TablePagination
                 currentPage={page}
-                totalItems={jwpScope === 'master' ? jwpFilteredMaster.length : jwpFilteredOccurrences.length}
+                totalItems={
+                  jwpScope === 'master' || jwpScope === 'recap'
+                    ? jwpFilteredMaster.length
+                    : jwpFilteredOccurrences.length
+                }
                 pageSize={PAGE_SIZE}
                 onPageChange={setPage}
                 unitLabel="jadwal"
