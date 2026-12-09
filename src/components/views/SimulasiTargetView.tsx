@@ -101,6 +101,7 @@ import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import { WholesalePriceSection } from './WholesalePriceSection';
+import { MarketplaceSimulasiTargetView } from './MarketplaceSimulasiTargetView';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { globalLoading } from '../../utils/globalLoading';
 
@@ -176,6 +177,13 @@ export interface SimulasiTargetViewProps {
 }
 
 export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 'store' }) => {
+  if (channel === 'marketplace') {
+    return <MarketplaceSimulasiTargetView />;
+  }
+  return <StoreSimulasiTargetView channel={channel} />;
+};
+
+const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 'store' }) => {
   const isMarketplace = channel === 'marketplace';
   const channelLabel = isMarketplace ? 'Marketplace' : 'Store';
   const {

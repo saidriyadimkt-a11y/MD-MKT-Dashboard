@@ -2432,17 +2432,17 @@ export const MinorMpkmView: React.FC = () => {
 
                 {/* Column Header Row */}
                 <tr className="text-[11px] font-bold bg-[#FDF9EC] dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 border-b border-[#E8E2CC] dark:border-slate-700 whitespace-nowrap">
-                  <th className="sticky left-0 z-30 bg-[#FDF9EC] dark:bg-slate-900 px-3 py-2 text-left w-[92px] min-w-[92px]">
+                  <th className="sticky left-0 z-30 bg-[#FDF9EC] dark:bg-slate-900 px-3 py-2 text-left w-[96px] min-w-[96px]">
                     <button
                       type="button"
                       onClick={() => toggleSort('itemCode')}
                       className="inline-flex items-center gap-1 hover:text-[#5E5CE6] cursor-pointer"
                     >
-                      <span>Code</span>
+                      <span>Item Code</span>
                       {renderSortIcon('itemCode')}
                     </button>
                   </th>
-                  <th className="sticky left-[92px] z-30 bg-[#FDF9EC] dark:bg-slate-900 px-3 py-2 text-left min-w-[210px] max-w-[250px]">
+                  <th className="sticky left-[96px] z-30 bg-[#FDF9EC] dark:bg-slate-900 px-3 py-2 text-left min-w-[210px] max-w-[250px]">
                     <button
                       type="button"
                       onClick={() => toggleSort('itemName')}
@@ -2452,7 +2452,7 @@ export const MinorMpkmView: React.FC = () => {
                       {renderSortIcon('itemName')}
                     </button>
                   </th>
-                  <th className="sticky left-[302px] z-30 bg-[#FDF9EC] dark:bg-slate-900 px-2 py-2 text-center w-[54px] min-w-[54px] border-r border-[#E8E2CC] dark:border-slate-700">
+                  <th className="sticky left-[306px] z-30 bg-[#FDF9EC] dark:bg-slate-900 px-2 py-2 text-center w-[54px] min-w-[54px] border-r border-[#E8E2CC] dark:border-slate-700">
                     Tag
                   </th>
 
@@ -2646,7 +2646,7 @@ export const MinorMpkmView: React.FC = () => {
                         </td>
 
                         {/* Sticky 2: Item Name */}
-                        <td className="sticky left-[92px] z-10 bg-white dark:bg-[#151C2C] group-hover:bg-[#FAF5E4] dark:group-hover:bg-slate-800/95 px-3 py-2 max-w-[250px]">
+                        <td className="sticky left-[96px] z-10 bg-white dark:bg-[#151C2C] group-hover:bg-[#FAF5E4] dark:group-hover:bg-slate-800/95 px-3 py-2 max-w-[250px]">
                           <div
                             className="font-medium text-[#3B2314] dark:text-slate-100 truncate"
                             title={row.itemName}
@@ -2659,7 +2659,7 @@ export const MinorMpkmView: React.FC = () => {
                         </td>
 
                         {/* Sticky 3: Tag */}
-                        <td className="sticky left-[302px] z-10 bg-white dark:bg-[#151C2C] group-hover:bg-[#FAF5E4] dark:group-hover:bg-slate-800/95 px-2 py-2 text-center border-r border-[#E8E2CC] dark:border-slate-800">
+                        <td className="sticky left-[306px] z-10 bg-white dark:bg-[#151C2C] group-hover:bg-[#FAF5E4] dark:group-hover:bg-slate-800/95 px-2 py-2 text-center border-r border-[#E8E2CC] dark:border-slate-800">
                           <span
                             title={
                               row.tagRule
