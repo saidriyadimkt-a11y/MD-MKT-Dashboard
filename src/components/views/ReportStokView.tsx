@@ -1736,9 +1736,6 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
             Matriks Jumlah SKU Out of Stock (OOS) — {DSI_MONTH_NAMES_ID[oosMonth - 1]} {oosYear}
           </h2>
           <div className="flex items-center gap-2">
-            <span className="text-[11px] text-slate-400">
-              Menampilkan seluruh {oosAnalytics.daysInMonth} tanggal · Klik baris tanggal untuk memfilter rincian
-            </span>
             <TableRefreshButton size="xs" />
           </div>
         </div>

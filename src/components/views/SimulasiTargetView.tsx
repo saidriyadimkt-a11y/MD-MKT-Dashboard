@@ -3119,14 +3119,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-xl p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
-                  Master Penentuan Target Berdasarkan Stock
-                </h3>
-                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                  Prioritas lookup: Subcategory → Category → Sub Dept. Defisit stok diredistribusi proporsional ke Subcategory lain dalam Category yang sama.
-                </p>
-              </div>
+              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                Master Penentuan Target Berdasarkan Stock
+              </h3>
               <button type="button" onClick={() => setShowStockModal(false)}>
                 <X className="w-4 h-4 text-[#7A6A22]" />
               </button>
@@ -3260,14 +3255,9 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-xl p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
-                  Master Tag Product (Aturan Alokasi Target)
-                </h3>
-                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                  IN (Masuk Target) · OUT (Target = 0) · FLUSH (Flush Out / Target Qty max = Total Stok)
-                </p>
-              </div>
+              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                Master Tag Product (Aturan Alokasi Target)
+              </h3>
               <button type="button" onClick={() => setShowTagModal(false)}>
                 <X className="w-4 h-4 text-[#7A6A22]" />
               </button>
@@ -3472,19 +3462,12 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       {showImportModal && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <FileSpreadsheet className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
-                    Import Target Manual — {formatPeriodLabel(periodKey)}
-                  </h3>
-                </div>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-                  Gunakan menu ini untuk memasukkan target hitungan manual dari Excel/CSV. Data
-                  otomatis terhubung ke tabel <strong>Detail Target per Dimensi</strong>, KPI
-                  Target, dan siap diposting ke seluruh <strong>Report Sales</strong>.
-                </p>
+            <div className="flex items-center justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                  Import Target Manual — {formatPeriodLabel(periodKey)}
+                </h3>
               </div>
               <button
                 type="button"
@@ -3767,19 +3750,12 @@ export const SimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel 
       {showPostModal && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Send className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
-                    Posting Target Periode {formatPeriodLabel(periodKey)}
-                  </h3>
-                </div>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-                  Data target dari Simulasi Target (Generate Otomatis maupun Import Manual) akan
-                  diposting sebagai target resmi periode <strong>{formatPeriodLabel(periodKey)}</strong>{' '}
-                  untuk seluruh menu Report Sales.
-                </p>
+            <div className="flex items-center justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <Send className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                  Posting Target Periode {formatPeriodLabel(periodKey)}
+                </h3>
               </div>
               <button
                 type="button"

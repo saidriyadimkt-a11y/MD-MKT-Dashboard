@@ -6,9 +6,6 @@ import {
   ArrowUpDown,
   CheckCircle2,
   ChevronDown,
-  ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
   Download,
   Filter,
   Lock,
@@ -189,56 +186,6 @@ interface ComputedHargaEntry {
 }
 
 type DetailBarFilterDim = 'dept' | 'subdept' | 'category' | 'subcategory' | 'tag' | 'role' | 'item';
-type DetailTreeLevel = 'dept' | 'subdept' | 'category' | 'subcategory' | 'item';
-
-interface DetailTreeGroupRow {
-  kind: 'group';
-  nodeKey: string;
-  level: Exclude<DetailTreeLevel, 'item'>;
-  depth: 0 | 1 | 2 | 3;
-  label: string;
-  skuCount: number;
-  isExpanded: boolean;
-  totalStok: number;
-  actGmPct: number;
-  recGmPct: number;
-  targetQty: number;
-  targetDppTotal: number;
-  targetGpTotal: number;
-  targetGmPct: number;
-}
-
-interface DetailTreeItemRow {
-  kind: 'item';
-  nodeKey: string;
-  depth: 4;
-  entry: ComputedHargaEntry;
-}
-
-type DetailTreeFlatRow = DetailTreeGroupRow | DetailTreeItemRow;
-
-const DETAIL_TREE_BADGES: Record<DetailTreeLevel, { label: string; cls: string }> = {
-  dept: {
-    label: 'DEPT',
-    cls: 'bg-sky-100 text-sky-800 dark:bg-sky-950/60 dark:text-sky-300 border-sky-200 dark:border-sky-800',
-  },
-  subdept: {
-    label: 'SUBDEPT',
-    cls: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
-  },
-  category: {
-    label: 'CAT',
-    cls: 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 border-amber-200 dark:border-amber-800',
-  },
-  subcategory: {
-    label: 'SUBCAT',
-    cls: 'bg-violet-100 text-violet-800 dark:bg-violet-950/60 dark:text-violet-300 border-violet-200 dark:border-violet-800',
-  },
-  item: {
-    label: 'ITEM',
-    cls: 'bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800',
-  },
-};
 
 function pickExcelCellFlexible(raw: Record<string, unknown>, candidates: string[]): unknown {
   const keys = Object.keys(raw);
@@ -602,7 +549,6 @@ export const SimulasiHargaView: React.FC = () => {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(100);
-  const [expandedTreeNodes, setExpandedTreeNodes] = useState<Set<string>>(() => new Set());
   const [barDepts, setBarDepts] = useState<string[]>([]);
   const [barSubdepts, setBarSubdepts] = useState<string[]>([]);
   const [barCategories, setBarCategories] = useState<string[]>([]);
@@ -1429,194 +1375,11 @@ export const SimulasiHargaView: React.FC = () => {
     return { fromStore, fromLm };
   }, [filteredRows]);
 
-  // Build expandable/collapsible 5-level tree: Dept -> Subdept -> Cat -> Subcat -> Item Code / Name
-  const { detailTreeRows, allExpandableTreeKeys } = useMemo(() => {
-    interface SubcatBucket {
-      name: string;
-      entries: ComputedHargaEntry[];
-    }
-    interface CatBucket {
-      name: string;
-      subcats: Map<string, SubcatBucket>;
-      entries: ComputedHargaEntry[];
-    }
-    interface SubdeptBucket {
-      name: string;
-      cats: Map<string, CatBucket>;
-      entries: ComputedHargaEntry[];
-    }
-    interface DeptBucket {
-      name: string;
-      subdepts: Map<string, SubdeptBucket>;
-      entries: ComputedHargaEntry[];
-    }
-
-    const deptMap = new Map<string, DeptBucket>();
-    for (let i = 0; i < filteredRows.length; i++) {
-      const entry = filteredRows[i];
-      const dName = entry.row.dept || 'LAINNYA';
-      const sdName = entry.row.subdept || 'LAINNYA';
-      const cName = entry.row.category || 'LAINNYA';
-      const scName = entry.row.subcategory || 'LAINNYA';
-
-      let d = deptMap.get(dName);
-      if (!d) {
-        d = { name: dName, subdepts: new Map(), entries: [] };
-        deptMap.set(dName, d);
-      }
-      d.entries.push(entry);
-
-      let sd = d.subdepts.get(sdName);
-      if (!sd) {
-        sd = { name: sdName, cats: new Map(), entries: [] };
-        d.subdepts.set(sdName, sd);
-      }
-      sd.entries.push(entry);
-
-      let c = sd.cats.get(cName);
-      if (!c) {
-        c = { name: cName, subcats: new Map(), entries: [] };
-        sd.cats.set(cName, c);
-      }
-      c.entries.push(entry);
-
-      let sc = c.subcats.get(scName);
-      if (!sc) {
-        sc = { name: scName, entries: [] };
-        c.subcats.set(scName, sc);
-      }
-      sc.entries.push(entry);
-    }
-
-    const summarizeGroup = (entries: ComputedHargaEntry[]) => {
-      let totalStok = 0;
-      let actDpp = 0;
-      let actGp = 0;
-      let recDpp = 0;
-      let recGp = 0;
-      let targetQty = 0;
-      let targetDppTotal = 0;
-      let targetGpTotal = 0;
-      for (let i = 0; i < entries.length; i++) {
-        const { row, derived } = entries[i];
-        totalStok += Math.round(row.stok ?? 0);
-        actDpp += derived.actualDppTotal;
-        actGp += derived.actualGpTotal;
-        recDpp += derived.recDppTotal;
-        recGp += derived.recGpTotal;
-        targetQty += derived.recTargetQty;
-        targetDppTotal += derived.targetDppTotal;
-        targetGpTotal += derived.targetGpTotal;
-      }
-      return {
-        totalStok,
-        actGmPct: computeWeightedGmPct(actGp, actDpp),
-        recGmPct: computeWeightedGmPct(recGp, recDpp),
-        targetQty,
-        targetDppTotal,
-        targetGpTotal,
-        targetGmPct: computeWeightedGmPct(targetGpTotal, targetDppTotal),
-      };
-    };
-
-    const forceExpand = searchQuery.trim().length > 0 || barItems.length > 0;
-    const flat: DetailTreeFlatRow[] = [];
-    const expandable: string[] = [];
-
-    const sortedDepts = Array.from(deptMap.values()).sort((a, b) => a.name.localeCompare(b.name));
-    sortedDepts.forEach((d) => {
-      const dKey = `d::${d.name}`;
-      expandable.push(dKey);
-      const dExp = forceExpand || expandedTreeNodes.has(dKey);
-      flat.push({
-        kind: 'group',
-        nodeKey: dKey,
-        level: 'dept',
-        depth: 0,
-        label: d.name,
-        skuCount: d.entries.length,
-        isExpanded: dExp,
-        ...summarizeGroup(d.entries),
-      });
-      if (!dExp) return;
-
-      const sortedSubdepts = Array.from(d.subdepts.values()).sort((a, b) =>
-        a.name.localeCompare(b.name)
-      );
-      sortedSubdepts.forEach((sd) => {
-        const sdKey = `${dKey}||sd::${sd.name}`;
-        expandable.push(sdKey);
-        const sdExp = forceExpand || expandedTreeNodes.has(sdKey);
-        flat.push({
-          kind: 'group',
-          nodeKey: sdKey,
-          level: 'subdept',
-          depth: 1,
-          label: sd.name,
-          skuCount: sd.entries.length,
-          isExpanded: sdExp,
-          ...summarizeGroup(sd.entries),
-        });
-        if (!sdExp) return;
-
-        const sortedCats = Array.from(sd.cats.values()).sort((a, b) =>
-          a.name.localeCompare(b.name)
-        );
-        sortedCats.forEach((c) => {
-          const cKey = `${sdKey}||c::${c.name}`;
-          expandable.push(cKey);
-          const cExp = forceExpand || expandedTreeNodes.has(cKey);
-          flat.push({
-            kind: 'group',
-            nodeKey: cKey,
-            level: 'category',
-            depth: 2,
-            label: c.name,
-            skuCount: c.entries.length,
-            isExpanded: cExp,
-            ...summarizeGroup(c.entries),
-          });
-          if (!cExp) return;
-
-          const sortedSubcats = Array.from(c.subcats.values()).sort((a, b) =>
-            a.name.localeCompare(b.name)
-          );
-          sortedSubcats.forEach((sc) => {
-            const scKey = `${cKey}||sc::${sc.name}`;
-            expandable.push(scKey);
-            const scExp = forceExpand || expandedTreeNodes.has(scKey);
-            flat.push({
-              kind: 'group',
-              nodeKey: scKey,
-              level: 'subcategory',
-              depth: 3,
-              label: sc.name,
-              skuCount: sc.entries.length,
-              isExpanded: scExp,
-              ...summarizeGroup(sc.entries),
-            });
-            if (!scExp) return;
-
-            sc.entries.forEach((entry) => {
-              flat.push({
-                kind: 'item',
-                nodeKey: `${scKey}||it::${entry.row.itemCode}`,
-                depth: 4,
-                entry,
-              });
-            });
-          });
-        });
-      });
-    });
-
-    return { detailTreeRows: flat, allExpandableTreeKeys: expandable };
-  }, [filteredRows, expandedTreeNodes, searchQuery, barItems]);
-
-  const pagedTreeRows = useMemo(() => {
+  // Paginated flat per-item detail rows
+  const pagedDetailRows = useMemo(() => {
     const start = (page - 1) * pageSize;
-    return detailTreeRows.slice(start, start + pageSize);
-  }, [detailTreeRows, page, pageSize]);
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, page, pageSize]);
 
   // KPI Summaries (reflecting filteredRows dynamically; NS DPP Rekomendasi === NS DPP Actual, Target Qty adjusts)
   const kpiTotals = useMemo(() => {
@@ -1942,25 +1705,6 @@ export const SimulasiHargaView: React.FC = () => {
     setOpenFilterCol(null);
     setFilterSearch('');
     setSortCol(null);
-    setPage(1);
-  };
-
-  const handleToggleTreeNode = (nodeKey: string) => {
-    setExpandedTreeNodes((prev) => {
-      const next = new Set(prev);
-      if (next.has(nodeKey)) next.delete(nodeKey);
-      else next.add(nodeKey);
-      return next;
-    });
-  };
-
-  const handleExpandAllTree = () => {
-    setExpandedTreeNodes(new Set(allExpandableTreeKeys));
-    setPage(1);
-  };
-
-  const handleCollapseAllTree = () => {
-    setExpandedTreeNodes(new Set());
     setPage(1);
   };
 
@@ -3033,22 +2777,6 @@ export const SimulasiHargaView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              onClick={handleExpandAllTree}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200"
-            >
-              <ChevronsUpDown className="w-3.5 h-3.5" />
-              Expand All
-            </button>
-            <button
-              type="button"
-              onClick={handleCollapseAllTree}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200"
-            >
-              <ChevronsDownUp className="w-3.5 h-3.5" />
-              Collapse All
-            </button>
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -3058,8 +2786,8 @@ export const SimulasiHargaView: React.FC = () => {
                   setSearchQuery(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Cari dept / subcat / item..."
-                className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 w-52"
+                placeholder="Cari SKU / nama item / dept..."
+                className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 w-56"
               />
             </div>
           </div>
@@ -3211,7 +2939,7 @@ export const SimulasiHargaView: React.FC = () => {
           )}
         </div>
 
-        {/* Detail Table — Expandable/Collapsible Col 1 (Dept -> Subdept -> Cat -> Subcat -> Item Code/Name) */}
+        {/* Detail Table — Flat Per-Item Detail */}
         <div
           ref={tableContainerRef}
           className="overflow-auto min-h-[340px] max-h-[64vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800"
@@ -3220,12 +2948,21 @@ export const SimulasiHargaView: React.FC = () => {
             <thead>
               {/* Row 1 */}
               <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
-                <th
-                  rowSpan={2}
-                  className="sticky top-0 left-0 z-30 min-w-[330px] max-w-[380px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2 text-left whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.16)]"
-                >
-                  Dept › Subdept › Cat › Subcat › Item
-                </th>
+                {renderSortableFilterHeader({
+                  col: 'itemCode',
+                  label: 'Item Code',
+                  rowSpan: 2,
+                  frozen: true,
+                  extraClass: 'left-0 min-w-[96px] max-w-[110px]',
+                })}
+                {renderSortableFilterHeader({
+                  col: 'itemName',
+                  label: 'Item Name',
+                  rowSpan: 2,
+                  frozen: true,
+                  extraClass:
+                    'left-[96px] min-w-[230px] max-w-[280px] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.16)]',
+                })}
                 {renderSortableFilterHeader({
                   col: 'tagProduct',
                   label: 'Tag',
@@ -3341,133 +3078,7 @@ export const SimulasiHargaView: React.FC = () => {
               </tr>
             </thead>
             <tbody>
-              {pagedTreeRows.map((node) => {
-                if (node.kind === 'group') {
-                  const badge = DETAIL_TREE_BADGES[node.level];
-                  const rowBg =
-                    node.depth === 0
-                      ? 'bg-[#FAF5E4]/85 dark:bg-slate-800/80 font-bold'
-                      : node.depth === 1
-                        ? 'bg-[#FDF9EC]/85 dark:bg-slate-800/50 font-semibold'
-                        : node.depth === 2
-                          ? 'bg-white dark:bg-slate-900/95 font-medium'
-                          : 'bg-white dark:bg-slate-900';
-                  const stickyBg =
-                    node.depth === 0
-                      ? 'bg-[#FAF5E4] dark:bg-slate-800'
-                      : node.depth === 1
-                        ? 'bg-[#FDF9EC] dark:bg-slate-800/90'
-                        : 'bg-white dark:bg-slate-900';
-
-                  return (
-                    <tr
-                      key={node.nodeKey}
-                      className={`${rowBg} hover:bg-[#FDF9EC] dark:hover:bg-slate-800/70`}
-                    >
-                      <td
-                        className={`sticky left-0 z-10 min-w-[330px] max-w-[380px] ${stickyBg} border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]`}
-                      >
-                        <div
-                          className="flex items-center gap-1.5"
-                          style={{ paddingLeft: `${node.depth * 16}px` }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTreeNode(node.nodeKey)}
-                            className="p-0.5 rounded hover:bg-[#DDD5B8]/70 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-slate-200 shrink-0"
-                          >
-                            {node.isExpanded ? (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0 rounded border text-[9px] font-bold shrink-0 ${badge.cls}`}
-                          >
-                            {badge.label}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleToggleTreeNode(node.nodeKey)}
-                            className="text-left text-[#5C4E0E] dark:text-white truncate hover:underline"
-                            title={node.label}
-                          >
-                            {node.label}
-                          </button>
-                          <span className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 shrink-0">
-                            ({node.skuCount.toLocaleString('id-ID')} SKU)
-                          </span>
-                        </div>
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-slate-200">
-                        {node.totalStok.toLocaleString('id-ID')}
-                      </td>
-
-                      {/* Harga summary cells (GM% & GM% Suggest weighted; unit prices '-') */}
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-slate-200">
-                        {formatPercent(node.actGmPct, false, 1)}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-emerald-700 dark:text-emerald-400">
-                        {formatPercent(node.recGmPct, false, 1)}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500">
-                        -
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500 bg-[#FAF5E4]/25 dark:bg-slate-800/20">
-                        -
-                      </td>
-
-                      {/* 6 Range cells '-' on group */}
-                      {WHOLESALE_TIERS.map((tierDef) => (
-                        <td
-                          key={tierDef.key}
-                          className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right text-slate-400 dark:text-slate-500"
-                        >
-                          -
-                        </td>
-                      ))}
-
-                      {/* Target summary cells */}
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-white">
-                        {node.targetQty.toLocaleString('id-ID')}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-white">
-                        {formatIDR(node.targetDppTotal)}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-white">
-                        {formatIDR(node.targetGpTotal)}
-                      </td>
-                      <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap text-[#5C4E0E] dark:text-amber-300">
-                        {formatPercent(node.targetGmPct, false, 1)}
-                      </td>
-                    </tr>
-                  );
-                }
-
-                // Leaf ITEM row
-                const { row, derived, wholesale } = node.entry;
+              {pagedDetailRows.map(({ row, derived, wholesale }) => {
                 const updateRecPrice = (nextVal: number) => {
                   updateData((prev) => ({
                     ...prev,
@@ -3490,28 +3101,18 @@ export const SimulasiHargaView: React.FC = () => {
 
                 return (
                   <tr
-                    key={node.nodeKey}
+                    key={row.itemCode}
                     className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/60"
                   >
-                    <td className="sticky left-0 z-10 min-w-[330px] max-w-[380px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
-                      <div
-                        className="flex items-center gap-1.5 min-w-0"
-                        style={{ paddingLeft: `${node.depth * 16}px` }}
-                      >
-                        <span
-                          className={`inline-flex items-center px-1.5 py-0 rounded border text-[9px] font-bold shrink-0 ${DETAIL_TREE_BADGES.item.cls}`}
-                        >
-                          ITEM
-                        </span>
-                        <span className="font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300 shrink-0">
-                          {row.itemCode}
-                        </span>
-                        <span
-                          className="font-medium text-[#5C4E0E] dark:text-white truncate"
-                          title={`${row.itemCode} — ${row.itemName}`}
-                        >
-                          {row.itemName}
-                        </span>
+                    <td className="sticky left-0 z-10 min-w-[96px] max-w-[110px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300 whitespace-nowrap">
+                      {row.itemCode}
+                    </td>
+                    <td
+                      className="sticky left-[96px] z-10 min-w-[230px] max-w-[280px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                      title={`${row.itemCode} — ${row.itemName} (${row.dept} › ${row.subdept} › ${row.category} › ${row.subcategory})`}
+                    >
+                      <div className="font-medium text-[#5C4E0E] dark:text-white truncate">
+                        {row.itemName}
                       </div>
                     </td>
 
@@ -3701,10 +3302,10 @@ export const SimulasiHargaView: React.FC = () => {
                   </tr>
                 );
               })}
-              {pagedTreeRows.length === 0 && (
+              {pagedDetailRows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={23}
+                    colSpan={24}
                     className="px-4 py-8 text-center text-xs text-[#7A6A22] dark:text-slate-400"
                   >
                     Tidak ada item yang sesuai dengan filter aktif.
@@ -3717,7 +3318,7 @@ export const SimulasiHargaView: React.FC = () => {
 
         <ModuleTablePagination
           currentPage={page}
-          totalItems={detailTreeRows.length}
+          totalItems={filteredRows.length}
           pageSize={pageSize}
           pageSizeOptions={[50, 100, 250, 500]}
           onPageChange={setPage}
@@ -3725,7 +3326,7 @@ export const SimulasiHargaView: React.FC = () => {
             setPageSize(sz);
             setPage(1);
           }}
-          unitLabel="baris hierarki"
+          unitLabel="item"
         />
       </div>
 
@@ -3734,16 +3335,9 @@ export const SimulasiHargaView: React.FC = () => {
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-2xl p-5 space-y-4 shadow-xl max-h-[88vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <div>
-                <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
-                  Master Target GM% per Product Role &amp; Hierarki
-                </h3>
-                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                  Prioritas: Aturan Khusus Dimensi Tambahan (Item Code / Item Name → Subcategory →
-                  Category → Sub Dept. → Department → Tag Product) mengabaikan Target GM% per
-                  Product Role.
-                </p>
-              </div>
+              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
+                Master Target GM% per Product Role &amp; Hierarki
+              </h3>
               <button type="button" onClick={() => setShowTargetGmModal(false)}>
                 <X className="w-4 h-4 text-[#7A6A22] dark:text-slate-400" />
               </button>

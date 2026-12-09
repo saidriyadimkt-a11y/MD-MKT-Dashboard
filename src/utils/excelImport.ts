@@ -18,6 +18,7 @@ import {
   readTagProductRules,
   resolveRoleCategoryGroup,
 } from './tagProductRules';
+import { canonicalizeSiteName } from './branchFilter';
 
 /**
  * Round numeric decimals to maximum 2 decimal places to shrink stored payload size.
@@ -543,17 +544,17 @@ function detectHeaderRow(rows: unknown[][], signatureKeys: string[]): {
         }
       }
     }
-    if (matchedCols >= 2) {
+        if (matchedCols >= 2) {
       return {
         headerIndex: r,
         headers: row.map((c) => String(c ?? '').trim()),
-        metadataSite,
+        metadataSite: canonicalizeSiteName(metadataSite),
       };
     }
   }
 
   const fallbackHeaders = (rows[0] || []).map((c) => String(c ?? '').trim());
-  return { headerIndex: 0, headers: fallbackHeaders, metadataSite };
+  return { headerIndex: 0, headers: fallbackHeaders, metadataSite: canonicalizeSiteName(metadataSite) };
 }
 
 function computeSiteAcronym(raw: string): string {
@@ -589,7 +590,7 @@ function createBranchMatcher(branches: Branch[]): (siteRaw: string) => string {
   const cache = new Map<string, string>();
 
   return (siteRaw: string): string => {
-    const clean = siteRaw.trim().toLowerCase();
+    const clean = canonicalizeSiteName(siteRaw).trim().toLowerCase();
     if (!clean) return defaultId;
     const cached = cache.get(clean);
     if (cached !== undefined) return cached;

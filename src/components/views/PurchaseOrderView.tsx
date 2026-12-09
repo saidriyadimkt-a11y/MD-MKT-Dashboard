@@ -1210,15 +1210,6 @@ export const PurchaseOrderView: React.FC<{ mode: PurchaseOrderViewMode }> = ({ m
             <span>Master JWP: <strong>{jwpRows.length}</strong></span>
             <span>Baris PO: <strong>{poLines.length.toLocaleString('id-ID')}</strong></span>
             <span>Baris RO: <strong>{roLines.length.toLocaleString('id-ID')}</strong></span>
-            <button
-              type="button"
-              onClick={() => void hydrate()}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 font-sans font-semibold transition-colors cursor-pointer"
-              title="Refresh data PO, RO, & JWP dari database"
-            >
-              <RefreshCw className={`w-3 h-3 text-[#7A6A22] dark:text-indigo-400 ${isLoading ? 'animate-spin' : ''}`} />
-              <span>{isLoading ? 'Memuat...' : 'Refresh'}</span>
-            </button>
           </div>
         </div>
       </div>

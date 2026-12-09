@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
-  Calculator,
+  BadgeDollarSign,
   ChevronDown,
   Filter,
   Package,
@@ -12,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { useMasterCache } from '../../context/MasterCacheContext';
+import { normalizeItemCodeLoose } from '../../utils/gmMetrics';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import type { Product } from '../../types/retail';
 import { formatIDR } from '../../utils/formatters';
@@ -34,6 +37,11 @@ import {
   searchProductsForProductView,
 } from '../../utils/productViewEngine';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import {
+  ProductViewPriceSimEntry,
+  ProductViewPriceSimPanel,
+  readStoredPriceSimEntries,
+} from './ProductViewPriceSimPanel';
 import {
   MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
   MasterWholesalePriceStore,
@@ -206,7 +214,10 @@ export const ProductView: React.FC = () => {
     dailyStockSnapshots,
     transactions,
     ensureFullProductDailyPrices,
+    importMasterPrices,
+    pushToast,
   } = useRetailStore();
+  const { invalidateSubmenu } = useMasterCache();
 
   // Header Product Picker Dropdown State
   const [selectedProductId, setSelectedProductId] = useState<string>('');
@@ -214,11 +225,11 @@ export const ProductView: React.FC = () => {
   const [pickerSearch, setPickerSearch] = useState<string>('');
   const [pickerHighlightIdx, setPickerHighlightIdx] = useState<number>(0);
 
-  // Interactive Margin Simulation State
-  const [simOpen, setSimOpen] = useState<boolean>(false);
-  const [simHargaBeli, setSimHargaBeli] = useState<string>('');
-  const [simHargaJual, setSimHargaJual] = useState<string>('');
-  const [simHargaPromo, setSimHargaPromo] = useState<string>('');
+  // Multi-Item Simulasi Harga Panel State (hidden until user clicks "Simulasi Harga" button)
+  const [priceSimOpen, setPriceSimOpen] = useState<boolean>(false);
+  const [priceSimEntries, setPriceSimEntries] = useState<ProductViewPriceSimEntry[]>(() =>
+    readStoredPriceSimEntries()
+  );
 
   // Store Detail Table Search, Sort & Excel-Style Column Filters
   const [branchSearch, setBranchSearch] = useState<string>('');
@@ -244,8 +255,14 @@ export const ProductView: React.FC = () => {
     readMasterWholesalePricesSync()
   );
 
+  const itemCodeBtnRef = useRef<HTMLButtonElement | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const pickerInputRef = useRef<HTMLInputElement | null>(null);
+  const [pickerPopoverPos, setPickerPopoverPos] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 400,
+  });
   const filterTriggerRefs = useRef<Partial<Record<StoreTableColKey, HTMLButtonElement | null>>>({});
 
   // Hydrate latest live sources once on mount
@@ -301,12 +318,32 @@ export const ProductView: React.FC = () => {
     }
   }, [products, selectedProductId]);
 
-  // Close product picker on outside click / Escape
+  const computePickerPopoverPos = useCallback(() => {
+    const rect = itemCodeBtnRef.current?.getBoundingClientRect();
+    if (!rect || typeof window === 'undefined') return;
+    const width = Math.min(420, window.innerWidth - 24);
+    const estHeight = 360;
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const top =
+      spaceBelow >= 200 || spaceBelow >= rect.top
+        ? rect.bottom + 6
+        : Math.max(12, rect.top - estHeight - 6);
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    setPickerPopoverPos({ top, left, width });
+  }, []);
+
+  // Close product picker on outside click / Escape and keep portal positioned
   useEffect(() => {
     if (!pickerOpen) return;
+    computePickerPopoverPos();
     const raf = window.setTimeout(() => pickerInputRef.current?.focus(), 20);
     const onDown = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        pickerRef.current &&
+        !pickerRef.current.contains(target) &&
+        (!itemCodeBtnRef.current || !itemCodeBtnRef.current.contains(target))
+      ) {
         setPickerOpen(false);
       }
     };
@@ -315,12 +352,16 @@ export const ProductView: React.FC = () => {
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', computePickerPopoverPos);
+    window.addEventListener('scroll', computePickerPopoverPos, true);
     return () => {
       window.clearTimeout(raf);
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', computePickerPopoverPos);
+      window.removeEventListener('scroll', computePickerPopoverPos, true);
     };
-  }, [pickerOpen]);
+  }, [pickerOpen, computePickerPopoverPos]);
 
   const liveIndices = useMemo(
     () =>
@@ -356,19 +397,30 @@ export const ProductView: React.FC = () => {
     });
   }, [selectedProduct, branches, liveIndices, specsMap, promoByItem]);
 
-  // Sync simulation inputs whenever selected product changes
-  useEffect(() => {
-    if (!resolved) return;
-    setSimHargaBeli(resolved.hargaBeli > 0 ? String(Math.round(resolved.hargaBeli)) : '0');
-    setSimHargaJual(resolved.hargaJual > 0 ? String(Math.round(resolved.hargaJual)) : '0');
-    const defaultPromoPrice =
-      resolved.hargaPromo > 0
-        ? Math.round(resolved.hargaPromo)
-        : resolved.hargaJual > 0
-          ? Math.round(resolved.hargaJual * 0.9)
-          : 0;
-    setSimHargaPromo(defaultPromoPrice > 0 ? String(defaultPromoPrice) : '');
-  }, [resolved?.product.id, resolved?.hargaBeli, resolved?.hargaJual, resolved?.hargaPromo]);
+  const handleTogglePriceSim = useCallback(() => {
+    setPriceSimOpen((prev) => {
+      const nextOpen = !prev;
+      if (nextOpen && resolved) {
+        const curCode = resolved.itemCode.trim();
+        const curKey = normalizeItemCodeLoose(curCode) || curCode.toLowerCase();
+        setPriceSimEntries((existing) => {
+          const already = existing.some(
+            (e) => (normalizeItemCodeLoose(e.itemCode) || e.itemCode.trim().toLowerCase()) === curKey
+          );
+          if (already) return existing;
+          const entry: ProductViewPriceSimEntry = {
+            id: `pvsim::${curKey}::${Date.now()}`,
+            itemCode: curCode,
+            itemNameFallback: resolved.itemName,
+            tagFallback: resolved.tag,
+            hargaJualSuggest: Math.round(resolved.hargaJual || 0),
+          };
+          return [entry, ...existing];
+        });
+      }
+      return nextOpen;
+    });
+  }, [resolved]);
 
   const handleSelectProduct = useCallback((p: Product) => {
     setSelectedProductId(p.id);
@@ -394,13 +446,6 @@ export const ProductView: React.FC = () => {
     }
   };
 
-  // Real-time Simulation Values (falls back to actual when simulation panel is closed)
-  const parseInputNum = (raw: string): number => {
-    const clean = raw.replace(/[^\d.]/g, '');
-    const n = Number(clean);
-    return Number.isFinite(n) && n >= 0 ? n : 0;
-  };
-
   const effectivePrices = useMemo(() => {
     if (!resolved) {
       return {
@@ -415,55 +460,17 @@ export const ProductView: React.FC = () => {
       };
     }
 
-    if (!simOpen) {
-      return {
-        hargaBeli: resolved.hargaBeli,
-        hargaJual: resolved.hargaJual,
-        hargaPromo: resolved.hargaPromo,
-        gmPct: resolved.gmPct,
-        gmPromoPct: resolved.gmPromoPct,
-        isSimulated: false,
-        gmDeltaPp: null as number | null,
-        gmPromoDeltaPp: null as number | null,
-      };
-    }
-
-    const sBeli = parseInputNum(simHargaBeli);
-    const sJual = parseInputNum(simHargaJual);
-    const sPromo = simHargaPromo.trim() !== '' ? parseInputNum(simHargaPromo) : 0;
-    const sGm = computeMarginPct(sBeli, sJual, resolved.ppnStatus);
-    const sGmPromo = sPromo > 0 ? computeMarginPct(sBeli, sPromo, resolved.ppnStatus) : null;
-    const gmDeltaPp =
-      sGm !== null && resolved.gmPct !== null ? sGm - resolved.gmPct : null;
-    const gmPromoDeltaPp =
-      sGmPromo !== null && resolved.gmPromoPct !== null
-        ? sGmPromo - resolved.gmPromoPct
-        : null;
-
     return {
-      hargaBeli: sBeli,
-      hargaJual: sJual,
-      hargaPromo: sPromo,
-      gmPct: sGm,
-      gmPromoPct: sGmPromo,
-      isSimulated: true,
-      gmDeltaPp,
-      gmPromoDeltaPp,
+      hargaBeli: resolved.hargaBeli,
+      hargaJual: resolved.hargaJual,
+      hargaPromo: resolved.hargaPromo,
+      gmPct: resolved.gmPct,
+      gmPromoPct: resolved.gmPromoPct,
+      isSimulated: false,
+      gmDeltaPp: null as number | null,
+      gmPromoDeltaPp: null as number | null,
     };
-  }, [resolved, simOpen, simHargaBeli, simHargaJual, simHargaPromo]);
-
-  const handleResetSimulation = () => {
-    if (!resolved) return;
-    setSimHargaBeli(resolved.hargaBeli > 0 ? String(Math.round(resolved.hargaBeli)) : '0');
-    setSimHargaJual(resolved.hargaJual > 0 ? String(Math.round(resolved.hargaJual)) : '0');
-    setSimHargaPromo(
-      resolved.hargaPromo > 0
-        ? String(Math.round(resolved.hargaPromo))
-        : resolved.hargaJual > 0
-          ? String(Math.round(resolved.hargaJual * 0.9))
-          : ''
-    );
-  };
+  }, [resolved]);
 
   // ==================== STORE STOCK TABLE: CASCADING FILTER, SEARCH & SORT ====================
 
@@ -790,7 +797,7 @@ export const ProductView: React.FC = () => {
 
   return (
     <div className="space-y-4">
-      {/* 1. CLEAN PAGE HEADER: Title Only + Right Product Picker Dropdown & Simulasi Margin */}
+      {/* 1. CLEAN PAGE HEADER: Title Only + Refresh & Simulasi Harga */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <h1 className="font-display text-xl sm:text-2xl font-bold text-[#3B2314] dark:text-white tracking-tight flex items-center gap-2.5">
           <span className="w-8 h-8 rounded-xl bg-[#F9A602]/10 dark:bg-[#F9A602]/20 text-[#F9A602] dark:text-indigo-300 inline-flex items-center justify-center shrink-0">
@@ -801,273 +808,60 @@ export const ProductView: React.FC = () => {
 
         <div className="flex flex-wrap items-center gap-2.5">
           <TableRefreshButton size="sm" />
-          {/* Searchable Product Selector Dropdown */}
-          <div ref={pickerRef} className="relative w-full sm:w-[320px] md:w-[360px]">
-            <button
-              type="button"
-              onClick={() => {
-                setPickerOpen((prev) => !prev);
-                setPickerHighlightIdx(0);
-              }}
-              className={`w-full flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
-                pickerOpen
-                  ? 'border-[#F9A602] bg-indigo-50/60 dark:bg-indigo-950/40 ring-2 ring-[#F9A602]/20'
-                  : 'border-[#E6DCC6] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#F9A602]/60'
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <Search className="w-3.5 h-3.5 text-[#F9A602] shrink-0" />
-                {selectedProduct ? (
-                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
-                    <span className="font-mono-num text-[#F9A602] dark:text-indigo-300 mr-1.5">
-                      {selectedProduct.itemCode || selectedProduct.sku}
-                    </span>
-                    {selectedProduct.name}
-                  </span>
-                ) : (
-                  <span className="text-xs text-slate-400 truncate">Pilih SKU / Produk...</span>
-                )}
-              </div>
-              <ChevronDown
-                className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
-                  pickerOpen ? 'rotate-180 text-[#F9A602]' : ''
-                }`}
-              />
-            </button>
 
-            {pickerOpen && (
-              <div className="absolute right-0 left-0 top-full mt-1.5 z-50 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
-                <div className="p-2 border-b border-slate-100 dark:border-slate-800">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      ref={pickerInputRef}
-                      type="text"
-                      value={pickerSearch}
-                      onChange={(e) => {
-                        setPickerSearch(e.target.value);
-                        setPickerHighlightIdx(0);
-                      }}
-                      onKeyDown={handlePickerKeyDown}
-                      placeholder="Cari Item Code, Item Name, atau Barcode..."
-                      className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#F9A602]"
-                    />
-                    {pickerSearch && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPickerSearch('');
-                          setPickerHighlightIdx(0);
-                        }}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-                  {pickerResults.length === 0 ? (
-                    <div className="px-4 py-5 text-center text-xs text-slate-400">
-                      SKU tidak ditemukan.
-                    </div>
-                  ) : (
-                    pickerResults.map((p, idx) => {
-                      const code = p.itemCode || p.sku;
-                      const isCurrent = selectedProduct?.id === p.id;
-                      const isHighlighted = idx === pickerHighlightIdx;
-                      return (
-                        <button
-                          key={p.id}
-                          type="button"
-                          onMouseEnter={() => setPickerHighlightIdx(idx)}
-                          onClick={() => handleSelectProduct(p)}
-                          className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
-                            isHighlighted
-                              ? 'bg-indigo-50/90 dark:bg-indigo-950/60'
-                              : isCurrent
-                                ? 'bg-slate-50 dark:bg-slate-800/70'
-                                : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                          }`}
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-mono-num text-[11px] font-bold text-[#F9A602] dark:text-indigo-300 shrink-0">
-                                {code}
-                              </span>
-                              <span className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
-                                {p.name}
-                              </span>
-                            </div>
-                            <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                              {p.subdept} · {p.category}
-                            </div>
-                          </div>
-                          <span className="text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 shrink-0">
-                            {p.sellPrice > 0 ? formatIDR(p.sellPrice) : '-'}
-                          </span>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Interactive Simulasi Margin Toggle Button */}
+          {/* Multi-Item Simulasi Harga Toggle Button */}
           <button
             type="button"
-            disabled={!resolved}
-            onClick={() => setSimOpen((prev) => !prev)}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer disabled:opacity-50 ${
-              simOpen
+            onClick={handleTogglePriceSim}
+            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+              priceSimOpen
                 ? 'bg-[#F9A602] border-[#F9A602] text-white shadow-sm'
-                : 'bg-white dark:bg-slate-900 border-[#F9A602] text-[#F9A602] dark:text-indigo-300 hover:bg-indigo-50/80 dark:hover:bg-indigo-950/50'
+                : 'bg-white dark:bg-slate-900 border-[#F9A602] text-[#F9A602] dark:text-amber-300 hover:bg-amber-50/80 dark:hover:bg-amber-950/40'
             }`}
           >
-            <Calculator className="w-3.5 h-3.5" />
-            <span>Simulasi Margin</span>
+            <BadgeDollarSign className="w-3.5 h-3.5" />
+            <span>
+              Simulasi Harga{priceSimEntries.length > 0 ? ` (${priceSimEntries.length})` : ''}
+            </span>
           </button>
         </div>
       </div>
 
-      {/* INTERACTIVE MARGIN SIMULATION BAR (real-time H. Beli, H. Jual, Harga Promo -> GM% & GM% Promo) */}
-      {simOpen && resolved && (
-        <div className="rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/35 border border-[#F9A602]/40 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Calculator className="w-4 h-4 text-[#F9A602] dark:text-indigo-300" />
-              <span className="text-xs font-bold text-[#3B2314] dark:text-white">
-                Mode Simulasi Margin Real-Time
-              </span>
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800 text-[#F9A602] dark:text-indigo-300">
-                Basis Pajak: {resolved.ppnStatus}
-                {resolved.ppnStatus === 'PKP' ? ' (DPP = Harga ÷ 1,11)' : ' (DPP = Harga)'}
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleResetSimulation}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-[#F9A602] dark:text-indigo-300 hover:bg-white/80 dark:hover:bg-slate-900/70 cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset Aktual</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSimOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                aria-label="Tutup simulasi margin"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                H. Beli Simulasi (Rp)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={100}
-                value={simHargaBeli}
-                onChange={(e) => setSimHargaBeli(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-mono-num text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F9A602]/30 focus:border-[#F9A602]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                H. Jual Simulasi (Rp)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={500}
-                value={simHargaJual}
-                onChange={(e) => setSimHargaJual(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-mono-num text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F9A602]/30 focus:border-[#F9A602]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                Harga Promo Simulasi (Rp)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={500}
-                value={simHargaPromo}
-                onChange={(e) => setSimHargaPromo(e.target.value)}
-                placeholder="Masukkan harga promo"
-                className="w-full px-3 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-mono-num text-xs font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F9A602]/30 focus:border-[#F9A602]"
-              />
-            </div>
-
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-indigo-200/80 dark:border-slate-700 px-3 py-2 flex flex-col justify-center">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                Hasil GM%
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span
-                  className={`text-sm font-mono-num font-bold ${getMarginColorClass(
-                    effectivePrices.gmPct
-                  )}`}
-                >
-                  {fmtPct(effectivePrices.gmPct)}
-                </span>
-                {effectivePrices.gmDeltaPp !== null &&
-                  Math.abs(effectivePrices.gmDeltaPp) >= 0.01 && (
-                    <span
-                      className={`text-[10px] font-mono-num font-semibold ${
-                        effectivePrices.gmDeltaPp >= 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      ({effectivePrices.gmDeltaPp >= 0 ? '+' : ''}
-                      {effectivePrices.gmDeltaPp.toFixed(2)} pp)
-                    </span>
-                  )}
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-white dark:bg-slate-900 border border-indigo-200/80 dark:border-slate-700 px-3 py-2 flex flex-col justify-center">
-              <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                Hasil GM% Promo
-              </span>
-              <div className="flex items-baseline gap-1.5 mt-0.5">
-                <span
-                  className={`text-sm font-mono-num font-bold ${getMarginColorClass(
-                    effectivePrices.gmPromoPct
-                  )}`}
-                >
-                  {fmtPct(effectivePrices.gmPromoPct)}
-                </span>
-                {effectivePrices.gmPromoDeltaPp !== null &&
-                  Math.abs(effectivePrices.gmPromoDeltaPp) >= 0.01 && (
-                    <span
-                      className={`text-[10px] font-mono-num font-semibold ${
-                        effectivePrices.gmPromoDeltaPp >= 0
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-600 dark:text-rose-400'
-                      }`}
-                    >
-                      ({effectivePrices.gmPromoDeltaPp >= 0 ? '+' : ''}
-                      {effectivePrices.gmPromoDeltaPp.toFixed(2)} pp)
-                    </span>
-                  )}
-              </div>
-            </div>
-          </div>
-        </div>
+      {/* TOP PANEL: TABEL SIMULASI HARGA (muncul di bagian paling atas hanya saat klik tombol Simulasi Harga) */}
+      {priceSimOpen && (
+        <ProductViewPriceSimPanel
+          products={products}
+          branches={branches}
+          liveIndices={liveIndices}
+          specsMap={specsMap}
+          promoByItem={promoByItem}
+          currentProduct={selectedProduct}
+          entries={priceSimEntries}
+          onChangeEntries={setPriceSimEntries}
+          onSelectProduct={handleSelectProduct}
+          onSaveToMasterPrice={(rows) => {
+            const payload = rows.map((r) => ({
+              itemCode: r.itemCode,
+              productName: r.productName,
+              costPrice: r.costPrice,
+              sellPrice: r.sellPrice,
+              ...(r.costPrice > 0 ? { dailyCostByDate: { [r.dateISO]: r.costPrice } } : {}),
+              ...(r.sellPrice > 0 ? { dailySellPriceByDate: { [r.dateISO]: r.sellPrice } } : {}),
+            }));
+            const updated = importMasterPrices(payload, { mode: 'merge', targetMetric: 'both' });
+            invalidateSubmenu('mst-harga');
+            invalidateSubmenu('mst-product');
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('mdmkt:cross-module-sync'));
+            }
+            pushToast(
+              `${updated.toLocaleString('id-ID')} item Simulasi Harga berhasil disimpan ke Master Price.`,
+              'success'
+            );
+          }}
+          onNotify={pushToast}
+          onClose={() => setPriceSimOpen(false)}
+        />
       )}
 
       {/* 2. KARTU MASTER DATA PRODUK (2 KOLOM SIMETRIS — PROPORSIONAL & FONT SERAGAM) */}
@@ -1106,8 +900,34 @@ export const ProductView: React.FC = () => {
                       <span>{row.leftLabel}</span>
                       <span>:</span>
                     </div>
-                    <div className="min-w-0 flex-1 flex flex-wrap items-baseline gap-2">
-                      {'leftBadge' in row && row.leftBadge ? (
+                    <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
+                      {row.leftLabel === 'ITEM CODE' ? (
+                        <button
+                          ref={itemCodeBtnRef}
+                          type="button"
+                          onClick={() => {
+                            if (!pickerOpen) computePickerPopoverPos();
+                            setPickerOpen((prev) => !prev);
+                            setPickerHighlightIdx(0);
+                          }}
+                          title="Klik untuk mencari Item Code / Item Name"
+                          className={`inline-flex items-center gap-2 px-2.5 py-1 -my-0.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                            pickerOpen
+                              ? 'border-[#F9A602] bg-amber-50/70 dark:bg-amber-950/40 ring-2 ring-[#F9A602]/20'
+                              : 'border-[#E6DCC6] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-900 hover:border-[#F9A602]'
+                          }`}
+                        >
+                          <Search className="w-3.5 h-3.5 text-[#F9A602] shrink-0" />
+                          <span className="font-mono-num text-[13px] font-bold text-[#3B2314] dark:text-amber-300">
+                            {row.leftValue}
+                          </span>
+                          <ChevronDown
+                            className={`w-3.5 h-3.5 text-slate-400 shrink-0 transition-transform ${
+                              pickerOpen ? 'rotate-180 text-[#F9A602]' : ''
+                            }`}
+                          />
+                        </button>
+                      ) : 'leftBadge' in row && row.leftBadge ? (
                         <span
                           className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-bold border ${
                             row.leftValue === 'PKP'
@@ -1492,23 +1312,40 @@ export const ProductView: React.FC = () => {
                         {WHOLESALE_TIERS.map((tier) => {
                           const t = wholesaleComputed?.tiers[tier.key];
                           const isFromGrs = t?.source === 'markup_from_wholesale';
+                          const tierGmPct =
+                            t && t.price > 0
+                              ? computeMarginPct(effectivePrices.hargaBeli, t.price, resolved.ppnStatus)
+                              : null;
                           return (
                             <td
                               key={tier.key}
                               title={
                                 t
                                   ? isFromGrs
-                                    ? `Range ${tier.label}: H.Grs + ${t.wholesaleMarkupPct ?? 0}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
-                                    : `Range ${tier.label}: Diskon ${t.discountPct}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                                    ? `Range ${tier.label}: H.Grs + ${t.wholesaleMarkupPct ?? 0}% = ${formatIDR(t.price)} · GM ${tierGmPct !== null ? fmtPct(tierGmPct) : '-'}`
+                                    : `Range ${tier.label}: Diskon ${t.discountPct}% = ${formatIDR(t.price)} · GM ${tierGmPct !== null ? fmtPct(tierGmPct) : '-'}`
                                   : undefined
                               }
-                              className={`px-2.5 py-2.5 border-b border-r border-slate-100 dark:border-slate-800/80 text-right font-mono-num font-semibold whitespace-nowrap ${
+                              className={`px-2.5 py-2 border-b border-r border-slate-100 dark:border-slate-800/80 text-right font-mono-num whitespace-nowrap ${
                                 isFromGrs
                                   ? 'bg-emerald-50/45 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-300'
                                   : `${zebraBg} text-slate-800 dark:text-slate-100`
                               }`}
                             >
-                              {t && t.price > 0 ? formatIDR(t.price) : '-'}
+                              {t && t.price > 0 ? (
+                                <div className="flex flex-col items-end leading-tight">
+                                  <span className="font-semibold">{formatIDR(t.price)}</span>
+                                  <span
+                                    className={`text-[9px] font-mono-num font-semibold mt-0.5 ${getMarginColorClass(
+                                      tierGmPct
+                                    )}`}
+                                  >
+                                    GM {fmtPct(tierGmPct)}
+                                  </span>
+                                </div>
+                              ) : (
+                                '-'
+                              )}
                             </td>
                           );
                         })}
@@ -1571,12 +1408,29 @@ export const ProductView: React.FC = () => {
                   </td>
                   {WHOLESALE_TIERS.map((tier) => {
                     const t = wholesaleComputed?.tiers[tier.key];
+                    const tierGmPct =
+                      t && t.price > 0
+                        ? computeMarginPct(effectivePrices.hargaBeli, t.price, resolved.ppnStatus)
+                        : null;
                     return (
                       <td
                         key={tier.key}
-                        className="sticky bottom-0 z-20 px-2.5 py-2.5 bg-[#FAF5E4] dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 text-right font-mono-num font-bold text-[#3B2314] dark:text-white whitespace-nowrap"
+                        className="sticky bottom-0 z-20 px-2.5 py-2 bg-[#FAF5E4] dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 text-right font-mono-num font-bold text-[#3B2314] dark:text-white whitespace-nowrap"
                       >
-                        {t && t.price > 0 ? formatIDR(t.price) : '-'}
+                        {t && t.price > 0 ? (
+                          <div className="flex flex-col items-end leading-tight">
+                            <span>{formatIDR(t.price)}</span>
+                            <span
+                              className={`text-[9px] font-mono-num font-semibold mt-0.5 ${getMarginColorClass(
+                                tierGmPct
+                              )}`}
+                            >
+                              GM {fmtPct(tierGmPct)}
+                            </span>
+                          </div>
+                        ) : (
+                          '-'
+                        )}
                       </td>
                     );
                   })}
@@ -1586,6 +1440,100 @@ export const ProductView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Portal Searchable Product Picker (triggered by clicking ITEM CODE, always z-[9999] on top) */}
+      {pickerOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={pickerRef}
+            style={{
+              position: 'fixed',
+              top: pickerPopoverPos.top,
+              left: pickerPopoverPos.left,
+              width: pickerPopoverPos.width,
+              zIndex: 9999,
+            }}
+            className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <div className="p-2.5 border-b border-slate-100 dark:border-slate-800">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  ref={pickerInputRef}
+                  type="text"
+                  value={pickerSearch}
+                  onChange={(e) => {
+                    setPickerSearch(e.target.value);
+                    setPickerHighlightIdx(0);
+                  }}
+                  onKeyDown={handlePickerKeyDown}
+                  placeholder="Cari Item Code, Item Name, atau Barcode..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#F9A602]"
+                />
+                {pickerSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerSearch('');
+                      setPickerHighlightIdx(0);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+              {pickerResults.length === 0 ? (
+                <div className="px-4 py-5 text-center text-xs text-slate-400">
+                  SKU tidak ditemukan.
+                </div>
+              ) : (
+                pickerResults.map((p, idx) => {
+                  const code = p.itemCode || p.sku;
+                  const isCurrent = selectedProduct?.id === p.id;
+                  const isHighlighted = idx === pickerHighlightIdx;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onMouseEnter={() => setPickerHighlightIdx(idx)}
+                      onClick={() => handleSelectProduct(p)}
+                      className={`w-full px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                        isHighlighted
+                          ? 'bg-indigo-50/90 dark:bg-indigo-950/60'
+                          : isCurrent
+                            ? 'bg-slate-50 dark:bg-slate-800/70'
+                            : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-num text-[11px] font-bold text-[#F9A602] dark:text-amber-300 shrink-0">
+                            {code}
+                          </span>
+                          <span className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                            {p.name}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                          {p.subdept} · {p.category}
+                        </div>
+                      </div>
+                      <span className="text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 shrink-0">
+                        {p.sellPrice > 0 ? formatIDR(p.sellPrice) : '-'}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Standardized Portal ExcelFilterPopover for Active Column Filter */}
       {openFilterPopover && (

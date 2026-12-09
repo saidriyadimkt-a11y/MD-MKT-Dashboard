@@ -4,14 +4,40 @@ import { apiFetch, isDbConnected } from '../lib/apiClient';
 import { idbGet, idbSet } from './indexedDb';
 import { normalizeItemCodeLoose } from './gmMetrics';
 import { parseLocaleNumber, round2 } from './excelImport';
+import { TagProductRule } from './tagProductRules';
+import { canonicalizeSiteName, isUsahaUtamaBersaudaraAlias } from './branchFilter';
 
 export interface MinorMpkmStoreParam {
   minor: number | null;
   mpkm: number | null;
   nPlus: number | null;
   leadTime: number | null;
+  safetyStock?: number | null;
+  mindis?: number | null;
+  saranMinorOverride?: number | null;
   asq?: number | null;
+  growthPct?: number | null;
+  growthDays?: number | null;
+  oosDays?: number | null;
 }
+
+export interface MinorMpkmSiteDefaults {
+  leadTime: number; // default LT (hari)
+  safetyStock: number; // default SS (hari)
+  mindis: number; // default Mindis (pcs)
+  growthPct: number; // default Estimasi Growth Season/Promo (%)
+  growthDays: number; // default Periode Hari Growth (hari)
+  hkOverride: number | null; // null = otomatis jumlah hari kalender bulan berjalan
+}
+
+export const DEFAULT_SITE_PARAMS: MinorMpkmSiteDefaults = {
+  leadTime: 7,
+  safetyStock: 7,
+  mindis: 2,
+  growthPct: 0,
+  growthDays: 0,
+  hkOverride: null,
+};
 
 export interface MinorMpkmItemRecord {
   itemCode: string;
@@ -32,6 +58,7 @@ export interface MinorMpkmSiteColumn {
 export interface MinorMpkmPeriodData {
   periodKey: string; // YYYY-MM
   extraSites: MinorMpkmSiteColumn[];
+  siteDefaults?: Record<string, MinorMpkmSiteDefaults>;
   records: Record<string, MinorMpkmItemRecord>; // keyed by normalizeItemCodeLoose(itemCode)
   updatedAtISO: string;
   lastImportFileName?: string;
@@ -112,18 +139,31 @@ export function makeShortSiteLabel(siteName: string): string {
     .replace(/^toko\s+/i, '')
     .replace(/^pt\.?\s+/i, '')
     .trim();
-  if (stripped.length <= 16) return stripped;
+  if (stripped.length <= 18) return stripped;
   const words = stripped.split(/\s+/);
   if (words.length >= 2) {
     const abbr = words.map((w) => w.slice(0, 4)).join(' ');
-    if (abbr.length <= 18) return abbr;
+    if (abbr.length <= 20) return abbr;
   }
-  return `${stripped.slice(0, 15)}…`;
+  return `${stripped.slice(0, 17)}…`;
 }
 
 export function matchSiteToBranch(siteName: string, branches: Branch[]): Branch | null {
-  const norm = normalizeSiteKey(siteName);
+  const canonical = canonicalizeSiteName(siteName);
+  const norm = normalizeSiteKey(canonical);
   if (!norm) return null;
+
+  // Direct alias guarantee: Usaha Utama Bersaudara -> UUB
+  if (isUsahaUtamaBersaudaraAlias(siteName)) {
+    const uub = branches.find(
+      (b) =>
+        b.name.trim().toUpperCase() === 'UUB' ||
+        b.code.trim().toUpperCase() === 'UUB' ||
+        normalizeSiteKey(b.name) === 'uub'
+    );
+    if (uub) return uub;
+  }
+
   for (const b of branches) {
     const bn = normalizeSiteKey(b.name);
     const bc = normalizeSiteKey(b.code);
@@ -132,6 +172,421 @@ export function matchSiteToBranch(siteName: string, branches: Branch[]): Branch 
   }
   return null;
 }
+
+/**
+ * Automatically merges any legacy stored "Usaha Utama Bersaudara" extraSite/records
+ * into the canonical UUB branch and deletes the duplicate extraSite entry.
+ */
+export function migrateUsahaUtamaToUub(
+  storeMap: MinorMpkmStoreMap,
+  branches: Branch[]
+): { nextStore: MinorMpkmStoreMap; changed: boolean } {
+  const uubBranch = branches.find(
+    (b) =>
+      b.name.trim().toUpperCase() === 'UUB' ||
+      b.code.trim().toUpperCase() === 'UUB' ||
+      normalizeSiteKey(b.name) === 'uub'
+  );
+  if (!uubBranch) return { nextStore: storeMap, changed: false };
+  const uubId = uubBranch.id;
+
+  let changed = false;
+  const nextStore: MinorMpkmStoreMap = {};
+
+  for (const [pk, periodData] of Object.entries(storeMap)) {
+    if (!periodData) continue;
+
+    // Identify any alias siteIds to merge into uubId
+    const aliasSiteIds = new Set<string>();
+    const keptExtraSites: MinorMpkmSiteColumn[] = [];
+    for (const extra of periodData.extraSites ?? []) {
+      if (
+        extra.siteId !== uubId &&
+        (isUsahaUtamaBersaudaraAlias(extra.siteName) ||
+          isUsahaUtamaBersaudaraAlias(extra.shortLabel) ||
+          isUsahaUtamaBersaudaraAlias(extra.siteId.replace(/^site::/, '').replace(/-/g, ' ')))
+      ) {
+        aliasSiteIds.add(extra.siteId);
+        changed = true;
+      } else {
+        keptExtraSites.push(extra);
+      }
+    }
+
+    // Also scan records & siteDefaults for orphaned site::*usaha-utama* keys
+    for (const rec of Object.values(periodData.records ?? {})) {
+      for (const sid of Object.keys(rec.bySite ?? {})) {
+        if (
+          sid !== uubId &&
+          sid.startsWith('site::') &&
+          isUsahaUtamaBersaudaraAlias(sid.replace(/^site::/, '').replace(/-/g, ' '))
+        ) {
+          aliasSiteIds.add(sid);
+          changed = true;
+        }
+      }
+    }
+
+    if (aliasSiteIds.size === 0) {
+      nextStore[pk] = periodData;
+      continue;
+    }
+
+    const nextRecords: Record<string, MinorMpkmItemRecord> = {};
+    for (const [rk, rec] of Object.entries(periodData.records ?? {})) {
+      const nextBySite: Record<string, MinorMpkmStoreParam> = {};
+      let mergedUub: MinorMpkmStoreParam | null = rec.bySite?.[uubId]
+        ? { ...rec.bySite[uubId] }
+        : null;
+
+      for (const [sid, sp] of Object.entries(rec.bySite ?? {})) {
+        if (sid === uubId) continue;
+        if (aliasSiteIds.has(sid)) {
+          if (!mergedUub) {
+            mergedUub = { ...sp };
+          } else {
+            mergedUub = {
+              minor: mergedUub.minor !== null ? mergedUub.minor : sp.minor,
+              mpkm: mergedUub.mpkm !== null ? mergedUub.mpkm : sp.mpkm,
+              nPlus: mergedUub.nPlus !== null ? mergedUub.nPlus : sp.nPlus,
+              leadTime: mergedUub.leadTime !== null ? mergedUub.leadTime : sp.leadTime,
+              safetyStock:
+                mergedUub.safetyStock !== undefined && mergedUub.safetyStock !== null
+                  ? mergedUub.safetyStock
+                  : sp.safetyStock ?? null,
+              mindis:
+                mergedUub.mindis !== undefined && mergedUub.mindis !== null
+                  ? mergedUub.mindis
+                  : sp.mindis ?? null,
+              saranMinorOverride:
+                mergedUub.saranMinorOverride !== undefined && mergedUub.saranMinorOverride !== null
+                  ? mergedUub.saranMinorOverride
+                  : sp.saranMinorOverride ?? null,
+              asq: mergedUub.asq !== undefined && mergedUub.asq !== null ? mergedUub.asq : sp.asq,
+              growthPct: mergedUub.growthPct ?? sp.growthPct,
+              growthDays: mergedUub.growthDays ?? sp.growthDays,
+              oosDays: mergedUub.oosDays ?? sp.oosDays,
+            };
+          }
+        } else {
+          nextBySite[sid] = sp;
+        }
+      }
+
+      if (mergedUub) {
+        nextBySite[uubId] = mergedUub;
+      }
+
+      nextRecords[rk] = {
+        ...rec,
+        bySite: nextBySite,
+      };
+    }
+
+    const nextDefaults: Record<string, MinorMpkmSiteDefaults> = {
+      ...(periodData.siteDefaults ?? {}),
+    };
+    for (const sid of aliasSiteIds) {
+      if (nextDefaults[sid] && !nextDefaults[uubId]) {
+        nextDefaults[uubId] = nextDefaults[sid];
+      }
+      delete nextDefaults[sid];
+    }
+
+    nextStore[pk] = {
+      ...periodData,
+      extraSites: keptExtraSites,
+      siteDefaults: nextDefaults,
+      records: nextRecords,
+      updatedAtISO: new Date().toISOString(),
+    };
+  }
+
+  return { nextStore, changed };
+}
+
+// ============================================================================
+// FORMULA ENGINE — LAWANG AGUNG PKM / MINOR-MPKM / N+ / AUTOMATIC PO / TO & DSI
+// ============================================================================
+
+export type PbStatusCode =
+  | 'PB_ORDER' // PB >= Minor -> Terjadi PB sesuai kelipatan Minor
+  | 'BKL_PO_TOKO' // Khusus Tag K (BKL): PO & Receipt dilakukan di toko sesuai PKM
+  | 'NO_PB_BELOW_MINOR' // 0 < PB Raw < Minor -> Tidak terjadi PB
+  | 'STOCK_SUFFICIENT' // OH >= PKM Exist -> Stok cukup
+  | 'NON_PB_TAG'; // Tag Product tidak aktif PB otomatis
+
+export interface PkmCalculationInput {
+  totalSalesQty: number;
+  hk: number; // Hari Kerja periode
+  oosDays: number; // Hari Out of Stock
+  asqFallback: number | null; // fallback ASQ dari upload ERP jika sales master = 0
+  oh: number; // On Hand (Stok Akhir)
+  minorExist: number | null;
+  mpkmExist: number | null;
+  nPlusExist: number | null;
+  saranMinorOverride?: number | null; // manual edit Saran Minor
+  lt: number; // Lead Time (hari)
+  ss: number; // Safety Stock (hari)
+  mindis: number; // Minimal Display (pcs)
+  growthPct: number; // Estimasi Growth Season/Promo (%)
+  growthDays: number; // Periode Hari Season/Promo
+  hpp: number;
+  sellPrice: number;
+  tag: string;
+  tagRule?: TagProductRule | null;
+  isWarehouse?: boolean;
+}
+
+export interface PkmCalculationResult {
+  effectiveDays: number; // HK - OOS (minimal 1)
+  asq: number; // Slide 2: Total Sales / (HK - OOS)
+  asqSource: 'sales' | 'import' | 'zero';
+  autoSaranMinor: number; // Saran Minor otomatis sebelum edit
+  saranMinor: number; // Saran Minor aktif (override manual jika diisi, else otomatis)
+  isSaranMinorEdited: boolean;
+  saranMpkmRaw: number; // { ASQ * (LT + SS) } + Minor
+  saranMpkm: number; // Slide 1: max(Mindis, ceil(saranMpkmRaw)) (wajib >= Mindis)
+  saranNPlus: number; // Slide 3: (ASQ * Growth% * Hari Growth) + Mindis (bila aktif)
+  pkmBase: number; // Basis PKM (MPKM Exist jika terisi, else Saran MPKM)
+  nPlusActive: number; // N+ aktif (N+ Exist jika terisi, else Saran N+)
+  pkmExist: number; // Slide 3: PKM + N+
+  pkmSaranTotal: number; // Saran MPKM + Saran N+
+  pbRaw: number; // Slide 4: PKM Exist - OH
+  pbQty: number; // Slide 4: 0 jika < Minor, else kelipatan Minor
+  pbStatus: PbStatusCode;
+  pbStatusLabel: string;
+  toDays: number | null; // Slide 5: OH / ASQ
+  hppSpd: number; // Slide 5: Harga Jual - (Harga Jual * GM%) per hari (= ASQ * HPP)
+  dsiMpkmDays: number | null; // DSI MPKM = MPKM / ASQ
+  dsiDays: number | null; // Alias DSI MPKM (MPKM / ASQ)
+  rpMpkm: number; // Rp. MPKM = PKM * Harga Beli (HPP)
+  rpSaranMpkm: number; // Rp. Saran MPKM = Saran MPKM * Harga Beli (HPP)
+  stockValueRp: number; // OH * HPP
+  gmPct: number | null;
+  mpkmDelta: number | null; // Saran MPKM - MPKM Exist
+}
+
+/**
+ * Slide 2: ASQ = Total Sales / (HK - OOS)
+ */
+export function computeAsq(
+  totalSalesQty: number,
+  hk: number,
+  oosDays: number,
+  asqFallback: number | null
+): { asq: number; effectiveDays: number; source: 'sales' | 'import' | 'zero' } {
+  const safeHk = Math.max(1, Math.round(hk));
+  const safeOos = Math.max(0, Math.min(safeHk - 1, Math.round(oosDays)));
+  const effectiveDays = Math.max(1, safeHk - safeOos);
+
+  if (totalSalesQty > 0) {
+    return {
+      asq: round2(totalSalesQty / effectiveDays),
+      effectiveDays,
+      source: 'sales',
+    };
+  }
+  if (asqFallback !== null && Number.isFinite(asqFallback) && asqFallback > 0) {
+    return {
+      asq: round2(asqFallback),
+      effectiveDays,
+      source: 'import',
+    };
+  }
+  return { asq: 0, effectiveDays, source: 'zero' };
+}
+
+/**
+ * Saran Minor Otomatis:
+ * - Mengacu pada kebutuhan minimum 1 siklus Lead Time (ceil(ASQ * LT)), minimal sebesar Mindis.
+ * - Jika ASQ = 0, menggunakan Mindis (atau Minor Exist jika sudah terisi).
+ */
+export function computeSaranMinor(
+  asq: number,
+  lt: number,
+  mindis: number,
+  minorExist: number | null
+): number {
+  const safeMindis = Math.max(0, Math.ceil(mindis || 0));
+  const safeLt = Math.max(0, lt || 0);
+  if (asq > 0) {
+    const cycleNeed = Math.ceil(asq * Math.max(1, safeLt));
+    return Math.max(1, safeMindis, cycleNeed);
+  }
+  if (safeMindis > 0) return safeMindis;
+  if (minorExist !== null && minorExist > 0) return Math.ceil(minorExist);
+  return 0;
+}
+
+/**
+ * Full 5-Slide Lawang Agung PKM, Minor-MPKM, N+, Automatic PO (PB), TO & DSI Engine
+ */
+export function calculatePkmRow(input: PkmCalculationInput): PkmCalculationResult {
+  const { asq, effectiveDays, source: asqSource } = computeAsq(
+    input.totalSalesQty,
+    input.hk,
+    input.oosDays,
+    input.asqFallback
+  );
+
+  const lt = Math.max(0, Number.isFinite(input.lt) ? input.lt : 0);
+  const ss = Math.max(0, Number.isFinite(input.ss) ? input.ss : 0);
+  const mindis = Math.max(0, Number.isFinite(input.mindis) ? input.mindis : 0);
+  const oh = Math.max(0, Number.isFinite(input.oh) ? input.oh : 0);
+  const growthPct = Math.max(0, Number.isFinite(input.growthPct) ? input.growthPct : 0);
+  const growthDays = Math.max(0, Number.isFinite(input.growthDays) ? input.growthDays : 0);
+
+  // Saran Minor (otomatis vs edit manual user)
+  const autoSaranMinor = computeSaranMinor(asq, lt, mindis, input.minorExist);
+  const isSaranMinorEdited =
+    input.saranMinorOverride !== undefined &&
+    input.saranMinorOverride !== null &&
+    Number.isFinite(input.saranMinorOverride);
+  const saranMinor = isSaranMinorEdited
+    ? Math.max(0, round2(input.saranMinorOverride as number))
+    : autoSaranMinor;
+
+  // Minor yang dipakai untuk rumus MPKM:
+  // Prioritaskan Saran Minor hasil edit manual user -> lalu Minor Exist -> lalu Saran Minor otomatis
+  const minorForMpkm = isSaranMinorEdited
+    ? saranMinor
+    : input.minorExist !== null && Number.isFinite(input.minorExist) && input.minorExist > 0
+      ? input.minorExist
+      : saranMinor;
+
+  // Slide 1: MPKM = { AVG. SALES QTY × (LT + SS) } + MINOR ; wajib >= Mindis
+  const saranMpkmRaw = round2(asq * (lt + ss) + minorForMpkm);
+  const saranMpkm = Math.max(Math.ceil(mindis), Math.ceil(saranMpkmRaw));
+
+  // Slide 3: N+ = (ASQ × Estimasi Growth% × Periode Hari Growth) + Mindis
+  const saranNPlus =
+    growthPct > 0 && growthDays > 0
+      ? Math.ceil(asq * (growthPct / 100) * growthDays + mindis)
+      : 0;
+
+  // Slide 3: PKM Exist = PKM + N+
+  const hasMpkmExist = input.mpkmExist !== null && Number.isFinite(input.mpkmExist);
+  const pkmBase = hasMpkmExist ? Math.max(0, input.mpkmExist as number) : saranMpkm;
+  const nPlusActive =
+    input.nPlusExist !== null && Number.isFinite(input.nPlusExist)
+      ? Math.max(0, input.nPlusExist)
+      : saranNPlus;
+  const pkmExist = round2(pkmBase + nPlusActive);
+  const pkmSaranTotal = round2(saranMpkm + saranNPlus);
+
+  // Slide 4: Automatic PO / PB = PKM Exist - OH
+  const pbRaw = round2(pkmExist - oh);
+  const cleanTag = String(input.tag || '').trim().toUpperCase();
+  const isTagKBkl = cleanTag === 'K';
+
+  // Determine PB eligibility from Master Tag Product rule
+  const tagAllowsPb = input.tagRule
+    ? input.isWarehouse
+      ? input.tagRule.dc.p
+      : input.tagRule.toko.p
+    : !['H', 'D', 'N', 'X', 'I', 'G'].includes(cleanTag);
+
+  let pbQty = 0;
+  let pbStatus: PbStatusCode = 'STOCK_SUFFICIENT';
+  let pbStatusLabel = 'Stok Cukup';
+
+  if (isTagKBkl) {
+    // Khusus Item Tag K (BKL): proses PO dan Receipt dilakukan di toko, qty PO ditentukan oleh PKM
+    if (pbRaw <= 0) {
+      pbQty = 0;
+      pbStatus = 'STOCK_SUFFICIENT';
+      pbStatusLabel = 'BKL · Stok Cukup';
+    } else if (minorForMpkm > 0 && pbRaw < minorForMpkm) {
+      pbQty = 0;
+      pbStatus = 'NO_PB_BELOW_MINOR';
+      pbStatusLabel = 'BKL · < Minor';
+    } else {
+      pbQty =
+        minorForMpkm > 0
+          ? Math.floor(pbRaw / minorForMpkm) * minorForMpkm
+          : Math.max(0, Math.round(pbRaw));
+      pbStatus = pbQty > 0 ? 'BKL_PO_TOKO' : 'STOCK_SUFFICIENT';
+      pbStatusLabel = pbQty > 0 ? 'PO Toko (BKL)' : 'BKL · Stok Cukup';
+    }
+  } else if (!tagAllowsPb) {
+    pbQty = 0;
+    pbStatus = 'NON_PB_TAG';
+    pbStatusLabel = cleanTag ? `Non-PB (Tag ${cleanTag})` : 'Non-PB';
+  } else if (pbRaw <= 0) {
+    pbQty = 0;
+    pbStatus = 'STOCK_SUFFICIENT';
+    pbStatusLabel = 'Stok Cukup';
+  } else if (minorForMpkm > 0 && pbRaw < minorForMpkm) {
+    // Jika jumlah PB < Minor, maka tidak terjadi PB
+    pbQty = 0;
+    pbStatus = 'NO_PB_BELOW_MINOR';
+    pbStatusLabel = 'Tidak PB (< Minor)';
+  } else {
+    // Jika jumlah PB >= Minor, terjadi PB sesuai kelipatan Minor
+    pbQty =
+      minorForMpkm > 0
+        ? Math.floor(pbRaw / minorForMpkm) * minorForMpkm
+        : Math.max(0, Math.round(pbRaw));
+    pbStatus = pbQty > 0 ? 'PB_ORDER' : 'NO_PB_BELOW_MINOR';
+    pbStatusLabel = pbQty > 0 ? 'Perlu PB' : 'Tidak PB (< Minor)';
+  }
+
+  // Slide 5: TO = On Hand / ASQ ; HPP SPD = Harga Jual - (Harga Jual * GM%) ; DSI Harian = Total Stock / HPP SPD
+  const hpp = Math.max(0, Number.isFinite(input.hpp) ? input.hpp : 0);
+  const sellPrice = Math.max(0, Number.isFinite(input.sellPrice) ? input.sellPrice : 0);
+  const gmPct = sellPrice > 0 && hpp > 0 ? round2(((sellPrice - hpp) / sellPrice) * 100) : null;
+  const unitHppFromGm =
+    sellPrice > 0 && gmPct !== null ? sellPrice - sellPrice * (gmPct / 100) : hpp;
+  const effectiveUnitHpp = hpp > 0 ? hpp : unitHppFromGm;
+
+  const stockValueRp = Math.round(oh * effectiveUnitHpp);
+  const hppSpd = round2(asq * effectiveUnitHpp);
+  const toDays = asq > 0 ? round2(oh / asq) : oh > 0 ? Infinity : null;
+
+  // Rumus DSI MPKM = MPKM / ASQ
+  const dsiMpkmDays = asq > 0 ? round2(saranMpkm / asq) : saranMpkm > 0 ? Infinity : null;
+  const dsiDays = dsiMpkmDays;
+
+  // Rp. MPKM = PKM * Harga Beli (HPP)
+  const rpMpkm = Math.round(pkmExist * effectiveUnitHpp);
+  const rpSaranMpkm = Math.round(saranMpkm * effectiveUnitHpp);
+
+  const mpkmDelta = hasMpkmExist ? round2(saranMpkm - (input.mpkmExist as number)) : null;
+
+  return {
+    effectiveDays,
+    asq,
+    asqSource,
+    autoSaranMinor,
+    saranMinor,
+    isSaranMinorEdited,
+    saranMpkmRaw,
+    saranMpkm,
+    saranNPlus,
+    pkmBase,
+    nPlusActive,
+    pkmExist,
+    pkmSaranTotal,
+    pbRaw,
+    pbQty,
+    pbStatus,
+    pbStatusLabel,
+    toDays,
+    hppSpd,
+    dsiMpkmDays,
+    dsiDays,
+    rpMpkm,
+    rpSaranMpkm,
+    stockValueRp,
+    gmPct,
+    mpkmDelta,
+  };
+}
+
+// ============================================================================
+// EXCEL / ERP IMPORT PARSER (MAX QTY DETERMINATION, PRICE LIST, CUSTOM TEMPLATE)
+// ============================================================================
 
 export interface ParsedMaxQtyRow {
   itemCode: string;
@@ -142,10 +597,11 @@ export interface ParsedMaxQtyRow {
   mpkm: number | null;
   nPlus: number | null;
   leadTime: number | null;
+  safetyStock: number | null;
+  mindis: number | null;
   asq: number | null;
   stockQty?: number | null;
   status?: string;
-  // Optional multi-store map when importing custom wide template
   bySiteName?: Record<string, MinorMpkmStoreParam>;
 }
 
@@ -169,35 +625,55 @@ function normalizeHeader(cell: unknown): string {
 function parsePeriodToYYYYMM(raw: unknown): string {
   const s = String(raw ?? '').trim();
   if (!s || s === '-') return '';
-  // YYYYMM e.g. "202612"
   const compact = s.match(/^(20\d{2})(0[1-9]|1[0-2])$/);
   if (compact) return `${compact[1]}-${compact[2]}`;
-  // YYYY-MM or YYYY/MM
   const ym = s.match(/^(20\d{2})[-/](0?[1-9]|1[0-2])$/);
   if (ym) return `${ym[1]}-${String(Number(ym[2])).padStart(2, '0')}`;
-  // MM/YYYY or MM-YYYY
   const my = s.match(/^(0?[1-9]|1[0-2])[-/](20\d{2})$/);
   if (my) return `${my[2]}-${String(Number(my[1])).padStart(2, '0')}`;
-  // DD/MM/YYYY
   const dmy = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](20\d{2})/);
   if (dmy) {
     const mo = Number(dmy[2]);
     if (mo >= 1 && mo <= 12) return `${dmy[3]}-${String(mo).padStart(2, '0')}`;
   }
-  // Month name + Year e.g. "Desember 2026"
   const MONTHS: Record<string, string> = {
-    jan: '01', januari: '01', january: '01',
-    feb: '02', februari: '02', february: '02',
-    mar: '03', maret: '03', march: '03',
-    apr: '04', april: '04',
-    mei: '05', may: '05',
-    jun: '06', juni: '06', june: '06',
-    jul: '07', juli: '07', july: '07',
-    agu: '08', ags: '08', agustus: '08', aug: '08', august: '08',
-    sep: '09', sept: '09', september: '09',
-    okt: '10', oktober: '10', oct: '10', october: '10',
-    nov: '11', november: '11',
-    des: '12', desember: '12', dec: '12', december: '12',
+    jan: '01',
+    januari: '01',
+    january: '01',
+    feb: '02',
+    februari: '02',
+    february: '02',
+    mar: '03',
+    maret: '03',
+    march: '03',
+    apr: '04',
+    april: '04',
+    mei: '05',
+    may: '05',
+    jun: '06',
+    juni: '06',
+    june: '06',
+    jul: '07',
+    juli: '07',
+    july: '07',
+    agu: '08',
+    ags: '08',
+    agustus: '08',
+    aug: '08',
+    august: '08',
+    sep: '09',
+    sept: '09',
+    september: '09',
+    okt: '10',
+    oktober: '10',
+    oct: '10',
+    october: '10',
+    nov: '11',
+    november: '11',
+    des: '12',
+    desember: '12',
+    dec: '12',
+    december: '12',
   };
   const mName = s.toLowerCase().match(/([a-z]+)[\s\-]+(20\d{2})/);
   if (mName && MONTHS[mName[1]]) {
@@ -275,7 +751,9 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
     const normRow = row.map(normalizeHeader);
 
     const hasItemCode = normRow.some((h) => h === 'item code' || h === 'sku' || h === 'kode item');
-    const hasItemName = normRow.some((h) => h === 'item name' || h === 'nama produk' || h === 'product name');
+    const hasItemName = normRow.some(
+      (h) => h === 'item name' || h === 'nama produk' || h === 'product name'
+    );
     const hasParam = normRow.some(
       (h) =>
         h.includes('mqd') ||
@@ -283,7 +761,12 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
         h.includes('minor') ||
         h.includes('mpkm') ||
         h.includes('lead time') ||
-        h === 'n+'
+        h.includes('safety stock') ||
+        h.includes('min display') ||
+        h.includes('mindis') ||
+        h === 'n+' ||
+        h === 'lt' ||
+        h === 'ss'
     );
 
     if ((hasItemCode || hasItemName) && hasParam) {
@@ -293,12 +776,11 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
       break;
     }
 
-    // Scan metadata pairs on rows above header (supports multiple pairs on the same row, e.g., System: Finished Goods | Site: PT. Usaha Utama Bersaudara)
     for (let c = 0; c < Math.min(row.length, 10); c++) {
       const cell = String(row[c] ?? '').trim();
       if (!cell) continue;
       if (/^site\s*:?/i.test(cell)) {
-        const v = getRightValue(row, c);
+        const v = canonicalizeSiteName(getRightValue(row, c));
         if (v && v !== '-') siteName = v;
       } else if (/^system\s*:?/i.test(cell)) {
         const v = getRightValue(row, c);
@@ -317,7 +799,7 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
 
   if (headerIdx < 0) {
     throw new Error(
-      'Header tabel MAX QTY DETERMINATION / Minor-MPKM tidak ditemukan. Pastikan terdapat kolom Item Code, Item Name, MQD Man / MPKM, dan Min Order Man / Minor.'
+      'Header tabel MAX QTY DETERMINATION / Minor-MPKM tidak ditemukan. Pastikan terdapat kolom Item Code, Item Name, dan parameter (Minor, MPKM, LT, SS, Mindis, atau N+).'
     );
   }
 
@@ -339,27 +821,35 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
   const idxUom = findExactOrPartial(['base uom', 'uom', 'satuan']);
   const idxAsq = findExactOrPartial(['avg sales', 'asq', 'avg sales qty']);
 
-  // Check if this is a multi-store wide template (e.g., "Minor - Outlet A", "MPKM - Outlet A", "N+ - Outlet A", "Lead Time - Outlet A")
+  // Check for multi-store wide template
   const wideCols: Array<{
     colIdx: number;
-    metric: 'minor' | 'mpkm' | 'nPlus' | 'leadTime';
+    metric: 'minor' | 'mpkm' | 'nPlus' | 'leadTime' | 'safetyStock' | 'mindis';
     site: string;
   }> = [];
 
   rawHeaders.forEach((rawH, idx) => {
-    if (idx === idxCode || idx === idxName || idx === idxTag || idx === idxUom || idx === idxAsq) return;
-    const m = rawH.match(/^(minor|mpkm|mqd\s*man|n\+|lead\s*time)\s*[-:|]\s*(.+)$/i);
+    if (idx === idxCode || idx === idxName || idx === idxTag || idx === idxUom || idx === idxAsq) {
+      return;
+    }
+    const m = rawH.match(
+      /^(minor|mpkm|mqd\s*man|n\+|lead\s*time|lt|safety\s*stock|ss|min\s*display|mindis)\s*[-:|]\s*(.+)$/i
+    );
     if (m) {
       const keyRaw = m[1].toLowerCase().replace(/\s+/g, '');
-      const site = m[2].trim();
-      const metric: 'minor' | 'mpkm' | 'nPlus' | 'leadTime' =
+      const site = canonicalizeSiteName(m[2].trim());
+      const metric: 'minor' | 'mpkm' | 'nPlus' | 'leadTime' | 'safetyStock' | 'mindis' =
         keyRaw === 'minor'
           ? 'minor'
           : keyRaw === 'n+'
             ? 'nPlus'
-            : keyRaw.startsWith('lead')
+            : keyRaw.startsWith('lead') || keyRaw === 'lt'
               ? 'leadTime'
-              : 'mpkm';
+              : keyRaw.startsWith('safety') || keyRaw === 'ss'
+                ? 'safetyStock'
+                : keyRaw.startsWith('mindis') || keyRaw.startsWith('mindisplay')
+                  ? 'mindis'
+                  : 'mpkm';
       wideCols.push({ colIdx: idx, metric, site });
     }
   });
@@ -380,7 +870,14 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
         const v = readOptionalNum(row[wc.colIdx]);
         if (v === null) continue;
         if (!bySiteName[wc.site]) {
-          bySiteName[wc.site] = { minor: null, mpkm: null, nPlus: null, leadTime: null };
+          bySiteName[wc.site] = {
+            minor: null,
+            mpkm: null,
+            nPlus: null,
+            leadTime: null,
+            safetyStock: null,
+            mindis: null,
+          };
         }
         bySiteName[wc.site][wc.metric] = v;
       }
@@ -394,6 +891,8 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
         mpkm: null,
         nPlus: null,
         leadTime: null,
+        safetyStock: null,
+        mindis: null,
         asq: idxAsq >= 0 ? readOptionalNum(row[idxAsq]) : null,
         bySiteName,
       });
@@ -410,18 +909,18 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
     };
   }
 
-  // Standard single-site ERP report: MAX QTY DETERMINATION or PRICE LIST REPORT
-  const idxMqdMan = findExactOrPartial(['mqd man', 'mpkm']);
+  // Standard single-site ERP report: MAX QTY DETERMINATION, PRICE LIST REPORT, or Per-Store Template
+  const idxMqdMan = findExactOrPartial(['mqd man', 'mpkm exist', 'mpkm']);
   const idxMqdGen = findExactOrPartial(['mqd gen', 'pkm']);
-  const idxMinOrderMan = findExactOrPartial(['min order man', 'minor']);
+  const idxMinOrderMan = findExactOrPartial(['min order man', 'minor exist', 'minor']);
   const idxMinOrderGen = findExactOrPartial(['min order gen']);
-  const idxMinDisplay = findExactOrPartial(['min display']);
-  const idxNPlus = findExactOrPartial(['n+', 'n plus', 'nplus']);
+  const idxSafetyStock = findExactOrPartial(['safety stock man', 'safety stock', 'ss']);
+  const idxMinDisplay = findExactOrPartial(['min display', 'mindis', 'mondis']);
+  const idxNPlus = findExactOrPartial(['n+ exist', 'n+', 'n plus', 'nplus']);
   const idxLeadTime = findExactOrPartial(['lead time', 'leadtime', 'lt']);
-  const idxStockQty = findExactOrPartial(['stock qty', 'stok']);
+  const idxStockQty = findExactOrPartial(['stock qty', 'stok', 'oh']);
   const idxStatus = findExactOrPartial(['status']);
 
-  // Also detect site suffix inside headers like "Minor Outlet Gayungsari" or "MQD Man Outlet Gayungsari"
   if (!siteName) {
     for (const rawH of rawHeaders) {
       const m = rawH.match(/^(?:minor|mqd\s*man)\s+(.+)$/i);
@@ -448,7 +947,8 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
     const mqdGen = idxMqdGen >= 0 ? readOptionalNum(row[idxMqdGen]) : null;
     const minOrderMan = idxMinOrderMan >= 0 ? readOptionalNum(row[idxMinOrderMan]) : null;
     const minOrderGen = idxMinOrderGen >= 0 ? readOptionalNum(row[idxMinOrderGen]) : null;
-    const minDisplay = idxMinDisplay >= 0 ? readOptionalNum(row[idxMinDisplay]) : null;
+    const safetyStock = idxSafetyStock >= 0 ? readOptionalNum(row[idxSafetyStock]) : null;
+    const mindis = idxMinDisplay >= 0 ? readOptionalNum(row[idxMinDisplay]) : null;
 
     const mpkm = mqdMan !== null ? mqdMan : mqdGen;
     const minor =
@@ -456,7 +956,7 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
         ? minOrderMan
         : minOrderGen !== null && minOrderGen > 0
           ? minOrderGen
-          : minDisplay;
+          : null;
 
     rows.push({
       itemCode: itemCode || itemName,
@@ -467,47 +967,68 @@ export async function parseMaxQtyDeterminationFile(file: File): Promise<ParsedMa
       mpkm,
       nPlus: idxNPlus >= 0 ? readOptionalNum(row[idxNPlus]) : null,
       leadTime: idxLeadTime >= 0 ? readOptionalNum(row[idxLeadTime]) : null,
+      safetyStock,
+      mindis,
       asq: idxAsq >= 0 ? readOptionalNum(row[idxAsq]) : null,
       stockQty: idxStockQty >= 0 ? readOptionalNum(row[idxStockQty]) : null,
       status: idxStatus >= 0 ? String(row[idxStatus] ?? '').trim() : undefined,
     });
   }
 
+  const canonicalSiteName = canonicalizeSiteName(siteName || file.name.replace(/\.[^.]+$/, ''));
+
   return {
     fileName: file.name,
     format: isPriceList ? 'price-list-report' : 'max-qty-determination',
-    siteName: siteName || file.name.replace(/\.[^.]+$/, ''),
+    siteName: canonicalSiteName,
     systemName,
     periodKey,
     rows,
-    detectedSites: siteName ? [siteName] : [],
+    detectedSites: canonicalSiteName ? [canonicalSiteName] : [],
   };
 }
 
-export function downloadMinorMpkmTemplateXlsx(branches: Branch[]): void {
-  const sampleBranches = branches.slice(0, 3);
-  const headers: string[] = ['Item Code', 'Item Name', 'Item Tag', 'ASQ'];
-  for (const b of sampleBranches) headers.push(`Minor - ${b.name}`);
-  for (const b of sampleBranches) headers.push(`MPKM - ${b.name}`);
-  for (const b of sampleBranches) headers.push(`N+ - ${b.name}`);
-  for (const b of sampleBranches) headers.push(`Lead Time - ${b.name}`);
+export function downloadMinorMpkmTemplateXlsx(
+  branches: Branch[],
+  activeSiteName?: string,
+  periodKey?: string
+): void {
+  const siteLabel = activeSiteName || branches[0]?.name || 'Outlet Gayungsari';
+  const periodCompact = (periodKey || '2026-12').replace('-', '');
+  const metaRows: Array<Array<string | number>> = [
+    ['MAX QTY DETERMINATION', '', '', '', '', '', '', '', '', '', ''],
+    ['System:', 'Finished Goods', 'Site:', siteLabel, '', '', '', '', '', '', ''],
+    ['Period:', periodCompact, '', '', '', '', '', '', '', '', ''],
+    [],
+    [
+      'Item Code',
+      'Item Name',
+      'Item Tag',
+      'Base UOM',
+      'Min Order Man',
+      'MQD Man',
+      'Safety Stock Man',
+      'Min Display',
+      'N+',
+      'Lead Time',
+      'Avg Sales',
+    ],
+    ['1006100', 'PAK GONDO ABON SAPI 100GR', 'B', 'Piece', 5, 12, 7, 2, 0, 7, 1.5],
+    ['1006101', 'BUMBU GULE 100 GR', 'B', 'Pack', 5, 15, 7, 2, 0, 7, 1.2],
+  ];
 
-  const row1: Array<string | number> = ['1006100', 'PAK GONDO ABON SAPI 100GR', 'B', 1.5];
-  sampleBranches.forEach(() => row1.push(5));
-  sampleBranches.forEach(() => row1.push(12));
-  sampleBranches.forEach(() => row1.push(0));
-  sampleBranches.forEach(() => row1.push(7));
-
-  const ws = XLSX.utils.aoa_to_sheet([headers, row1]);
+  const ws = XLSX.utils.aoa_to_sheet(metaRows);
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Minor_MPKM');
-  XLSX.writeFile(wb, 'Template_Minor_MPKM_Per_Toko.xlsx');
+  const safeSite = siteLabel.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  XLSX.writeFile(wb, `Template_Minor_MPKM_${safeSite || 'Toko'}.xlsx`);
 }
 
 export function buildEmptyPeriodData(periodKey: string): MinorMpkmPeriodData {
   return {
     periodKey,
     extraSites: [],
+    siteDefaults: {},
     records: {},
     updatedAtISO: new Date().toISOString(),
   };

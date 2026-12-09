@@ -47,6 +47,7 @@ import {
   encodeSelectedBranchIds,
   filterBranchesBySelection,
   isAllBranchesSelected,
+  isUsahaUtamaBersaudaraAlias,
   matchesBranchFilter,
   parseSelectedBranchIds,
 } from '../utils/branchFilter';
@@ -207,10 +208,40 @@ interface StoredAppDefaultSnapshot {
 }
 
 function normalizeBranchCategories(list: Branch[]): Branch[] {
-  return list.map((b) => ({
-    ...b,
-    category: b.category === 'Warehouse' ? 'Warehouse' : 'Toko',
-  }));
+  const hasCanonicalUub = list.some(
+    (b) =>
+      b.name.trim().toUpperCase() === 'UUB' ||
+      b.code.trim().toUpperCase() === 'UUB'
+  );
+  const result: Branch[] = [];
+  let keptUubAlias = false;
+
+  for (const b of list) {
+    const isExactUub =
+      b.name.trim().toUpperCase() === 'UUB' ||
+      b.code.trim().toUpperCase() === 'UUB';
+    const isAlias = !isExactUub && isUsahaUtamaBersaudaraAlias(b.name);
+
+    if (isAlias) {
+      // Remove duplicate "Usaha Utama Bersaudara" whenever canonical UUB already exists
+      if (hasCanonicalUub || keptUubAlias) continue;
+      keptUubAlias = true;
+      result.push({
+        ...b,
+        name: 'UUB',
+        code: b.code && b.code.trim() ? b.code : 'UUB',
+        category: b.category === 'Warehouse' ? 'Warehouse' : 'Toko',
+      });
+      continue;
+    }
+
+    result.push({
+      ...b,
+      category: b.category === 'Warehouse' ? 'Warehouse' : 'Toko',
+    });
+  }
+
+  return result;
 }
 
 function readStorage<T>(key: string, fallback: () => T): T {

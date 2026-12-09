@@ -1447,20 +1447,12 @@ export const ReportMemberView: React.FC = () => {
           aria-modal="true"
         >
           <div className="w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl">
-            <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/80 dark:bg-slate-900 flex items-start justify-between gap-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <SlidersHorizontal className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
-                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
-                    Master Segment Member
-                  </h3>
-                </div>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-                  Atur kriteria <strong>Group Segment</strong> berdasarkan Frekuensi Belanja
-                  (per Bulan atau per Tahun), Total Qty Belanja, dan Net Sales Belanja. Urutan
-                  baris paling atas menjadi prioritas evaluasi tertinggi dan diterapkan otomatis
-                  ke setiap member.
-                </p>
+            <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/80 dark:bg-slate-900 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <SlidersHorizontal className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
+                <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                  Master Segment Member
+                </h3>
               </div>
               <button
                 type="button"

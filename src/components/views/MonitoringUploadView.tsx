@@ -1973,14 +1973,9 @@ export const MonitoringUploadView: React.FC = () => {
                 <div className="w-9 h-9 rounded-xl bg-rose-100 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-900 flex items-center justify-center shrink-0">
                   <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                 </div>
-                <div className="min-w-0">
-                  <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white truncate">
-                    Hapus Data — Master {deleteTarget.label}
-                  </h3>
-                  <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                    Pilih periode Bulan &amp; Tahun yang ingin dihapus
-                  </p>
-                </div>
+                <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white truncate">
+                  Hapus Data — Master {deleteTarget.label}
+                </h3>
               </div>
               <button
                 type="button"

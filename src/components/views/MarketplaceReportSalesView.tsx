@@ -2222,19 +2222,12 @@ export const MarketplaceReportSalesView: React.FC = () => {
           aria-modal="true"
         >
           <div className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-[#151C2C] border border-[#E8E2CC] dark:border-slate-700 shadow-2xl">
-            <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF6EF] dark:bg-slate-900 flex items-start justify-between gap-3">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#3B2314] dark:text-white">
-                  {isEn
-                    ? 'Import Native Marketplace Report (.xlsx / .csv)'
-                    : 'Import Report Marketplace Asli (.xlsx / .csv)'}
-                </h3>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-                  {isEn
-                    ? 'Upload raw Seller Center exports directly without editing. Automatic upsert deduplicates by Date & Channel.'
-                    : 'Upload langsung file export asli Seller Center tanpa edit Excel. Mekanisme Upsert otomatis menimpa tanggal & channel yang sama agar tidak mengganda.'}
-                </p>
-              </div>
+            <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF6EF] dark:bg-slate-900 flex items-center justify-between gap-3">
+              <h3 className="font-display text-base font-bold text-[#3B2314] dark:text-white">
+                {isEn
+                  ? 'Import Native Marketplace Report (.xlsx / .csv)'
+                  : 'Import Report Marketplace Asli (.xlsx / .csv)'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowImportModal(false)}
@@ -2492,17 +2485,12 @@ export const MarketplaceReportSalesView: React.FC = () => {
           aria-modal="true"
         >
           <div className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden rounded-2xl bg-white dark:bg-[#151C2C] border border-[#E8E2CC] dark:border-slate-700 shadow-2xl">
-            <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF6EF] dark:bg-slate-900 flex items-start justify-between gap-3">
-              <div>
-                <h3 className="font-display text-base font-bold text-[#3B2314] dark:text-white">
-                  {isEn
-                    ? 'Yearly Marketplace Fee Rate Policy (Estimated Periods)'
-                    : 'Pengaturan Tarif Referensi Biaya per Tahun (2024–2026)'}
-                </h3>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-                  Digunakan otomatis untuk periode yang belum memiliki Laporan Penghasilan (Income Statement). Periode yang sudah memiliki data <strong>Aktual</strong> tidak akan ditimpa.
-                </p>
-              </div>
+            <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF6EF] dark:bg-slate-900 flex items-center justify-between gap-3">
+              <h3 className="font-display text-base font-bold text-[#3B2314] dark:text-white">
+                {isEn
+                  ? 'Yearly Marketplace Fee Rate Policy (Estimated Periods)'
+                  : 'Pengaturan Tarif Referensi Biaya per Tahun (2024–2026)'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setShowFeeRateModal(false)}
@@ -2658,15 +2646,10 @@ export const MarketplaceReportSalesView: React.FC = () => {
             aria-modal="true"
           >
             <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#151C2C] border border-[#E8E2CC] dark:border-slate-700 shadow-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF6EF] dark:bg-slate-900 flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-sm font-bold text-[#3B2314] dark:text-white">
-                    Input / Edit Biaya Aktual — {editCostTarget.label} ({editCostTarget.channel.toUpperCase()})
-                  </h3>
-                  <p className="text-[11px] text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                    Data yang disimpan akan ditandai sebagai <strong>Aktual</strong> dan menggantikan estimasi.
-                  </p>
-                </div>
+              <div className="px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF6EF] dark:bg-slate-900 flex items-center justify-between gap-3">
+                <h3 className="font-display text-sm font-bold text-[#3B2314] dark:text-white">
+                  Input / Edit Biaya Aktual — {editCostTarget.label} ({editCostTarget.channel.toUpperCase()})
+                </h3>
                 <button
                   type="button"
                   onClick={() => setEditCostTarget(null)}

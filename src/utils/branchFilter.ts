@@ -4,6 +4,32 @@ export interface BranchLike {
 }
 
 /**
+ * Permanent Business Rule:
+ * "PT. Usaha Utama Bersaudara" / "Usaha Utama Bersaudara" / "Usaha Utaa Bersaudara"
+ * ALWAYS aliases to canonical site/branch "UUB" across ALL menus & imports.
+ */
+export function isUsahaUtamaBersaudaraAlias(raw: string | null | undefined): boolean {
+  const s = String(raw ?? '')
+    .toLowerCase()
+    .replace(/\b(pt|cv|ud|tbk|persero|outlet|cabang|toko|store|warehouse|gudang|dc)\b\.?/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!s) return false;
+  if (s === 'uub') return true;
+  if (/\busah[a]?\s+uta[a-z]*\s+bers[a-z]*\b/.test(s)) return true;
+  if (s.includes('usaha utama') || s.includes('usaha utaa') || s.includes('usah utam')) return true;
+  return false;
+}
+
+export function canonicalizeSiteName(raw: string | null | undefined): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return '';
+  if (isUsahaUtamaBersaudaraAlias(trimmed)) return 'UUB';
+  return trimmed;
+}
+
+/**
  * Parses `selectedBranchId` which can be:
  * - `'all'` or empty -> returns `[]` (meaning all accessible branches)
  * - `'br-1'` -> returns `['br-1']`

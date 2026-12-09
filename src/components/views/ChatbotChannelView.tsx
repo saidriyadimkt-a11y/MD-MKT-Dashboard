@@ -918,14 +918,9 @@ export const ChatbotChannelView: React.FC<ChatbotChannelViewProps> = ({ channel 
                 >
                   <PlatformGlyph channel={channel} className="w-4 h-4" />
                 </div>
-                <div>
-                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
-                    Pengaturan &amp; Knowledge Base · {meta.name}
-                  </h3>
-                  <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-                    Konfigurasi webhook channel dan SOP/FAQ yang dipakai AI CS {meta.name}.
-                  </p>
-                </div>
+                <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                  Pengaturan &amp; Knowledge Base · {meta.name}
+                </h3>
               </div>
               <button
                 type="button"

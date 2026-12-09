@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx';
 import { apiFetch, isDbConnected } from '../lib/apiClient';
 import { idbGet, idbSet } from './indexedDb';
+import { canonicalizeSiteName } from './branchFilter';
 
 // ==================== TYPES ====================
 
@@ -787,7 +788,9 @@ export async function parsePurchaseOrderFile(file: File): Promise<{
     const normalized = row.map(normalizeHeaderCell);
     const first = normalized[0] || '';
     if (first.startsWith('site')) {
-      site = String(row[1] ?? row.slice(1).find((c) => String(c ?? '').trim()) ?? '').trim();
+      site = canonicalizeSiteName(
+        String(row[1] ?? row.slice(1).find((c) => String(c ?? '').trim()) ?? '').trim()
+      );
     } else if (first.startsWith('date range')) {
       dateRangeText = String(row[1] ?? row.slice(1).find((c) => String(c ?? '').trim()) ?? '').trim();
     }
@@ -927,7 +930,9 @@ export async function parseReceiveOrderFile(file: File): Promise<{
     const normalized = row.map(normalizeHeaderCell);
     const first = normalized[0] || '';
     if (first.startsWith('site')) {
-      site = String(row[1] ?? row.slice(1).find((c) => String(c ?? '').trim()) ?? '').trim();
+      site = canonicalizeSiteName(
+        String(row[1] ?? row.slice(1).find((c) => String(c ?? '').trim()) ?? '').trim()
+      );
     } else if (first.startsWith('date range')) {
       dateRangeText = String(row[1] ?? row.slice(1).find((c) => String(c ?? '').trim()) ?? '').trim();
     }

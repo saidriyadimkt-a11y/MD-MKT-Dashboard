@@ -1512,22 +1512,12 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
       {showImportModal && (
         <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[1px] flex items-center justify-center p-4">
           <div className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-5 space-y-4">
-            <div className="flex items-start justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
-              <div>
-                <div className="flex items-center gap-2">
-                  <FileSpreadsheet className="w-5 h-5 text-violet-600 dark:text-violet-400" />
-                  <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
-                    Import Excel Master Target — {channelLabel}
-                  </h3>
-                </div>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-                  Mendukung langsung format matriks Excel bertumpuk (<strong>All Store</strong>,{' '}
-                  <strong>SAME STORE</strong>, <strong>NEW STORE</strong>, serta per toko) dengan
-                  baris <code>INDIKATOR</code> (<code># Store</code>, <code>HK</code>,{' '}
-                  <code>JHK</code>, <code>STRUK</code>, <code>NS</code>, <code>GP</code>,{' '}
-                  <code>GM%</code>, <code>SPD</code>, <code>STD</code>, <code>APC</code>) dan kolom{' '}
-                  <code>ACTUAL</code>, <code>BUDGET</code>, <code>Jan-27..Dec-27</code>.
-                </p>
+            <div className="flex items-center justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2">
+                <FileSpreadsheet className="w-5 h-5 text-violet-600 dark:text-violet-400" />
+                <h3 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                  Import Excel Master Target — {channelLabel}
+                </h3>
               </div>
               <button
                 type="button"

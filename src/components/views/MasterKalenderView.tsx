@@ -669,19 +669,14 @@ export const MasterKalenderView: React.FC = () => {
         {/* Generator Otomatis */}
         <div className="xl:col-span-5 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 flex flex-col justify-between gap-4">
           <div className="space-y-4">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-400 flex items-center justify-center shrink-0">
                   <CalendarCog className="w-4.5 h-4.5" />
                 </div>
-                <div>
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                    Generator Kalender Otomatis
-                  </h2>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Standar Ummul Qura + Offset Sidang Isbat Indonesia
-                  </p>
-                </div>
+                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                  Generator Kalender Otomatis
+                </h2>
               </div>
             </div>
 
@@ -772,14 +767,9 @@ export const MasterKalenderView: React.FC = () => {
               <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <FlaskConical className="w-4.5 h-4.5" />
               </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  Simulasi Lookup Sales (Preview Relasi TY vs LY)
-                </h2>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Uji penarikan tanggal pembanding LY Hijriyah dan perbandingan Net Sales DPP
-                </p>
-              </div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Simulasi Lookup Sales (Preview Relasi TY vs LY)
+              </h2>
             </div>
 
             <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
@@ -965,15 +955,12 @@ export const MasterKalenderView: React.FC = () => {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
               <CalendarRange className="w-5 h-5 text-[#F9A602] shrink-0" />
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Tabel Referensi Kalender Pembanding
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Menampilkan {filteredEntries.length.toLocaleString('id-ID')} dari{' '}
-                  {hijriCalendar.length.toLocaleString('id-ID')} hari · Gunakan +1/-1 Hr atau Edit untuk koreksi Sidang Isbat
-                </p>
-              </div>
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                Tabel Referensi Kalender Pembanding
+              </h2>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono-num font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                {filteredEntries.length.toLocaleString('id-ID')} / {hijriCalendar.length.toLocaleString('id-ID')} Hari
+              </span>
             </div>
 
             <div className="flex items-center gap-2 text-xs">

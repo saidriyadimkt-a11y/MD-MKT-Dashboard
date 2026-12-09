@@ -1569,30 +1569,11 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
       {/* Active Data Table Card */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              {kind === 'master-harga'
-                ? `Daftar Harga Produk (${totalItems.toLocaleString('id-ID')} SKU)`
-                : `Data ${meta.title} (${totalItems.toLocaleString('id-ID')} baris)`}
-            </h2>
-            {kind === 'master-harga' ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                {priceMetricFilter === 'hpp'
-                  ? 'Avg Cost / HPP Harian'
-                  : priceMetricFilter === 'grosir'
-                    ? 'Harga Jual Grosir Harian'
-                    : 'Harga Jual Retail Harian'}{' '}
-                · {MONTH_OPTIONS[selectedMonth - 1]?.label} {selectedYear} · Tanggal 1–
-                {monthDays.length}
-              </p>
-            ) : (
-              storedDataset.updatedAtISO && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Terakhir diperbarui: {new Date(storedDataset.updatedAtISO).toLocaleString('id-ID')}
-                </p>
-              )
-            )}
-          </div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">
+            {kind === 'master-harga'
+              ? `Daftar Harga Produk (${totalItems.toLocaleString('id-ID')} SKU)`
+              : `Data ${meta.title} (${totalItems.toLocaleString('id-ID')} baris)`}
+          </h2>
 
           <div className="flex flex-wrap items-center gap-2">
             {kind === 'master-harga' && (

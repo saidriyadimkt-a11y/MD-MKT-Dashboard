@@ -581,14 +581,9 @@ export const SetingView: React.FC = () => {
           {canManageUsers ? (
             <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                    Daftar Akun User &amp; Matriks Hak Akses
-                  </h2>
-                  <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                    Atur username login, template role, akses detail per menu &amp; sub-menu, outlet, serta izin fitur
-                  </p>
-                </div>
+                <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+                  Daftar Akun User &amp; Matriks Hak Akses
+                </h2>
 
                 <div className="flex flex-wrap items-center gap-2">
                   <TableRefreshButton size="xs" />
@@ -790,14 +785,9 @@ export const SetingView: React.FC = () => {
           >
             <div className="flex items-center gap-2.5">
               <KeyRound className="w-4 h-4 text-[#7A6A22] dark:text-[#F9A602]" />
-              <div>
-                <h3 className="text-sm font-bold text-[#5C4E0E] dark:text-white">
-                  Ubah Password Akun Saya (@{currentUser?.username})
-                </h3>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-                  Perbarui kata sandi login untuk sesi akun yang sedang Anda gunakan
-                </p>
-              </div>
+              <h3 className="text-sm font-bold text-[#5C4E0E] dark:text-white">
+                Ubah Password Akun Saya (@{currentUser?.username})
+              </h3>
             </div>
 
             {passError && (
@@ -865,14 +855,9 @@ export const SetingView: React.FC = () => {
       {activeTab === 'roles' && canManageUsers && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                Master Template Role
-              </h2>
-              <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                Buat, isi manual, dan ubah template role beserta default hak akses per menu, sub-menu, outlet, dan fitur
-              </p>
-            </div>
+            <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+              Master Template Role
+            </h2>
 
             <div className="flex flex-wrap items-center gap-2">
               <TableRefreshButton size="xs" />
@@ -1010,14 +995,9 @@ export const SetingView: React.FC = () => {
           >
             <div className="flex items-center gap-4 pb-4 border-b border-[#EFE9D4] dark:border-slate-800">
               <AvatarThumb src={MANAGER_AVATAR_PATH} name={ownerName} />
-              <div>
-                <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                  Profil Toko &amp; Penanggung Jawab
-                </h2>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-                  Identitas brand yang ditampilkan di sidebar dan header cetak laporan PDF
-                </p>
-              </div>
+              <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+                Profil Toko &amp; Penanggung Jawab
+              </h2>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -1086,14 +1066,9 @@ export const SetingView: React.FC = () => {
           </form>
 
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-6 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                Mode Tampilan Dashboard
-              </h2>
-              <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                Pilih tema terang atau mode gelap untuk kenyamanan mata
-              </p>
-            </div>
+            <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+              Mode Tampilan Dashboard
+            </h2>
 
             <div className="flex items-center gap-2 p-1 rounded-xl bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700">
               <button
@@ -1131,14 +1106,13 @@ export const SetingView: React.FC = () => {
       {/* TAB 5: MANAJEMEN DATA LOKAL */}
       {activeTab === 'data' && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-6 space-y-4 max-w-4xl">
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
               Manajemen Data &amp; Backup Lokal
             </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-              Saat ini tersimpan secara permanen {transactions.length.toLocaleString('id-ID')} transaksi,{' '}
-              {products.length.toLocaleString('id-ID')} SKU produk, dan {branches.length} cabang pada database lokal
-            </p>
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono-num font-semibold bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-300">
+              {transactions.length.toLocaleString('id-ID')} Transaksi · {products.length.toLocaleString('id-ID')} SKU · {branches.length} Cabang
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -1168,16 +1142,11 @@ export const SetingView: React.FC = () => {
             className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800 shadow-2xl p-6 space-y-5 max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE9D4] dark:border-slate-800">
-              <div>
-                <h3 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                  {editingUser
-                    ? `Edit User & Hak Akses (@${editingUser.username})`
-                    : 'Tambah User & Seting Hak Akses'}
-                </h3>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                  Pilih template role atau atur detail hak akses menu, sub-menu, outlet, dan fitur secara manual
-                </p>
-              </div>
+              <h3 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+                {editingUser
+                  ? `Edit User & Hak Akses (@${editingUser.username})`
+                  : 'Tambah User & Seting Hak Akses'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setUserModalOpen(false)}
@@ -1432,16 +1401,11 @@ export const SetingView: React.FC = () => {
             className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800 shadow-2xl p-6 space-y-5 max-h-[92vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between pb-3 border-b border-[#EFE9D4] dark:border-slate-800">
-              <div>
-                <h3 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                  {editingRole
-                    ? `Edit Master Template Role (${editingRole.name})`
-                    : 'Tambah Master Template Role (Manual)'}
-                </h3>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-                  Isi nama template role secara manual dan tentukan default hak akses menu, sub-menu, outlet, serta fitur
-                </p>
-              </div>
+              <h3 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+                {editingRole
+                  ? `Edit Master Template Role (${editingRole.name})`
+                  : 'Tambah Master Template Role (Manual)'}
+              </h3>
               <button
                 type="button"
                 onClick={() => setRoleModalOpen(false)}

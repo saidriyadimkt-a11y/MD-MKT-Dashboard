@@ -468,15 +468,6 @@ export const MarketingDashboardView: React.FC = () => {
               />
             );
           })()}
-
-          <button
-            type="button"
-            onClick={() => void loadAllMarketingData(periodKey, true)}
-            className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Refresh</span>
-          </button>
         </div>
       </div>
 
@@ -716,9 +707,6 @@ export const MarketingDashboardView: React.FC = () => {
           <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
             Akses Cepat Modul Marketing
           </h2>
-          <span className="text-xs text-[#7A6A22] dark:text-slate-400">
-            Klik kartu untuk membuka analisis detail
-          </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">

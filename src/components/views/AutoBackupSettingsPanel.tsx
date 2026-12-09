@@ -531,16 +531,11 @@ export const AutoBackupSettingsPanel: React.FC = () => {
 
       {/* Main Configuration Card */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-4">
-          <div>
-            <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
-              <HardDriveDownload className="w-4 h-4 text-[#7A6A22] dark:text-[#F9A602]" />
-              <span>Pengaturan Auto Backup &amp; Folder Penyimpanan</span>
-            </h2>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-              Lindungi seluruh data master, stok, dan transaksi dengan pencadangan otomatis setelah upload maupun terjadwal harian.
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8E2CC] dark:border-slate-800 pb-4">
+          <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
+            <HardDriveDownload className="w-4 h-4 text-[#7A6A22] dark:text-[#F9A602]" />
+            <span>Pengaturan Auto Backup &amp; Folder Penyimpanan</span>
+          </h2>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -848,17 +843,10 @@ export const AutoBackupSettingsPanel: React.FC = () => {
       {/* Saved Auto Backups History & 1-Click Restore */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
-              <Database className="w-4 h-4 text-[#7A6A22] dark:text-[#F9A602]" />
-              <span>Daftar File Auto Backup &amp; Pemulihan Cepat (1-Klik)</span>
-            </h3>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-0.5">
-              Jika terjadi kesalahan upload atau error data, pilih titik backup di bawah lalu klik{' '}
-              <span className="font-semibold text-[#5C4E0E] dark:text-slate-200">Pulihkan</span>{' '}
-              untuk mengembalikan seluruh data.
-            </p>
-          </div>
+          <h3 className="text-base font-bold text-[#5C4E0E] dark:text-white flex items-center gap-2">
+            <Database className="w-4 h-4 text-[#7A6A22] dark:text-[#F9A602]" />
+            <span>Daftar File Auto Backup &amp; Pemulihan Cepat (1-Klik)</span>
+          </h3>
 
           <button
             type="button"

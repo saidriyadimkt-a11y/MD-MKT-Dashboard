@@ -2280,14 +2280,9 @@ export const MasterView: React.FC = () => {
           {/* Target Bulanan NS & GP per Toko (Jan–Des) untuk akurasi Target MTD & YTD Sales Perform */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                  Target Bulanan NS &amp; GP per Toko (Jan–Des {monthlyTargetYear})
-                </h2>
-                <p className="text-xs text-[#7A6A22] dark:text-slate-400">
-                  Digunakan langsung oleh kolom Target MTD &amp; YTD pada Report Sales Perform (dalam Rupiah penuh; kosongkan jika ingin fallback ke Target SPD harian).
-                </p>
-              </div>
+              <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+                Target Bulanan NS &amp; GP per Toko (Jan–Des {monthlyTargetYear})
+              </h2>
               <div className="flex items-center gap-2">
                 {(() => {
                   const yrNum = Number(monthlyTargetYear) || 2026;
@@ -2418,14 +2413,9 @@ export const MasterView: React.FC = () => {
           {/* Target per Item & GM% */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Target Bulanan per Item &amp; GM% ({filteredTargetProducts.length} item)
-                </h2>
-                <p className="text-xs text-slate-400">
-                  Menentukan kolom TRGT NS, TRGT GP &amp; TRGT %GM pada Report Sales
-                </p>
-              </div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Target Bulanan per Item &amp; GM% ({filteredTargetProducts.length} item)
+              </h2>
               <div className="flex flex-wrap items-center gap-3">
                 <input
                   type="text"
@@ -2628,14 +2618,9 @@ export const MasterView: React.FC = () => {
           {/* Upload Dropzone + Template Download */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  Unggah File Excel (.xlsx / .xls) atau CSV
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  Mendukung baris metadata di atas header (misal Date Range &amp; Site) dan angka format Indonesia
-                </p>
-              </div>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                Unggah File Excel (.xlsx / .xls) atau CSV
+              </h2>
 
               <div className="flex flex-wrap items-center gap-2">
                 {importKind === 'customer-invoices' && allBranches.length > 0 && (

@@ -301,14 +301,9 @@ export const BackupDataPanel: React.FC = () => {
               <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-400 flex items-center justify-center shrink-0">
                 <Database className="w-4.5 h-4.5" />
               </div>
-              <div>
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  Pilih Data yang Akan Di-backup
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Centang dataset hasil import dan master data yang ingin disimpan ke dalam file backup (.json)
-                </p>
-              </div>
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+                Pilih Data yang Akan Di-backup
+              </h2>
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -406,14 +401,9 @@ export const BackupDataPanel: React.FC = () => {
                 <div className="w-9 h-9 rounded-xl bg-[#DDD5B8]/60 dark:bg-indigo-950/60 text-[#5C4E0E] dark:text-indigo-300 flex items-center justify-center shrink-0">
                   <BookmarkCheck className="w-4.5 h-4.5" />
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-[#5C4E0E] dark:text-white">
-                    Data Default Aplikasi
-                  </h3>
-                  <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                    Jadikan seluruh data hasil upload saat ini sebagai default permanen aplikasi
-                  </p>
-                </div>
+                <h3 className="text-sm font-bold text-[#5C4E0E] dark:text-white">
+                  Data Default Aplikasi
+                </h3>
               </div>
 
               {defaultSnapshotMeta && (
@@ -461,14 +451,9 @@ export const BackupDataPanel: React.FC = () => {
               <div className="w-9 h-9 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 <HardDriveDownload className="w-4.5 h-4.5" />
               </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Ringkasan Backup
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Format arsip terstruktur (.json)
-                </p>
-              </div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Ringkasan Backup
+              </h3>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
@@ -778,14 +763,9 @@ export const RestoreBackupPanel: React.FC<RestoreBackupPanelProps> = ({
             <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-400 flex items-center justify-center shrink-0">
               <RotateCcw className="w-4.5 h-4.5" />
             </div>
-            <div>
-              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                Import File Backup / Pemulihan Data
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Unggah file backup (.json) yang sebelumnya diunduh untuk memeriksa isi dan memulihkan data ke dashboard
-              </p>
-            </div>
+            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
+              Import File Backup / Pemulihan Data
+            </h2>
           </div>
 
           {parsedBackup && (
@@ -982,14 +962,9 @@ export const RestoreBackupPanel: React.FC<RestoreBackupPanelProps> = ({
               <div className="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
                 <Layers className="w-4.5 h-4.5" />
               </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Mode Pemulihan Data
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Pilih cara menggabungkan data backup
-                </p>
-              </div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                Mode Pemulihan Data
+              </h3>
             </div>
 
             <div className="space-y-2.5">

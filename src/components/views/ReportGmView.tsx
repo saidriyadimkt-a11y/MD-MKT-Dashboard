@@ -1377,23 +1377,6 @@ export const ReportGmView: React.FC = () => {
             ))}
           </div>
 
-          {/* Refresh Button */}
-          <button
-            type="button"
-            onClick={handleRefresh}
-            disabled={isRefreshing || isLoadingServerModel || isLoadingServerDetail}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-800 text-xs font-semibold transition-colors disabled:opacity-70"
-          >
-            <RefreshCw
-              className={`w-3.5 h-3.5 ${
-                isRefreshing || isLoadingServerModel || isLoadingServerDetail ? 'animate-spin' : ''
-              }`}
-            />
-            <span>
-              {isLoadingServerModel || isLoadingServerDetail ? 'Memuat Master...' : 'Refresh'}
-            </span>
-          </button>
-
           {canExport && (
             <>
               <button

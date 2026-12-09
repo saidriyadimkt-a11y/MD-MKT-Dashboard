@@ -683,15 +683,9 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
             <div className="w-8 h-8 rounded-xl bg-[#DDD5B8] dark:bg-[#F9A602]/20 flex items-center justify-center text-[#5C4E0E] dark:text-[#F9A602]">
               <SlidersHorizontal className="w-4 h-4" />
             </div>
-            <div>
-              <h3 className="font-display font-bold text-sm sm:text-base text-[#5C4E0E] dark:text-white">
-                Pengaturan Potongan Harga Grosir
-              </h3>
-              <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                Default semua item tanpa potongan (0%). Pilih skema di bawah untuk mengatur potongan
-                per range belanja atau harga di atas H.Grs Master.
-              </p>
-            </div>
+            <h3 className="font-display font-bold text-sm sm:text-base text-[#5C4E0E] dark:text-white">
+              Pengaturan Potongan Harga Grosir
+            </h3>
           </div>
           <button
             type="button"

@@ -610,27 +610,17 @@ export const MasterWholesalePriceCard: React.FC<MasterWholesalePriceCardProps> =
     <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6 space-y-4">
       {/* Header Row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-start gap-2.5">
+        <div className="flex items-center gap-2.5">
           <div className="w-9 h-9 rounded-xl bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 flex items-center justify-center text-[#7A6A22] dark:text-[#F9A602] shrink-0">
             <Layers className="w-4 h-4" />
           </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
-                Master Harga Grosir (Toko Grosir)
-              </h2>
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono-num font-bold bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-amber-300">
-                {populatedCount.toLocaleString('id-ID')} SKU Terisi
-              </span>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Harga jual lini bisnis toko grosir (di luar harga grosir retail). Otomatis tampil sebagai kolom <strong>H.Grs</strong> &amp; <strong>GM% Grs</strong> di Target › Target Simulation › Store › Tabel Harga Grosir.
-              {store.updatedAtISO && (
-                <span className="ml-1.5 font-mono-num text-[11px]">
-                  · Update: {new Date(store.updatedAtISO).toLocaleString('id-ID')}
-                </span>
-              )}
-            </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-bold text-[#5C4E0E] dark:text-white">
+              Master Harga Grosir (Toko Grosir)
+            </h2>
+            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-mono-num font-bold bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-amber-300">
+              {populatedCount.toLocaleString('id-ID')} SKU Terisi
+            </span>
           </div>
         </div>
 

@@ -673,16 +673,10 @@ export const MonthlyReportPptxView: React.FC = () => {
       {activeTab === 'insights' && reportData && (
         <div className="space-y-4">
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#E67E22]" />
-                <span>Auto-Generated Executive Insight (Note / Analisa per Slide)</span>
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Setiap kotak analisa otomatis dirangkum dari angka aktual periode{' '}
-                <strong>{reportData.periodLabel}</strong>. Anda dapat menyunting teks di bawah sebelum export ke PPTX.
-              </p>
-            </div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#E67E22]" />
+              <span>Auto-Generated Executive Insight (Note / Analisa per Slide)</span>
+            </h2>
             <button
               type="button"
               onClick={handleResetAllInsights}
@@ -749,14 +743,9 @@ export const MonthlyReportPptxView: React.FC = () => {
           {/* Slide 33: Instagram Trend YTD */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800 p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Slide 33 — Digital Marketing: Instagram Trend ({selectedYear})
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Isi angka Reach &amp; Account Engaged bulanan (otomatis dibuatkan grafik native di PPTX) atau upload screenshot grafik IG. Data Slide 35 (Google GMB) otomatis ditarik dari menu CRM › Digital Marketing › Google.
-                </p>
-              </div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Slide 33 — Digital Marketing: Instagram Trend ({selectedYear})
+              </h2>
               <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#111111] text-[#FFD700] text-xs font-semibold cursor-pointer hover:opacity-90 shrink-0">
                 <Upload className="w-3.5 h-3.5" />
                 <span>Upload Screenshot Grafik IG</span>
@@ -952,14 +941,9 @@ export const MonthlyReportPptxView: React.FC = () => {
           {/* Slide 32: Daftar Event Manasik + Foto Booth */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-                  Slide 32 — Daftar Event Manasik &amp; Dokumentasi Booth
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Input daftar pelaksanaan Event Manasik (Tanggal, Outlet, Travel, Struk, Sales, Target) dan upload maksimal 4 foto booth.
-                </p>
-              </div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Slide 32 — Daftar Event Manasik &amp; Dokumentasi Booth
+              </h2>
               <div className="flex flex-wrap items-center gap-2">
                 <div className="inline-flex items-center gap-1.5 text-xs">
                   <span className="text-slate-500 dark:text-slate-400 font-medium">Target NS Event Total:</span>
@@ -1123,15 +1107,10 @@ export const MonthlyReportPptxView: React.FC = () => {
           {/* Palette & Identity Info */}
           <div className="rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800 p-5 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                  <FileText className="w-4 h-4 text-[#E67E22]" />
-                  <span>Identitas Slide &amp; Palet Warna Standar Lawang Agung</span>
-                </h2>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Aset gambar yang diupload tersimpan otomatis di browser dan langsung dipakai pada seluruh {LA_TOTAL_SLIDES} slide. Jika kosong, generator menggunakan logo &amp; pola geometris vektor bawaan.
-                </p>
-              </div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                <FileText className="w-4 h-4 text-[#E67E22]" />
+                <span>Identitas Slide &amp; Palet Warna Standar Lawang Agung</span>
+              </h2>
               <button
                 type="button"
                 onClick={() => {

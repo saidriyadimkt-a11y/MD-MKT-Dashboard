@@ -24,3 +24,18 @@ Whenever the user requests adding, updating, or standardizing a table filter men
    - Behavior:
      - Support multi-select checkboxes and cascading child filter options (changing a parent level resets/cascades child selections cleanly).
      - Full Light Mode and Dark Mode support.
+
+## UI Rule: Minimalist & Clean Headers (No Subtitles / Descriptions)
+
+**UI RULE:** Jangan pernah menambahkan teks keterangan, subtitle, atau kalimat deskripsi penjelas di bawah judul halaman, judul menu, judul card, maupun judul tabel pada setiap pembuatan fitur, menu, atau tabel baru. Cukup tampilkan **Ikon**, **Judul Utama**, dan **Badge** (jika perlu) agar antarmuka tetap clean dan minimalis.
+
+- Pastikan posisi Ikon, Judul Utama, dan Badge sejajar secara vertikal (`items-center`) dengan spacing dan padding yang rapi.
+
+## Data Normalization Rule: Alias Cabang / Site (`Usaha Utama Bersaudara` = `UUB`)
+
+**DATA RULE:** Nama site/cabang `PT. Usaha Utama Bersaudara`, `Usaha Utama Bersaudara`, `Usaha Utaa Bersaudara`, atau variasi singkatannya (`Usah Utam Bers`) **WAJIB** selalu dinormalisasi otomatis menjadi **`UUB`** di **seluruh menu dan seluruh parser import** (Sales, Stock, Pricing, Target, Minor-MPKM, Purchase Order, Product View, dll.).
+
+- Jangan pernah membuat master toko/site terpisah bernama `Usaha Utama Bersaudara`. Selalu gunakan helper `canonicalizeSiteName()` dan `isUsahaUtamaBersaudaraAlias()` dari `src/utils/branchFilter.ts`.
+- Jika ditemukan data lama/duplikat tersimpan atas nama `Usaha Utama Bersaudara`, gabungkan (merge) otomatis ke **`UUB`** dan hapus entri `Usaha Utama Bersaudara`.
+
+
