@@ -101,6 +101,7 @@ interface InlineGmCellInputProps {
   tooltip?: string;
   isActiveMonth?: boolean;
   isDirect?: boolean;
+  disabled?: boolean;
   onCommit: (nextVal: number | null) => void;
 }
 
@@ -110,6 +111,7 @@ const InlineGmCellInput: React.FC<InlineGmCellInputProps> = ({
   tooltip,
   isActiveMonth,
   isDirect,
+  disabled = false,
   onCommit,
 }) => {
   const [text, setText] = useState<string>(() => fmtCellInput(value));
@@ -142,19 +144,26 @@ const InlineGmCellInput: React.FC<InlineGmCellInputProps> = ({
     <input
       type="text"
       inputMode="decimal"
+      disabled={disabled}
       value={text}
       placeholder={placeholder}
       title={tooltip}
       onFocus={(e) => {
+        if (disabled) return;
         setFocused(true);
         e.currentTarget.select();
       }}
-      onChange={(e) => setText(e.target.value)}
+      onChange={(e) => {
+        if (disabled) return;
+        setText(e.target.value);
+      }}
       onBlur={() => {
+        if (disabled) return;
         setFocused(false);
         commitValue();
       }}
       onKeyDown={(e) => {
+        if (disabled) return;
         if (e.key === 'Enter') {
           e.currentTarget.blur();
         } else if (e.key === 'Escape') {
@@ -163,7 +172,7 @@ const InlineGmCellInput: React.FC<InlineGmCellInputProps> = ({
           e.currentTarget.blur();
         }
       }}
-      className={`w-[58px] px-1.5 py-1 rounded-md text-right font-mono-num text-[11px] transition-colors focus:outline-none focus:ring-1 focus:ring-[#5E5CE6] dark:focus:ring-[#F9A602] ${
+      className={`w-[58px] px-1.5 py-1 rounded-md text-right font-mono-num text-[11px] transition-colors focus:outline-none focus:ring-1 focus:ring-[#5E5CE6] dark:focus:ring-[#F9A602] disabled:opacity-65 disabled:cursor-not-allowed ${
         isDirect
           ? isActiveMonth
             ? 'bg-amber-50 dark:bg-amber-950/60 border border-amber-400 dark:border-amber-500 text-[#5C4E0E] dark:text-amber-200 font-bold'
@@ -182,6 +191,7 @@ export interface SimulasiHargaTargetGmSectionProps {
   targetGmTotalPct: number;
   activeYear: number;
   activeMonth: number;
+  canEdit?: boolean;
   canExport?: boolean;
   onChangeRulesLive: (nextRules: TargetGmRule[]) => void;
   onSaveRulesPersist: (nextRules: TargetGmRule[]) => void;
@@ -193,6 +203,7 @@ export const SimulasiHargaTargetGmSection: React.FC<SimulasiHargaTargetGmSection
   targetGmTotalPct,
   activeYear,
   activeMonth,
+  canEdit = true,
   canExport = true,
   onChangeRulesLive,
   onSaveRulesPersist,
@@ -689,18 +700,20 @@ export const SimulasiHargaTargetGmSection: React.FC<SimulasiHargaTargetGmSection
             </button>
           )}
 
-          <button
-            type="button"
-            onClick={handleSaveNow}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs ${
-              hasUnsavedEdits
-                ? 'bg-[#5E5CE6] hover:bg-indigo-600 text-white'
-                : 'bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950'
-            }`}
-          >
-            <Save className="w-3.5 h-3.5" />
-            <span>{hasUnsavedEdits ? 'Simpan Perubahan' : 'Simpan Target GM%'}</span>
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={handleSaveNow}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shadow-2xs ${
+                hasUnsavedEdits
+                  ? 'bg-[#5E5CE6] hover:bg-indigo-600 text-white'
+                  : 'bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950'
+              }`}
+            >
+              <Save className="w-3.5 h-3.5" />
+              <span>{hasUnsavedEdits ? 'Simpan Perubahan' : 'Simpan Target GM%'}</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -965,6 +978,7 @@ export const SimulasiHargaTargetGmSection: React.FC<SimulasiHargaTargetGmSection
                         placeholder="All"
                         tooltip={`Isi 1 angka untuk langsung menerapkan ke seluruh 12 bulan (${tableYear})`}
                         isDirect={allMonthsSame}
+                        disabled={!canEdit}
                         onCommit={(val) => handleApplyAllMonthsForYear(item, val)}
                       />
                     </td>
@@ -1010,6 +1024,7 @@ export const SimulasiHargaTargetGmSection: React.FC<SimulasiHargaTargetGmSection
                             }
                             isActiveMonth={isActiveMonth}
                             isDirect={directVal !== null}
+                            disabled={!canEdit}
                             onCommit={(val) => handleMonthChange(item, month1, val)}
                           />
                         </td>
@@ -1018,7 +1033,7 @@ export const SimulasiHargaTargetGmSection: React.FC<SimulasiHargaTargetGmSection
 
                     {/* Row Reset */}
                     <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-center">
-                      {hasAnyDirectForRow ? (
+                      {canEdit && hasAnyDirectForRow ? (
                         <button
                           type="button"
                           onClick={() => handleApplyAllMonthsForYear(item, null)}

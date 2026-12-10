@@ -401,8 +401,8 @@ export const ChatbotChannelView: React.FC<ChatbotChannelViewProps> = ({ channel 
             </div>
             <div className="min-w-0">
               <div className="text-[11px] font-medium text-[#7A6A22] dark:text-slate-400 truncate">
-                Marketing <span className="mx-1">/</span> Event &amp; CS{' '}
-                <span className="mx-1">/</span> Chatbot <span className="mx-1">/</span>{' '}
+                Customer Service <span className="mx-1">/</span> Chatbot{' '}
+                <span className="mx-1">/</span>{' '}
                 <span className="font-semibold text-[#5C4E0E] dark:text-white">{meta.name}</span>
               </div>
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-0.5">

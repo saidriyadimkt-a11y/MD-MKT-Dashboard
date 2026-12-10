@@ -472,3 +472,18 @@ export function requireManageUsers(req: AuthenticatedRequest, res: Response, nex
   }
   return next();
 }
+
+export function requireWriteAccess(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const p = req.authUser?.permissions;
+  const isViewOnly =
+    !p ||
+    p.accessMode === 'view_only' ||
+    (!p.canEditMaster && !p.canImport && !p.canClearData && !p.canManageUsers);
+  if (isViewOnly) {
+    return res.status(403).json({
+      error:
+        'Akun Anda memiliki hak akses Hanya Lihat (View Only). Perubahan atau import data tidak diizinkan.',
+    });
+  }
+  return next();
+}

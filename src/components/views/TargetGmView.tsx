@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { canUserImportData } from '../../utils/permissionUtils';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import {
@@ -176,8 +177,8 @@ function parseImportLevel(rawVal: unknown): HierarchyLevel | null {
 
 export const TargetGmView: React.FC = () => {
   const { products, currentUser, pushToast } = useRetailStore();
-  const canImport = currentUser?.permissions.canImport ?? true;
-  const canExport = currentUser?.permissions.canExport ?? true;
+  const canImport = canUserImportData(currentUser?.permissions);
+  const canExport = currentUser?.permissions.canExport ?? false;
 
   const [targetGmTotalPct, setTargetGmTotalPct] = useState<number>(() => {
     const cfg = readMasterTargetGmConfig();

@@ -48,13 +48,12 @@ import {
 import { ImportKind, MenuKey } from '../types/retail';
 
 export type MainModuleId =
-  | 'inventory'
   | 'marketing'
+  | 'merchandising'
   | 'customer-service'
-  | 'target'
-  | 'master'
   | 'marketplace'
-  | 'analytic-report';
+  | 'analytic-report'
+  | 'master';
 
 export type MasterScope = 'sales' | 'stok' | 'product' | 'all';
 
@@ -75,6 +74,10 @@ export interface ErpNavNode {
   id: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  /** Optional sidebar section/group heading displayed above top-level nodes */
+  section?: string;
+  /** Optional concise breadcrumb group label for 1-level leaves inside a section */
+  sectionBreadcrumb?: string;
   targetMenu?: Exclude<MenuKey, 'menu-utama'>;
   targetChannel?: TargetChannel;
   stockTab?: ReportStockTab;
@@ -97,106 +100,56 @@ export interface ErpModuleConfig {
 }
 
 export const ERP_MODULES: ErpModuleConfig[] = [
-  {
-    id: 'inventory',
-    title: 'Inventori',
-    subtitle: 'Product View, Minor - MPKM, dan Purchase Order (JWP, Monitoring & Report)',
-    icon: Boxes,
-    nodes: [
-      {
-        id: 'inv-product-view',
-        label: 'Product View',
-        icon: Package,
-        targetMenu: 'inv-product-view',
-      },
-      {
-        id: 'inv-mino-pkm',
-        label: 'Minor - MPKM',
-        icon: Layers,
-        targetMenu: 'inv-mino-pkm',
-      },
-      {
-        id: 'inv-purchase-order',
-        label: 'Purchase Order',
-        icon: ShoppingBag,
-        children: [
-          {
-            id: 'inv-po-jwp',
-            label: 'JWP (Jadwal PO)',
-            icon: CalendarCheck2,
-            targetMenu: 'inv-po-jwp',
-          },
-          {
-            id: 'inv-po-monitoring',
-            label: 'Monitoring',
-            icon: Activity,
-            targetMenu: 'inv-po-monitoring',
-          },
-          {
-            id: 'inv-po-report',
-            label: 'Report',
-            icon: FileBarChart2,
-            targetMenu: 'inv-po-report',
-          },
-        ],
-      },
-    ],
-  },
+  // 1. MARKETING (MKT)
   {
     id: 'marketing',
     title: 'Marketing',
-    subtitle: 'CRM (Digital Marketing & Membership), Event, Program & Promosi',
+    subtitle: 'Promotions & Loyalty, Digital Marketing, Event & Program',
     icon: Megaphone,
     nodes: [
+      // Section: Promotions & Loyalty
       {
-        id: 'mkt-crm',
-        label: 'CRM',
-        icon: Users,
-        children: [
-          {
-            id: 'crm-digital-marketing',
-            label: 'Digital Marketing',
-            icon: Globe,
-            children: [
-              {
-                id: 'crm-dm-meta',
-                label: 'Meta',
-                icon: Share2,
-                targetMenu: 'dm-meta',
-              },
-              {
-                id: 'crm-dm-tiktok',
-                label: 'Tiktok',
-                icon: PlaySquare,
-                targetMenu: 'dm-tiktok',
-              },
-              {
-                id: 'crm-dm-google',
-                label: 'Google',
-                icon: MapPin,
-                targetMenu: 'dm-google',
-              },
-            ],
-          },
-          {
-            id: 'crm-membership',
-            label: 'Membership',
-            icon: Users,
-            children: [
-              {
-                id: 'crm-member',
-                label: 'Member',
-                icon: UserCheck,
-                targetMenu: 'report-member',
-              },
-            ],
-          },
-        ],
+        id: 'prm-kkp',
+        label: 'Promo Worksheet (KKP)',
+        icon: Calculator,
+        section: 'Promotions & Loyalty',
+        targetMenu: 'simulasi-promo',
       },
+      {
+        id: 'crm-member',
+        label: 'Membership',
+        icon: UserCheck,
+        section: 'Promotions & Loyalty',
+        targetMenu: 'report-member',
+      },
+      // Section: Digital Marketing
+      {
+        id: 'crm-dm-meta',
+        label: 'Meta',
+        icon: Share2,
+        section: 'Digital Marketing',
+        targetMenu: 'dm-meta',
+      },
+      {
+        id: 'crm-dm-tiktok',
+        label: 'TikTok',
+        icon: PlaySquare,
+        section: 'Digital Marketing',
+        targetMenu: 'dm-tiktok',
+      },
+      {
+        id: 'crm-dm-google',
+        label: 'Google',
+        icon: MapPin,
+        section: 'Digital Marketing',
+        targetMenu: 'dm-google',
+      },
+      // Section: Event & Program
       {
         id: 'crm-event',
         label: 'Event',
         icon: CalendarDays,
+        section: 'Event & Program',
         children: [
           {
             id: 'crm-event-proposal',
@@ -207,17 +160,10 @@ export const ERP_MODULES: ErpModuleConfig[] = [
           },
           {
             id: 'crm-event-jadwal',
-            label: 'Jadwal Event',
+            label: 'Event Schedule',
             icon: CalendarRange,
             placeholderDescription:
               'Kalender pelaksanaan jadwal event, penugasan outlet, dan timeline persiapan operasional.',
-          },
-          {
-            id: 'crm-event-report',
-            label: 'Report',
-            icon: FileBarChart2,
-            placeholderDescription:
-              'Evaluasi hasil penjualan, traffic pengunjung, dan ROI setiap pelaksanaan event.',
           },
         ],
       },
@@ -225,6 +171,7 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         id: 'crm-program',
         label: 'Program',
         icon: ClipboardList,
+        section: 'Event & Program',
         children: [
           {
             id: 'crm-program-activity',
@@ -242,252 +189,274 @@ export const ERP_MODULES: ErpModuleConfig[] = [
           },
         ],
       },
+    ],
+  },
+
+  // 2. MERCHANDISING (MD)
+  {
+    id: 'merchandising',
+    title: 'Merchandising',
+    subtitle: 'Inventory & Stock, Target & Pricing',
+    icon: Boxes,
+    nodes: [
+      // Section: Inventory & Stock
       {
-        id: 'mkt-promosi',
-        label: 'Promosi',
-        icon: Megaphone,
+        id: 'inv-product-view',
+        label: 'Product View',
+        icon: Package,
+        section: 'Inventory & Stock',
+        targetMenu: 'inv-product-view',
+      },
+      {
+        id: 'inv-mino-pkm',
+        label: 'Minor - MPKM',
+        icon: Layers,
+        section: 'Inventory & Stock',
+        targetMenu: 'inv-mino-pkm',
+      },
+      {
+        id: 'inv-purchase-order',
+        label: 'Purchase Order',
+        icon: ShoppingBag,
+        section: 'Inventory & Stock',
         children: [
           {
-            id: 'prm-kkp',
-            label: 'Kertas Kerja Promo (KKP)',
-            icon: Calculator,
-            targetMenu: 'simulasi-promo',
+            id: 'inv-po-jwp',
+            label: 'JWP (Jadwal PO)',
+            icon: CalendarCheck2,
+            targetMenu: 'inv-po-jwp',
+          },
+          {
+            id: 'inv-po-monitoring',
+            label: 'Monitoring',
+            icon: Activity,
+            targetMenu: 'inv-po-monitoring',
           },
         ],
       },
-    ],
-  },
-  {
-    id: 'customer-service',
-    title: 'Customer Service',
-    subtitle: 'Chatbot, Overview & Report, serta Tiket & Eskalasi CS',
-    icon: Headphones,
-    nodes: [
-      {
-        id: 'crm-cs-chatbot',
-        label: 'Chatbot',
-        icon: Bot,
-        children: [
-          {
-            id: 'crm-cs-chatbot-wa',
-            label: 'Whatsapp',
-            icon: MessageCircle,
-            chatbotChannel: 'whatsapp',
-          },
-          {
-            id: 'crm-cs-chatbot-ig',
-            label: 'Instagram',
-            icon: Instagram,
-            chatbotChannel: 'instagram',
-          },
-          {
-            id: 'crm-cs-chatbot-fb',
-            label: 'Facebook',
-            icon: Facebook,
-            chatbotChannel: 'facebook',
-          },
-          {
-            id: 'crm-cs-chatbot-tt',
-            label: 'Tiktok',
-            icon: PlaySquare,
-            chatbotChannel: 'tiktok',
-          },
-          {
-            id: 'crm-cs-chatbot-setting',
-            label: 'Setting',
-            icon: Settings2,
-            isChatbotSettings: true,
-          },
-        ],
-      },
-      {
-        id: 'crm-cs-overview',
-        label: 'Overview & Report',
-        icon: BarChart3,
-        placeholderDescription:
-          'Ringkasan SLA layanan pelanggan, volume interaksi per kanal, dan evaluasi kepuasan pelanggan.',
-      },
-      {
-        id: 'crm-cs-tickets',
-        label: 'Tiket & Eskalasi CS',
-        icon: Ticket,
-        placeholderDescription:
-          'Antrean tiket komplain pelanggan, eskalasi dari chatbot AI, dan pelacakan penyelesaian CS.',
-      },
-    ],
-  },
-  {
-    id: 'target',
-    title: 'Target',
-    subtitle: 'Simulasi Harga, Target GM%, Simulasi Target & Master Target',
-    icon: Target,
-    nodes: [
+      // Section: Target & Pricing
       {
         id: 'tgt-simulasi-harga',
-        label: 'Simulasi Harga',
+        label: 'Price Simulation',
         icon: BadgeDollarSign,
+        section: 'Target & Pricing',
         targetMenu: 'simulasi-harga',
       },
       {
         id: 'tgt-target-gm',
         label: 'Target GM%',
         icon: Percent,
+        section: 'Target & Pricing',
         targetMenu: 'target-gm',
       },
       {
-        id: 'tgt-simulasi-target',
-        label: 'Simulasi Target',
+        id: 'tgt-simulasi-target-store',
+        label: 'Target Simulation',
         icon: Target,
-        children: [
-          {
-            id: 'tgt-simulasi-target-store',
-            label: 'Store',
-            icon: Store,
-            targetMenu: 'simulasi-target',
-            targetChannel: 'store',
-          },
-          {
-            id: 'tgt-simulasi-target-marketplace',
-            label: 'Marketplace',
-            icon: ShoppingBag,
-            targetMenu: 'simulasi-target',
-            targetChannel: 'marketplace',
-          },
-        ],
+        section: 'Target & Pricing',
+        targetMenu: 'simulasi-target',
+        targetChannel: 'store',
       },
       {
-        id: 'tgt-master-target',
+        id: 'tgt-master-target-store',
         label: 'Master Target',
         icon: FileBarChart2,
-        children: [
-          {
-            id: 'tgt-master-target-store',
-            label: 'Store',
-            icon: Store,
-            targetMenu: 'master-target',
-            targetChannel: 'store',
-          },
-          {
-            id: 'tgt-master-target-marketplace',
-            label: 'Marketplace',
-            icon: ShoppingBag,
-            targetMenu: 'master-target',
-            targetChannel: 'marketplace',
-          },
-        ],
+        section: 'Target & Pricing',
+        targetMenu: 'master-target',
+        targetChannel: 'store',
       },
     ],
   },
+
+  // 3. CUSTOMER SERVICE (CS — Standalone)
   {
-    id: 'master',
-    title: 'Master',
-    subtitle: 'Monitoring, Sales, Product, Harga, Stok & Kalender',
-    icon: Database,
+    id: 'customer-service',
+    title: 'Customer Service',
+    subtitle: 'Chatbot & Omnichannel, Service Operations',
+    icon: Headphones,
     nodes: [
+      // Section: Chatbot & Omnichannel
       {
-        id: 'mst-monitoring',
-        label: 'Monitoring',
-        icon: CalendarCheck2,
-        targetMenu: 'monitoring-upload',
+        id: 'crm-cs-chatbot-wa',
+        label: 'WhatsApp',
+        icon: MessageCircle,
+        section: 'Chatbot & Omnichannel',
+        sectionBreadcrumb: 'Chatbot',
+        chatbotChannel: 'whatsapp',
       },
       {
-        id: 'mst-sales',
-        label: 'Sales',
-        icon: Database,
-        targetMenu: 'master',
-        masterTab: 'import',
-        masterScope: 'sales',
-        importKind: 'customer-invoices',
+        id: 'crm-cs-chatbot-ig',
+        label: 'Instagram',
+        icon: Instagram,
+        section: 'Chatbot & Omnichannel',
+        sectionBreadcrumb: 'Chatbot',
+        chatbotChannel: 'instagram',
       },
       {
-        id: 'mst-product',
-        label: 'Product',
-        icon: Package,
-        targetMenu: 'master',
-        masterTab: 'produk',
-        masterScope: 'product',
+        id: 'crm-cs-chatbot-fb',
+        label: 'Facebook',
+        icon: Facebook,
+        section: 'Chatbot & Omnichannel',
+        sectionBreadcrumb: 'Chatbot',
+        chatbotChannel: 'facebook',
       },
       {
-        id: 'mst-harga',
-        label: 'Harga',
-        icon: DollarSign,
-        masterDatasetKind: 'master-harga',
+        id: 'crm-cs-chatbot-tt',
+        label: 'TikTok',
+        icon: PlaySquare,
+        section: 'Chatbot & Omnichannel',
+        sectionBreadcrumb: 'Chatbot',
+        chatbotChannel: 'tiktok',
+      },
+      {
+        id: 'crm-cs-chatbot-setting',
+        label: 'Setting',
+        icon: Settings2,
+        section: 'Chatbot & Omnichannel',
+        sectionBreadcrumb: 'Chatbot',
+        isChatbotSettings: true,
+      },
+      // Section: Service Operations
+      {
+        id: 'crm-cs-tickets',
+        label: 'CS Tickets & Escalations',
+        icon: Ticket,
+        section: 'Service Operations',
         placeholderDescription:
-          'Import dan pengelolaan Master Data Harga (HPP, Harga Jual, dan margin per Item Code).',
+          'Antrean tiket komplain pelanggan, eskalasi dari chatbot AI, dan pelacakan penyelesaian CS.',
       },
       {
-        id: 'mst-stok',
-        label: 'Stok',
-        icon: Boxes,
-        targetMenu: 'master',
-        masterTab: 'import',
-        masterScope: 'stok',
-        importKind: 'daily-stock',
-      },
-      {
-        id: 'mst-tag-product',
-        label: 'Tag Product',
-        icon: Tags,
-        targetMenu: 'master-tag-product',
+        id: 'crm-cs-overview',
+        label: 'CS Overview',
+        icon: BarChart3,
+        section: 'Service Operations',
         placeholderDescription:
-          'Role Master Tag Product manual dengan ceklist kondisi Toko/Grosir & DC serta Role of Category Group.',
-      },
-      {
-        id: 'mst-member',
-        label: 'Member',
-        icon: UserCheck,
-        masterDatasetKind: 'master-member',
-        placeholderDescription:
-          'Import dan pengelolaan Master Data Member pelanggan, tier keanggotaan, dan poin.',
-      },
-      {
-        id: 'mst-social-media',
-        label: 'Social Media',
-        icon: Share2,
-        masterDatasetKind: 'master-social-media',
-        placeholderDescription:
-          'Import dan pengelolaan Master Akun kanal media sosial resmi (Meta, TikTok, IG).',
-      },
-      {
-        id: 'mst-event-cs',
-        label: 'Event & CS',
-        icon: Headphones,
-        masterDatasetKind: 'master-event-cs',
-        placeholderDescription:
-          'Import dan pengelolaan Master Event Promosi & kategori layanan CS per outlet.',
-      },
-      {
-        id: 'mst-kalender',
-        label: 'Kalender',
-        icon: CalendarRange,
-        targetMenu: 'master-kalender',
+          'Ringkasan SLA layanan pelanggan, volume interaksi per kanal, dan kepuasan pelanggan secara real-time.',
       },
     ],
   },
+
+  // 4. MARKETPLACE (MP)
   {
     id: 'marketplace',
     title: 'Marketplace',
-    subtitle: 'Simulasi Target, Ads & Report Marketplace',
+    subtitle: 'Planning & Ads (Target Simulation, Master Target & Ads)',
     icon: Store,
     nodes: [
+      // Section: Planning & Ads
       {
-        id: 'mp-simulasi-target',
-        label: 'Simulasi Target',
+        id: 'tgt-simulasi-target-marketplace',
+        label: 'Target Simulation',
         icon: Target,
-        placeholderDescription:
-          'Perencanaan dan simulasi target penjualan kanal marketplace per periode.',
+        section: 'Planning & Ads',
+        targetMenu: 'simulasi-target',
+        targetChannel: 'marketplace',
+      },
+      {
+        id: 'tgt-master-target-marketplace',
+        label: 'Master Target',
+        icon: FileBarChart2,
+        section: 'Planning & Ads',
+        targetMenu: 'master-target',
+        targetChannel: 'marketplace',
       },
       {
         id: 'mp-ads',
         label: 'Ads',
         icon: Radio,
+        section: 'Planning & Ads',
         placeholderDescription:
           'Monitoring biaya iklan marketplace, ROAS, impresi, dan konversi toko online.',
       },
+    ],
+  },
+
+  // 5. REPORT (Analytic & Report — Central Reporting Hub)
+  {
+    id: 'analytic-report',
+    title: 'Report',
+    subtitle: 'Sales & Margin, Promo/Stock/PO, Channel/Event/CS & AI Analytic',
+    icon: BarChart3,
+    nodes: [
+      // Section: Sales & Margin
+      {
+        id: 'ar-sales-perform',
+        label: 'Sales Perform',
+        icon: TrendingUp,
+        section: 'Sales & Margin',
+        targetMenu: 'sales-perform',
+      },
+      {
+        id: 'ar-daily-sales',
+        label: 'Daily Sales',
+        icon: FileBarChart2,
+        section: 'Sales & Margin',
+        targetMenu: 'report-spd-std-apc',
+      },
+      {
+        id: 'ar-gm',
+        label: 'GM%',
+        icon: Percent,
+        section: 'Sales & Margin',
+        targetMenu: 'report-gm',
+      },
+      {
+        id: 'ar-monthly-pptx',
+        label: 'Monthly Report PPTX',
+        icon: Presentation,
+        section: 'Sales & Margin',
+        targetMenu: 'report-monthly-pptx',
+      },
+      // Section: Promo, Stock & PO
+      {
+        id: 'prm-report-promo',
+        label: 'Promo Report',
+        icon: FileSpreadsheet,
+        section: 'Promo, Stock & PO',
+        targetMenu: 'report-promo',
+      },
+      {
+        id: 'ar-inventory',
+        label: 'Inventory Report',
+        icon: Boxes,
+        section: 'Promo, Stock & PO',
+        children: [
+          {
+            id: 'ar-inventory-oos',
+            label: 'OOS',
+            icon: CalendarX,
+            targetMenu: 'report-stok',
+            stockTab: 'oos',
+          },
+          {
+            id: 'ar-inventory-dsi',
+            label: 'DSI',
+            icon: Gauge,
+            targetMenu: 'report-stok',
+            stockTab: 'dsi',
+          },
+          {
+            id: 'ar-inventory-stock',
+            label: 'Stock & Inventory Value',
+            icon: Boxes,
+            targetMenu: 'report-stok',
+            stockTab: 'overview',
+          },
+        ],
+      },
+      {
+        id: 'inv-po-report',
+        label: 'PO Report',
+        icon: FileBarChart2,
+        section: 'Promo, Stock & PO',
+        targetMenu: 'inv-po-report',
+      },
+      // Section: Channel, Event & CS
       {
         id: 'mp-report',
-        label: 'Report',
-        icon: BarChart3,
+        label: 'Marketplace Report',
+        icon: Store,
+        section: 'Channel, Event & CS',
         children: [
           {
             id: 'mp-report-sales',
@@ -512,90 +481,134 @@ export const ERP_MODULES: ErpModuleConfig[] = [
           },
         ],
       },
-    ],
-  },
-  {
-    id: 'analytic-report',
-    title: 'Analitik & Laporan',
-    subtitle: 'Sales Perform, Daily Sales, GM%, Inventory & AI Analytic',
-    icon: BarChart3,
-    nodes: [
       {
-        id: 'ar-sales-perform',
-        label: 'Sales Perform',
-        icon: TrendingUp,
-        targetMenu: 'sales-perform',
-      },
-      {
-        id: 'ar-daily-sales',
-        label: 'Daily Sales',
+        id: 'crm-event-report',
+        label: 'Event & CS Report',
         icon: FileBarChart2,
-        targetMenu: 'report-spd-std-apc',
+        section: 'Channel, Event & CS',
+        placeholderDescription:
+          'Evaluasi hasil penjualan, traffic pengunjung, ROI event, serta laporan performa SLA & layanan CS.',
       },
-      {
-        id: 'ar-gm',
-        label: 'GM%',
-        icon: Percent,
-        targetMenu: 'report-gm',
-      },
-      {
-        id: 'prm-report-promo',
-        label: 'Report Promo',
-        icon: FileSpreadsheet,
-        targetMenu: 'report-promo',
-      },
-      {
-        id: 'ar-inventory',
-        label: 'Inventory',
-        icon: Boxes,
-        children: [
-          {
-            id: 'ar-inventory-oos',
-            label: 'OOS',
-            icon: CalendarX,
-            targetMenu: 'report-stok',
-            stockTab: 'oos',
-          },
-          {
-            id: 'ar-inventory-dsi',
-            label: 'DSI',
-            icon: Gauge,
-            targetMenu: 'report-stok',
-            stockTab: 'dsi',
-          },
-          {
-            id: 'ar-inventory-stock',
-            label: 'Stock dan Nilai Persediaan',
-            icon: Boxes,
-            targetMenu: 'report-stok',
-            stockTab: 'overview',
-          },
-        ],
-      },
-      {
-        id: 'ar-monthly-pptx',
-        label: 'Monthly Report PPTX',
-        icon: Presentation,
-        targetMenu: 'report-monthly-pptx',
-      },
+      // Section: Intelligence
       {
         id: 'ar-ai-analytic',
         label: 'AI Analytic',
         icon: BrainCircuit,
+        section: 'Intelligence',
         targetMenu: 'ai-analisis',
+      },
+    ],
+  },
+
+  // 6. MASTER (Master Data)
+  {
+    id: 'master',
+    title: 'Master',
+    subtitle: 'Data Import & Monitoring, Catalog/Stock/Price, Customer & Calendar',
+    icon: Database,
+    nodes: [
+      // Section: Data Import & Monitoring
+      {
+        id: 'mst-monitoring',
+        label: 'Monitoring',
+        icon: CalendarCheck2,
+        section: 'Data Import & Monitoring',
+        targetMenu: 'monitoring-upload',
+      },
+      {
+        id: 'mst-sales',
+        label: 'Sales',
+        icon: Database,
+        section: 'Data Import & Monitoring',
+        targetMenu: 'master',
+        masterTab: 'import',
+        masterScope: 'sales',
+        importKind: 'customer-invoices',
+      },
+      // Section: Catalog, Stock & Price
+      {
+        id: 'mst-product',
+        label: 'Product',
+        icon: Package,
+        section: 'Catalog, Stock & Price',
+        targetMenu: 'master',
+        masterTab: 'produk',
+        masterScope: 'product',
+      },
+      {
+        id: 'mst-tag-product',
+        label: 'Tag Product',
+        icon: Tags,
+        section: 'Catalog, Stock & Price',
+        targetMenu: 'master-tag-product',
+        placeholderDescription:
+          'Role Master Tag Product manual dengan ceklist kondisi Toko/Grosir & DC serta Role of Category Group.',
+      },
+      {
+        id: 'mst-harga',
+        label: 'Pricing',
+        icon: DollarSign,
+        section: 'Catalog, Stock & Price',
+        masterDatasetKind: 'master-harga',
+        placeholderDescription:
+          'Import dan pengelolaan Master Data Harga (HPP, Harga Jual, dan margin per Item Code).',
+      },
+      {
+        id: 'mst-stok',
+        label: 'Stock',
+        icon: Boxes,
+        section: 'Catalog, Stock & Price',
+        targetMenu: 'master',
+        masterTab: 'import',
+        masterScope: 'stok',
+        importKind: 'daily-stock',
+      },
+      // Section: Customer, Channel & Schedule
+      {
+        id: 'mst-member',
+        label: 'Member',
+        icon: UserCheck,
+        section: 'Customer, Channel & Schedule',
+        masterDatasetKind: 'master-member',
+        placeholderDescription:
+          'Import dan pengelolaan Master Data Member pelanggan, tier keanggotaan, dan poin.',
+      },
+      {
+        id: 'mst-social-media',
+        label: 'Social Media',
+        icon: Share2,
+        section: 'Customer, Channel & Schedule',
+        masterDatasetKind: 'master-social-media',
+        placeholderDescription:
+          'Import dan pengelolaan Master Akun kanal media sosial resmi (Meta, TikTok, IG).',
+      },
+      {
+        id: 'mst-event-cs',
+        label: 'Event & CS',
+        icon: Headphones,
+        section: 'Customer, Channel & Schedule',
+        masterDatasetKind: 'master-event-cs',
+        placeholderDescription:
+          'Import dan pengelolaan Master Event Promosi & kategori layanan CS per outlet.',
+      },
+      {
+        id: 'mst-kalender',
+        label: 'Calendar',
+        icon: CalendarRange,
+        section: 'Customer, Channel & Schedule',
+        targetMenu: 'master-kalender',
       },
     ],
   },
 ];
 
 export const ERP_MODULE_MAP: Record<MainModuleId, ErpModuleConfig> = {
-  inventory: ERP_MODULES[0],
-  marketing: ERP_MODULES[1],
+  marketing: ERP_MODULES[0],
+  merchandising: ERP_MODULES[1],
   'customer-service': ERP_MODULES[2],
-  target: ERP_MODULES[3],
-  master: ERP_MODULES[4],
-  marketplace: ERP_MODULES[5],
-  'analytic-report': ERP_MODULES[6],
+  marketplace: ERP_MODULES[3],
+  'analytic-report': ERP_MODULES[4],
+  master: ERP_MODULES[5],
 };
 
 export function findNavNodeById(moduleId: MainModuleId, nodeId: string | null): ErpNavNode | null {
@@ -818,7 +831,8 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
     'crm-cs-chatbot-tt',
     'crm-cs-chatbot-setting',
   ],
-  'mkt-marketplace-target': ['mp-simulasi-target'],
+  'mkt-marketplace-target': ['tgt-simulasi-target-marketplace'],
+  'mp-simulasi-target': ['tgt-simulasi-target-marketplace'],
   'mkt-marketplace-ads': ['mp-ads'],
   'mkt-marketplace-report-sales': ['mp-report-sales'],
   'mkt-marketplace-report-promo': ['mp-report-promo'],

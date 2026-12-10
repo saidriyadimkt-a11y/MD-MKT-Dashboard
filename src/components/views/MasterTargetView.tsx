@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { canUserImportData } from '../../utils/permissionUtils';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
@@ -448,7 +449,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
     pushToast,
   } = useRetailStore();
 
-  const canImport = currentUser?.permissions.canImport ?? true;
+  const canImport = canUserImportData(currentUser?.permissions);
   const isMarketplace = channel === 'marketplace';
   const channelLabel = isMarketplace ? 'Marketplace' : 'Store';
 

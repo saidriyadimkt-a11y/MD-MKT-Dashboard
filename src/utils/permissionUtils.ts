@@ -1,0 +1,51 @@
+import type { UserAccessMode, UserPermissions } from '../types/retail';
+
+/**
+ * Determine whether a user's permissions represent 'view_only' (Hanya Lihat)
+ * or 'edit' (Edit & Import). Falls back cleanly for legacy permission records
+ * that were saved before `accessMode` existed.
+ */
+export function resolveUserAccessMode(
+  permissions?: Partial<UserPermissions> | null
+): UserAccessMode {
+  if (!permissions) return 'view_only';
+  if (permissions.accessMode === 'view_only') return 'view_only';
+  if (permissions.accessMode === 'edit') {
+    // If explicitly marked 'edit' but every write capability was unchecked, treat as view_only
+    if (
+      !permissions.canEditMaster &&
+      !permissions.canImport &&
+      !permissions.canClearData &&
+      !permissions.canManageUsers
+    ) {
+      return 'view_only';
+    }
+    return 'edit';
+  }
+  return permissions.canEditMaster ||
+    permissions.canImport ||
+    permissions.canClearData ||
+    permissions.canManageUsers
+    ? 'edit'
+    : 'view_only';
+}
+
+export function isViewOnlyPermissions(
+  permissions?: Partial<UserPermissions> | null
+): boolean {
+  return resolveUserAccessMode(permissions) === 'view_only';
+}
+
+export function canUserEditData(
+  permissions?: Partial<UserPermissions> | null
+): boolean {
+  if (!permissions || isViewOnlyPermissions(permissions)) return false;
+  return Boolean(permissions.canEditMaster);
+}
+
+export function canUserImportData(
+  permissions?: Partial<UserPermissions> | null
+): boolean {
+  if (!permissions || isViewOnlyPermissions(permissions)) return false;
+  return Boolean(permissions.canImport);
+}

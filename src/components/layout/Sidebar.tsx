@@ -101,26 +101,45 @@ export const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const renderNavTree = (nodes: ErpNavNode[], depth: 1 | 2 | 3 = 1): React.ReactNode => {
-    return nodes
-      .filter((node) => isNavNodeAllowed(node, allowedSet, allowedNavSet))
-      .map((node) => {
-        const Icon = node.icon;
-        const hasChildren = Boolean(node.children && node.children.length > 0);
-        const isExpanded = expandedIds.has(node.id);
-        const isActive = activeNavId === node.id && activeMenu !== 'seting';
-        const labelText = tNav(node.id, node.label);
+    const visibleNodes = nodes.filter((node) => isNavNodeAllowed(node, allowedSet, allowedNavSet));
+    let lastSection: string | undefined;
 
-        const paddingLeftClass =
-          depth === 1 ? 'pl-4' : depth === 2 ? 'pl-8' : 'pl-11';
+    return visibleNodes.map((node, idx) => {
+      const showSectionHeader =
+        depth === 1 && Boolean(node.section) && node.section !== lastSection;
+      if (depth === 1 && node.section) {
+        lastSection = node.section;
+      }
 
-        if (hasChildren) {
-          const parentBadgeCount =
-            (node.id === 'crm-cs-chatbot' || node.id === 'crm-cs') && !isExpanded
-              ? totalChatbotBadgeCount
-              : 0;
+      const sectionHeaderEl = showSectionHeader ? (
+        <div
+          className={`px-3.5 ${
+            idx === 0 ? 'pt-1' : 'pt-3.5 mt-2 border-t border-[#5A3A22]/60 dark:border-slate-800/80'
+          } pb-1 text-[10px] font-bold uppercase tracking-wider text-[#D4A017]/85 dark:text-slate-400 select-none truncate`}
+        >
+          {node.section}
+        </div>
+      ) : null;
 
-          return (
-            <div key={node.id} className="space-y-0.5">
+      const Icon = node.icon;
+      const hasChildren = Boolean(node.children && node.children.length > 0);
+      const isExpanded = expandedIds.has(node.id);
+      const isActive = activeNavId === node.id && activeMenu !== 'seting';
+      const labelText = tNav(node.id, node.label);
+
+      const paddingLeftClass =
+        depth === 1 ? 'pl-4' : depth === 2 ? 'pl-8' : 'pl-11';
+
+      if (hasChildren) {
+        const parentBadgeCount =
+          (node.id === 'crm-cs-chatbot' || node.id === 'crm-cs') && !isExpanded
+            ? totalChatbotBadgeCount
+            : 0;
+
+        return (
+          <React.Fragment key={node.id}>
+            {sectionHeaderEl}
+            <div className="space-y-0.5">
               <button
                 type="button"
                 onClick={() => handleParentClick(node)}
@@ -167,35 +186,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 </div>
               )}
             </div>
-          );
-        }
+          </React.Fragment>
+        );
+      }
 
-        const isNodePending =
-          clickedNodeId === node.id ||
-          (isNavigating && pendingNavTarget?.nodeId === node.id) ||
-          (isActive &&
-            (suspenseLoadingCount > 0 ||
-              activeLoadingKeys.includes(node.id as MasterSubmenuCacheKey)));
+      const isNodePending =
+        clickedNodeId === node.id ||
+        (isNavigating && pendingNavTarget?.nodeId === node.id) ||
+        (isActive &&
+          (suspenseLoadingCount > 0 ||
+            activeLoadingKeys.includes(node.id as MasterSubmenuCacheKey)));
 
-        const channelBadgeCount = node.chatbotChannel
-          ? channelBadgeCounts[node.chatbotChannel]
-          : 0;
+      const channelBadgeCount = node.chatbotChannel
+        ? channelBadgeCounts[node.chatbotChannel]
+        : 0;
 
-        const iconColorClass = isActive
-          ? 'text-[#F9A602] dark:text-[#1A1200]'
-          : node.chatbotChannel
-            ? node.chatbotChannel === 'whatsapp'
-              ? 'text-emerald-400'
-              : node.chatbotChannel === 'instagram'
-                ? 'text-pink-400'
-                : node.chatbotChannel === 'facebook'
-                  ? 'text-sky-400'
-                  : 'text-cyan-300'
-            : 'text-[#E5D3B3]/80 dark:text-slate-400';
+      const iconColorClass = isActive
+        ? 'text-[#F9A602] dark:text-[#1A1200]'
+        : node.chatbotChannel
+          ? node.chatbotChannel === 'whatsapp'
+            ? 'text-emerald-400'
+            : node.chatbotChannel === 'instagram'
+              ? 'text-pink-400'
+              : node.chatbotChannel === 'facebook'
+                ? 'text-sky-400'
+                : 'text-cyan-300'
+          : 'text-[#E5D3B3]/80 dark:text-slate-400';
 
-        return (
+      return (
+        <React.Fragment key={node.id}>
+          {sectionHeaderEl}
           <button
-            key={node.id}
             type="button"
             onClick={() => handleLeafSelect(node.id)}
             className={`relative w-full flex items-center justify-between gap-2 ${paddingLeftClass} pr-3.5 py-2.5 text-[13px] transition-all duration-150 rounded-xl ${
@@ -234,8 +255,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               )}
             </span>
           </button>
-        );
-      });
+        </React.Fragment>
+      );
+    });
   };
 
   const sidebarContent = (

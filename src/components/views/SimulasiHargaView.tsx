@@ -86,6 +86,7 @@ import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatte
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import { WholesaleSchemeModal } from '../common/WholesaleSchemeModal';
 import { SimulasiHargaTargetGmSection } from './SimulasiHargaTargetGmSection';
+import { canUserEditData, canUserImportData } from '../../utils/permissionUtils';
 import {
   MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
   MasterWholesalePriceStore,
@@ -428,8 +429,9 @@ export const SimulasiHargaView: React.FC = () => {
     ensureTransactionRangesLoaded,
     pushToast,
   } = useRetailStore();
-  const canImport = currentUser?.permissions.canImport ?? true;
-  const canExport = currentUser?.permissions.canExport ?? true;
+  const canImport = canUserImportData(currentUser?.permissions);
+  const canEdit = canUserEditData(currentUser?.permissions);
+  const canExport = currentUser?.permissions.canExport ?? false;
 
   const initialActivePeriod = resolveActiveYearMonth(dateBounds.endISO);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialActivePeriod.month);
@@ -2271,14 +2273,16 @@ export const SimulasiHargaView: React.FC = () => {
               ))}
             </select>
 
-            <button
-              type="button"
-              onClick={handleSave}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Simpan
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={handleSave}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Simpan
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -3354,6 +3358,7 @@ export const SimulasiHargaView: React.FC = () => {
         targetGmTotalPct={data.targetGmTotalPct}
         activeYear={selectedYear}
         activeMonth={selectedMonth}
+        canEdit={canEdit}
         canExport={canExport}
         onChangeRulesLive={(nextRules) => {
           const normalized = normalizeRulesWithMasterRoles(nextRules);

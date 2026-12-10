@@ -36,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { canUserImportData } from '../../utils/permissionUtils';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { useLanguage } from '../../context/LanguageContext';
 import { formatCompactIDR, formatIDR } from '../../utils/formatters';
@@ -123,8 +124,8 @@ export const MarketplaceReportSalesView: React.FC = () => {
   const { currentUser, hijriCalendarMap, pushToast } = useRetailStore();
   const { language } = useLanguage();
   const isEn = language === 'en';
-  const canImport = currentUser?.permissions.canImport ?? true;
-  const canExport = currentUser?.permissions.canExport ?? true;
+  const canImport = canUserImportData(currentUser?.permissions);
+  const canExport = currentUser?.permissions.canExport ?? false;
 
   // Persistent Dataset
   const [dataset, setDataset] = useState<MarketplaceSalesDataset>(() =>

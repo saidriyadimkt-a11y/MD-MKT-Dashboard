@@ -263,11 +263,13 @@ export interface ResolvedHierarchy {
 
 export type BuiltInUserRole = 'super_admin' | 'area_manager' | 'store_supervisor' | 'staff_laporan';
 export type UserRole = string;
+export type UserAccessMode = 'view_only' | 'edit';
 
 export interface UserPermissions {
   allowedMenus: MenuKey[];
   allowedNavIds?: string[]; // Granular leaf submenu IDs from ERP_MODULES + 'seting'
   allowedBranchIds: string[]; // Empty array means access to all branches
+  accessMode?: UserAccessMode; // 'view_only' (Hanya Lihat) | 'edit' (Edit & Import)
   canExport: boolean;
   canImport: boolean;
   canEditMaster: boolean;

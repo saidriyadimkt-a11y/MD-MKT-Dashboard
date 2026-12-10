@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { canUserImportData } from '../../utils/permissionUtils';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
   SingleCalendarRangePicker,
@@ -73,8 +74,8 @@ export const SimulasiPromoView: React.FC = () => {
     isTransactionsPartial,
     ensureTransactionRangesLoaded,
   } = useRetailStore();
-  const canImport = currentUser?.permissions.canImport ?? true;
-  const canExport = currentUser?.permissions.canExport ?? true;
+  const canImport = canUserImportData(currentUser?.permissions);
+  const canExport = currentUser?.permissions.canExport ?? false;
 
   const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);

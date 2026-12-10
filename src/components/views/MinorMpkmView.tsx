@@ -30,6 +30,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { canUserEditData, canUserImportData } from '../../utils/permissionUtils';
 import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { formatIDR } from '../../utils/formatters';
 import { canonicalizeSiteName, isUsahaUtamaBersaudaraAlias } from '../../utils/branchFilter';
@@ -317,8 +318,8 @@ export const MinorMpkmView: React.FC = () => {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [page, setPage] = useState(1);
 
-  const canImport = currentUser?.permissions.canImport ?? true;
-  const canEdit = currentUser?.permissions.canEditMaster ?? true;
+  const canImport = canUserImportData(currentUser?.permissions);
+  const canEdit = canUserEditData(currentUser?.permissions);
 
   const hydrate = useCallback(async () => {
     setIsLoading(true);

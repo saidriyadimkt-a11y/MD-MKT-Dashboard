@@ -9,217 +9,197 @@ export interface ModuleTranslation {
 
 export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, ModuleTranslation>> = {
   id: {
-    inventory: {
-      title: 'Inventori',
-      subtitle: 'Product View, Minor - MPKM & Purchase Order',
-    },
     marketing: {
       title: 'Marketing',
-      subtitle: 'CRM (Digital Marketing & Membership), Event, Program & Promosi',
+      subtitle: 'Promotions & Loyalty, Digital Marketing, Event & Program',
+    },
+    merchandising: {
+      title: 'Merchandising',
+      subtitle: 'Inventory & Stock, Target & Pricing',
     },
     'customer-service': {
       title: 'Customer Service',
-      subtitle: 'Chatbot, Overview & Report, serta Tiket & Eskalasi CS',
+      subtitle: 'Chatbot & Omnichannel, Service Operations',
     },
-    target: {
-      title: 'Target',
-      subtitle: 'Simulasi Harga, Simulasi Target & Master Target',
+    marketplace: {
+      title: 'Marketplace',
+      subtitle: 'Planning & Ads (Target Simulation, Master Target & Ads)',
+    },
+    'analytic-report': {
+      title: 'Report',
+      subtitle: 'Sales & Margin, Promo/Stock/PO, Channel/Event/CS & AI Analytic',
     },
     master: {
       title: 'Master',
-      subtitle: 'Monitoring, Sales, Product, Harga, Stok & Kalender',
-    },
-    marketplace: {
-      title: 'Marketplace',
-      subtitle: 'Simulasi Target, Ads & Report Marketplace',
-    },
-    'analytic-report': {
-      title: 'Analitik & Laporan',
-      subtitle: 'Sales Perform, Daily Sales, GM%, Inventory & AI Analytic',
+      subtitle: 'Data Import & Monitoring, Catalog/Stock/Price, Customer & Calendar',
     },
   },
   en: {
-    inventory: {
-      title: 'Inventory',
-      subtitle: 'Product View, Minor - MPKM & Purchase Order',
-    },
     marketing: {
       title: 'Marketing',
-      subtitle: 'CRM (Digital Marketing & Membership), Event, Program & Promotions',
+      subtitle: 'Promotions & Loyalty, Digital Marketing, Event & Program',
+    },
+    merchandising: {
+      title: 'Merchandising',
+      subtitle: 'Inventory & Stock, Target & Pricing',
     },
     'customer-service': {
       title: 'Customer Service',
-      subtitle: 'Chatbot, Overview & Report, and CS Tickets & Escalations',
-    },
-    target: {
-      title: 'Target',
-      subtitle: 'Price Simulation, Target Simulation & Master Target',
-    },
-    master: {
-      title: 'Master Data',
-      subtitle: 'Monitoring, Sales, Product, Pricing, Stock & Calendar',
+      subtitle: 'Chatbot & Omnichannel, Service Operations',
     },
     marketplace: {
       title: 'Marketplace',
-      subtitle: 'Target Simulation, Ads & Marketplace Reports',
+      subtitle: 'Planning & Ads (Target Simulation, Master Target & Ads)',
     },
     'analytic-report': {
-      title: 'Analytic & Report',
-      subtitle: 'Sales Perform, Daily Sales, GM%, Inventory & AI Analytic',
+      title: 'Report',
+      subtitle: 'Sales & Margin, Promo/Stock/PO, Channel/Event/CS & AI Analytic',
+    },
+    master: {
+      title: 'Master',
+      subtitle: 'Data Import & Monitoring, Catalog/Stock/Price, Customer & Calendar',
     },
   },
 };
 
 export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> = {
   id: {
-    // 1. Inventory
-    'inv-product-view': 'Product View',
-    'inv-mino-pkm': 'Minor - MPKM',
-
-    // 2. Marketing & CRM
-    'mkt-crm': 'CRM',
-    'crm-membership': 'Membership',
-    'crm-member': 'Member',
-    'crm-digital-marketing': 'Digital Marketing',
+    // 1. Marketing
+    'prm-kkp': 'Promo Worksheet (KKP)',
+    'crm-member': 'Membership',
     'crm-dm-meta': 'Meta',
-    'crm-dm-tiktok': 'Tiktok',
-    'crm-dm-google': 'Google',
-    'crm-event': 'Event',
-    'crm-event-proposal': 'Proposal',
-    'crm-event-jadwal': 'Jadwal Event',
-    'crm-event-report': 'Report',
-    'crm-program': 'Program',
-    'crm-program-activity': 'Activity',
-    'crm-program-monitoring': 'Monitoring',
-    'crm-cs': 'Customer Service',
-    'crm-cs-overview': 'Overview & Report',
-    'crm-cs-chatbot': 'Chatbot',
-    'crm-cs-chatbot-wa': 'Whatsapp',
-    'crm-cs-chatbot-ig': 'Instagram',
-    'crm-cs-chatbot-fb': 'Facebook',
-    'crm-cs-chatbot-tt': 'Tiktok',
-    'crm-cs-chatbot-setting': 'Setting',
-    'crm-cs-tickets': 'Tiket & Eskalasi CS',
-
-    // 3. Promosi
-    'mkt-promosi': 'Promosi',
-    'prm-report-promo': 'Report Promo',
-    'prm-kkp': 'Kertas Kerja Promo (KKP)',
-
-    // 4. Target
-    'tgt-simulasi-harga': 'Simulasi Harga',
-    'tgt-target-gm': 'Target GM%',
-    'tgt-simulasi-target': 'Simulasi Target',
-    'tgt-simulasi-target-store': 'Store',
-    'tgt-simulasi-target-marketplace': 'Marketplace',
-    'tgt-master-target': 'Master Target',
-    'tgt-master-target-store': 'Store',
-    'tgt-master-target-marketplace': 'Marketplace',
-
-    // 5. Master
-    'mst-monitoring': 'Monitoring',
-    'mst-sales': 'Sales',
-    'mst-product': 'Product',
-    'mst-harga': 'Harga',
-    'mst-stok': 'Stok',
-    'mst-tag-product': 'Tag Product',
-    'mst-member': 'Member',
-    'mst-social-media': 'Social Media',
-    'mst-event-cs': 'Event & CS',
-    'mst-kalender': 'Kalender',
-
-    // 6. Marketplace
-    'mp-simulasi-target': 'Simulasi Target',
-    'mp-ads': 'Ads',
-    'mp-report': 'Report',
-    'mp-report-sales': 'Sales',
-    'mp-report-promo': 'Promo',
-    'mp-report-ads': 'Ads',
-
-    // 7. Analytic & Report
-    'ar-sales-perform': 'Sales Perform',
-    'ar-daily-sales': 'Daily Sales',
-    'ar-gm': 'GM%',
-    'ar-inventory': 'Inventory',
-    'ar-inventory-oos': 'OOS',
-    'ar-inventory-dsi': 'DSI',
-    'ar-inventory-stock': 'Stock dan Nilai Persediaan',
-    'ar-ai-analytic': 'AI Analytic',
-  },
-  en: {
-    // 1. Inventory
-    'inv-product-view': 'Product View',
-    'inv-mino-pkm': 'Minor - MPKM',
-
-    // 2. Marketing & CRM
-    'mkt-crm': 'CRM',
-    'crm-membership': 'Membership',
-    'crm-member': 'Member',
-    'crm-digital-marketing': 'Digital Marketing',
-    'crm-dm-meta': 'Meta',
-    'crm-dm-tiktok': 'Tiktok',
+    'crm-dm-tiktok': 'TikTok',
     'crm-dm-google': 'Google',
     'crm-event': 'Event',
     'crm-event-proposal': 'Proposal',
     'crm-event-jadwal': 'Event Schedule',
-    'crm-event-report': 'Report',
     'crm-program': 'Program',
     'crm-program-activity': 'Activity',
     'crm-program-monitoring': 'Monitoring',
-    'crm-cs': 'Customer Service',
-    'crm-cs-overview': 'Overview & Report',
-    'crm-cs-chatbot': 'Chatbot',
-    'crm-cs-chatbot-wa': 'Whatsapp',
-    'crm-cs-chatbot-ig': 'Instagram',
-    'crm-cs-chatbot-fb': 'Facebook',
-    'crm-cs-chatbot-tt': 'Tiktok',
-    'crm-cs-chatbot-setting': 'Setting',
-    'crm-cs-tickets': 'CS Tickets & Escalations',
 
-    // 3. Promosi
-    'mkt-promosi': 'Promotions',
-    'prm-report-promo': 'Promo Report',
-    'prm-kkp': 'Promo Worksheet (KKP)',
-
-    // 4. Target
+    // 2. Merchandising
+    'inv-product-view': 'Product View',
+    'inv-mino-pkm': 'Minor - MPKM',
+    'inv-purchase-order': 'Purchase Order',
+    'inv-po-jwp': 'JWP (Jadwal PO)',
+    'inv-po-monitoring': 'Monitoring',
     'tgt-simulasi-harga': 'Price Simulation',
     'tgt-target-gm': 'Target GM%',
-    'tgt-simulasi-target': 'Target Simulation',
-    'tgt-simulasi-target-store': 'Store',
-    'tgt-simulasi-target-marketplace': 'Marketplace',
-    'tgt-master-target': 'Master Target',
-    'tgt-master-target-store': 'Store',
-    'tgt-master-target-marketplace': 'Marketplace',
+    'tgt-simulasi-target-store': 'Target Simulation',
+    'tgt-master-target-store': 'Master Target',
 
-    // 5. Master
+    // 3. Customer Service
+    'crm-cs-chatbot-wa': 'WhatsApp',
+    'crm-cs-chatbot-ig': 'Instagram',
+    'crm-cs-chatbot-fb': 'Facebook',
+    'crm-cs-chatbot-tt': 'TikTok',
+    'crm-cs-chatbot-setting': 'Setting',
+    'crm-cs-tickets': 'CS Tickets & Escalations',
+    'crm-cs-overview': 'CS Overview',
+
+    // 4. Marketplace
+    'tgt-simulasi-target-marketplace': 'Target Simulation',
+    'tgt-master-target-marketplace': 'Master Target',
+    'mp-ads': 'Ads',
+
+    // 5. Report
+    'ar-sales-perform': 'Sales Perform',
+    'ar-daily-sales': 'Daily Sales',
+    'ar-gm': 'GM%',
+    'ar-monthly-pptx': 'Monthly Report PPTX',
+    'prm-report-promo': 'Promo Report',
+    'ar-inventory': 'Inventory Report',
+    'ar-inventory-oos': 'OOS',
+    'ar-inventory-dsi': 'DSI',
+    'ar-inventory-stock': 'Stock & Inventory Value',
+    'inv-po-report': 'PO Report',
+    'mp-report': 'Marketplace Report',
+    'mp-report-sales': 'Sales',
+    'mp-report-promo': 'Promo',
+    'mp-report-ads': 'Ads',
+    'crm-event-report': 'Event & CS Report',
+    'ar-ai-analytic': 'AI Analytic',
+
+    // 6. Master
     'mst-monitoring': 'Monitoring',
     'mst-sales': 'Sales',
     'mst-product': 'Product',
+    'mst-tag-product': 'Tag Product',
     'mst-harga': 'Pricing',
     'mst-stok': 'Stock',
-    'mst-tag-product': 'Tag Product',
     'mst-member': 'Member',
     'mst-social-media': 'Social Media',
     'mst-event-cs': 'Event & CS',
     'mst-kalender': 'Calendar',
+  },
+  en: {
+    // 1. Marketing
+    'prm-kkp': 'Promo Worksheet (KKP)',
+    'crm-member': 'Membership',
+    'crm-dm-meta': 'Meta',
+    'crm-dm-tiktok': 'TikTok',
+    'crm-dm-google': 'Google',
+    'crm-event': 'Event',
+    'crm-event-proposal': 'Proposal',
+    'crm-event-jadwal': 'Event Schedule',
+    'crm-program': 'Program',
+    'crm-program-activity': 'Activity',
+    'crm-program-monitoring': 'Monitoring',
 
-    // 6. Marketplace
-    'mp-simulasi-target': 'Target Simulation',
+    // 2. Merchandising
+    'inv-product-view': 'Product View',
+    'inv-mino-pkm': 'Minor - MPKM',
+    'inv-purchase-order': 'Purchase Order',
+    'inv-po-jwp': 'JWP (Jadwal PO)',
+    'inv-po-monitoring': 'Monitoring',
+    'tgt-simulasi-harga': 'Price Simulation',
+    'tgt-target-gm': 'Target GM%',
+    'tgt-simulasi-target-store': 'Target Simulation',
+    'tgt-master-target-store': 'Master Target',
+
+    // 3. Customer Service
+    'crm-cs-chatbot-wa': 'WhatsApp',
+    'crm-cs-chatbot-ig': 'Instagram',
+    'crm-cs-chatbot-fb': 'Facebook',
+    'crm-cs-chatbot-tt': 'TikTok',
+    'crm-cs-chatbot-setting': 'Setting',
+    'crm-cs-tickets': 'CS Tickets & Escalations',
+    'crm-cs-overview': 'CS Overview',
+
+    // 4. Marketplace
+    'tgt-simulasi-target-marketplace': 'Target Simulation',
+    'tgt-master-target-marketplace': 'Master Target',
     'mp-ads': 'Ads',
-    'mp-report': 'Report',
-    'mp-report-sales': 'Sales',
-    'mp-report-promo': 'Promo',
-    'mp-report-ads': 'Ads',
 
-    // 7. Analytic & Report
+    // 5. Report
     'ar-sales-perform': 'Sales Perform',
     'ar-daily-sales': 'Daily Sales',
     'ar-gm': 'GM%',
-    'ar-inventory': 'Inventory',
+    'ar-monthly-pptx': 'Monthly Report PPTX',
+    'prm-report-promo': 'Promo Report',
+    'ar-inventory': 'Inventory Report',
     'ar-inventory-oos': 'OOS',
     'ar-inventory-dsi': 'DSI',
     'ar-inventory-stock': 'Stock & Inventory Value',
+    'inv-po-report': 'PO Report',
+    'mp-report': 'Marketplace Report',
+    'mp-report-sales': 'Sales',
+    'mp-report-promo': 'Promo',
+    'mp-report-ads': 'Ads',
+    'crm-event-report': 'Event & CS Report',
     'ar-ai-analytic': 'AI Analytic',
+
+    // 6. Master
+    'mst-monitoring': 'Monitoring',
+    'mst-sales': 'Sales',
+    'mst-product': 'Product',
+    'mst-tag-product': 'Tag Product',
+    'mst-harga': 'Pricing',
+    'mst-stok': 'Stock',
+    'mst-member': 'Member',
+    'mst-social-media': 'Social Media',
+    'mst-event-cs': 'Event & CS',
+    'mst-kalender': 'Calendar',
   },
 };
 

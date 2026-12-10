@@ -26,6 +26,11 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import {
+  canUserEditData,
+  canUserImportData,
+  isViewOnlyPermissions,
+} from '../../utils/permissionUtils';
 import { isUsahaUtamaBersaudaraAlias } from '../../utils/branchFilter';
 import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { formatIDR, formatPercent } from '../../utils/formatters';
@@ -148,11 +153,12 @@ function getLatestDailyVal(
 export const MarketplaceSimulasiTargetView: React.FC = () => {
   const { products, branches, dailyStockSnapshots, dateBounds, currentUser, pushToast } =
     useRetailStore();
-  const canExport = currentUser?.permissions.canExport ?? true;
-  const canImport = currentUser?.permissions.canImport ?? true;
-  const canEdit = currentUser?.permissions.canEditMaster ?? true;
+  const canExport = currentUser?.permissions.canExport ?? false;
+  const canImport = canUserImportData(currentUser?.permissions);
+  const canEdit = canUserEditData(currentUser?.permissions);
   const canDeleteData =
-    currentUser?.role === 'super_admin' || Boolean(currentUser?.permissions.canClearData);
+    !isViewOnlyPermissions(currentUser?.permissions) &&
+    (currentUser?.role === 'super_admin' || Boolean(currentUser?.permissions.canClearData));
 
   const initialPeriod = useMemo(
     () => resolveActiveYearMonth(dateBounds.endISO),

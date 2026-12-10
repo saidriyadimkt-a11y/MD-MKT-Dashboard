@@ -20,7 +20,9 @@ import {
   MessageCircle,
   CheckCircle2,
   CloudUpload,
+  Eye,
 } from 'lucide-react';
+import { isViewOnlyPermissions } from '../../utils/permissionUtils';
 import {
   encodeSelectedBranchIds,
   formatBranchSelectionLabel,
@@ -293,6 +295,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick: () => openModule(activeModule),
         },
       ];
+      if (activeTrail.length === 1) {
+        const secLabel = activeTrail[0].sectionBreadcrumb || activeTrail[0].section;
+        if (secLabel) {
+          items.push({
+            key: `sec-${activeModule}-${secLabel}`,
+            label: secLabel,
+            onClick: () => openModule(activeModule),
+          });
+        }
+      }
       for (const tr of activeTrail) {
         items.push({
           key: `nav-${tr.id}`,
@@ -367,21 +379,42 @@ export const TopBar: React.FC<TopBarProps> = ({
     nodes: ErpNavNode[],
     depth: 1 | 2 | 3 = 1
   ): React.ReactNode => {
-    return nodes
-      .filter((node) => isNavNodeAllowed(node, allowedMenuSet, effectiveAllowedNavSet))
-      .map((node) => {
-        const Icon = node.icon;
-        const hasChildren = Boolean(node.children && node.children.length > 0);
-        const expandKey = `node:${moduleId}:${node.id}`;
-        const isExpanded = switcherExpandedIds.has(expandKey);
-        const isActiveLeaf = !hasChildren && !isLauncher && activeModule === moduleId && activeNavId === node.id;
-        const label = tNav(node.id, node.label);
+    const visibleNodes = nodes.filter((node) =>
+      isNavNodeAllowed(node, allowedMenuSet, effectiveAllowedNavSet)
+    );
+    let lastSection: string | undefined;
 
-        const padClass = depth === 1 ? 'pl-9' : depth === 2 ? 'pl-13' : 'pl-16';
+    return visibleNodes.map((node, idx) => {
+      const Icon = node.icon;
+      const hasChildren = Boolean(node.children && node.children.length > 0);
+      const expandKey = `node:${moduleId}:${node.id}`;
+      const isExpanded = switcherExpandedIds.has(expandKey);
+      const isActiveLeaf =
+        !hasChildren && !isLauncher && activeModule === moduleId && activeNavId === node.id;
+      const label = tNav(node.id, node.label);
 
-        if (hasChildren && node.children) {
-          return (
-            <div key={node.id} className="space-y-0.5">
+      const padClass = depth === 1 ? 'pl-9' : depth === 2 ? 'pl-13' : 'pl-16';
+      const showSectionHeading =
+        depth === 1 && Boolean(node.section) && node.section !== lastSection;
+      if (depth === 1 && node.section) {
+        lastSection = node.section;
+      }
+
+      const sectionEl = showSectionHeading ? (
+        <div
+          className={`pl-9 pr-3 ${
+            idx > 0 ? 'mt-2 pt-1.5 border-t border-[#ECE4D3] dark:border-slate-800/80' : 'mt-1'
+          } pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#9A7B4F] dark:text-slate-500 select-none`}
+        >
+          {node.section}
+        </div>
+      ) : null;
+
+      if (hasChildren && node.children) {
+        return (
+          <React.Fragment key={node.id}>
+            {sectionEl}
+            <div className="space-y-0.5">
               <button
                 type="button"
                 onClick={() => toggleSwitcherKey(expandKey)}
@@ -408,12 +441,14 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
               )}
             </div>
-          );
-        }
+          </React.Fragment>
+        );
+      }
 
-        return (
+      return (
+        <React.Fragment key={node.id}>
+          {sectionEl}
           <button
-            key={node.id}
             type="button"
             onClick={() => {
               setLauncherSwitcherOpen(false);
@@ -434,8 +469,9 @@ export const TopBar: React.FC<TopBarProps> = ({
             />
             <span className="truncate">{label}</span>
           </button>
-        );
-      });
+        </React.Fragment>
+      );
+    });
   };
 
   return (
@@ -984,6 +1020,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <Settings className="w-4 h-4" />
             </button>
+          )}
+
+          {/* Compact Read-Only Indicator for View-Only Accounts */}
+          {currentUser && isViewOnlyPermissions(currentUser.permissions) && (
+            <span
+              title="Akun Anda berstatus Hanya Lihat (View Only) — tidak dapat edit atau import data"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100/90 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 text-[11px] font-bold text-amber-900 dark:text-amber-300 whitespace-nowrap shrink-0"
+            >
+              <Eye className="w-3 h-3" />
+              <span>Hanya Lihat</span>
+            </span>
           )}
 
           {/* User Login Info + Logout Dropdown (User Info lives exclusively in Top Header) */}

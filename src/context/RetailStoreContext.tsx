@@ -74,6 +74,7 @@ import {
   resolveProductDailyCost,
 } from '../utils/gmMetrics';
 import { idbDelete, idbGet, idbSet, loadDatasetFromIDBOrMigrate } from '../utils/indexedDb';
+import { isViewOnlyPermissions, resolveUserAccessMode } from '../utils/permissionUtils';
 import { syncTxAggregatedDailyPerf } from '../utils/preAggregate';
 import {
   buildCanonicalDailyPerfRecords,
@@ -874,15 +875,28 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         cleaned.push('sales-perform');
       }
     }
+    const explicitViewOnly = safe.accessMode === 'view_only';
+    const canImport = explicitViewOnly ? false : Boolean(safe.canImport);
+    const canEditMaster = explicitViewOnly ? false : Boolean(safe.canEditMaster);
+    const canClearData = explicitViewOnly ? false : Boolean(safe.canClearData);
+    const canManageUsers = explicitViewOnly ? false : Boolean(safe.canManageUsers);
+    const accessMode = resolveUserAccessMode({
+      accessMode: safe.accessMode,
+      canImport,
+      canEditMaster,
+      canClearData,
+      canManageUsers,
+    });
     return {
       allowedMenus: Array.from(new Set(cleaned)),
       ...(navIds !== undefined ? { allowedNavIds: effectiveNavIds } : {}),
       allowedBranchIds: Array.isArray(safe.allowedBranchIds) ? safe.allowedBranchIds : [],
+      accessMode,
       canExport: Boolean(safe.canExport),
-      canImport: Boolean(safe.canImport),
-      canEditMaster: Boolean(safe.canEditMaster),
-      canClearData: Boolean(safe.canClearData),
-      canManageUsers: Boolean(safe.canManageUsers),
+      canImport,
+      canEditMaster,
+      canClearData,
+      canManageUsers,
     };
   };
 
@@ -1220,6 +1234,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const schedulePgDatasetSync = useCallback(
     (key: string, data: unknown, immediate = false, explicitReplace = false) => {
       if (!dbConnected || !authUser) return;
+      if (isViewOnlyPermissions(authUser.permissions)) return;
       // Never allow a partial in-memory transactions slice or partial product daily-price slice to accidentally full-replace PostgreSQL
       if (key === 'transactions' && transactionsMetaRef.current.isPartial && !explicitReplace) {
         return;
@@ -1261,6 +1276,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       // Always stamp reference guard immediately so React's useEffect([dataset]) will NOT echo a full-table replace
       lastPgSyncedValueRef.current[key] = fullStateRef;
       if (!dbConnected || !authUser) return;
+      if (isViewOnlyPermissions(authUser.permissions)) return;
       if (deltaItems.length === 0 && !deleteScope?.dates?.length) return;
       const existingTimer = pgSyncTimersRef.current[key];
       if (existingTimer) {

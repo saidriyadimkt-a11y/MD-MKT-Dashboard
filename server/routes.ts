@@ -41,6 +41,7 @@ import {
   normalizeIdentifier,
   recordLoginFailure,
   requireManageUsers,
+  requireWriteAccess,
   setSessionCookie,
   signSessionToken,
   toPublicUser,
@@ -184,6 +185,13 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Partial<UserPermissions>;
   const hasNavIds = Array.isArray(p.allowedNavIds);
+  const explicitViewOnly = p.accessMode === 'view_only';
+  const canImport = explicitViewOnly ? false : Boolean(p.canImport);
+  const canEditMaster = explicitViewOnly ? false : Boolean(p.canEditMaster);
+  const canClearData = explicitViewOnly ? false : Boolean(p.canClearData);
+  const canManageUsers = explicitViewOnly ? false : Boolean(p.canManageUsers);
+  const hasAnyWrite = canImport || canEditMaster || canClearData || canManageUsers;
+  const accessMode = explicitViewOnly || !hasAnyWrite ? 'view_only' : 'edit';
   return {
     allowedMenus: Array.isArray(p.allowedMenus)
       ? p.allowedMenus
@@ -192,11 +200,12 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
         : ['sales-perform'],
     ...(hasNavIds ? { allowedNavIds: Array.from(new Set(p.allowedNavIds)) } : {}),
     allowedBranchIds: Array.isArray(p.allowedBranchIds) ? p.allowedBranchIds : [],
+    accessMode,
     canExport: Boolean(p.canExport),
-    canImport: Boolean(p.canImport),
-    canEditMaster: Boolean(p.canEditMaster),
-    canClearData: Boolean(p.canClearData),
-    canManageUsers: Boolean(p.canManageUsers),
+    canImport,
+    canEditMaster,
+    canClearData,
+    canManageUsers,
   };
 }
 
@@ -1898,7 +1907,7 @@ export function registerApiRoutes(app: Express): void {
   });
 
   // 5c. Targeted Period Deletion directly in PostgreSQL (safe even when frontend only holds partial window)
-  app.post('/api/workspace/transactions/delete-period', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/workspace/transactions/delete-period', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     if (!req.authUser?.permissions?.canClearData && !req.authUser?.permissions?.canEditMaster) {
       return res.status(403).json({ error: 'Anda tidak memiliki hak akses menghapus data periode.' });
     }
@@ -2205,7 +2214,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/workspace/reset', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/workspace/reset', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     if (!req.authUser?.permissions?.canClearData) {
       return res.status(403).json({ error: 'Anda tidak memiliki hak akses untuk mereset data.' });
     }
@@ -2248,7 +2257,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.post('/api/workspace/clear', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/workspace/clear', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     if (!req.authUser?.permissions?.canClearData) {
       return res.status(403).json({ error: 'Anda tidak memiliki hak akses untuk mengosongkan data.' });
     }
@@ -2451,7 +2460,7 @@ export function registerApiRoutes(app: Express): void {
     }
   };
 
-  app.put('/api/workspace/dataset/:key/chunk', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/workspace/dataset/:key/chunk', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     try {
       const key = String(req.params.key || '');
       if (!ALLOWED_WORKSPACE_DATASET_KEYS.has(key)) {
@@ -2586,7 +2595,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/workspace/dataset/:key', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/workspace/dataset/:key', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     try {
       const key = String(req.params.key || '');
       if (!ALLOWED_WORKSPACE_DATASET_KEYS.has(key)) {
@@ -2684,7 +2693,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/master-datasets/:kind', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/master-datasets/:kind', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const kind = String(req.params.kind || '');
     if (!VALID_MASTER_KINDS.has(kind)) {
       return res.status(400).json({ error: 'Jenis master dataset tidak valid.' });
@@ -2724,7 +2733,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.delete('/api/master-datasets/:kind', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/master-datasets/:kind', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const kind = String(req.params.kind || '');
     if (!VALID_MASTER_KINDS.has(kind)) {
       return res.status(400).json({ error: 'Jenis master dataset tidak valid.' });
@@ -2807,7 +2816,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/simulasi/:type/periods/:periodKey', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/simulasi/:type/periods/:periodKey', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const type = String(req.params.type || '');
     const periodKey = String(req.params.periodKey || '');
     const table = SIM_TABLE_MAP[type];
@@ -2961,7 +2970,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/reports/config/:key', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/reports/config/:key', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const key = String(req.params.key || '');
     if (!ALLOWED_REPORT_CONFIG_KEYS.has(key)) {
       return res.status(400).json({ error: 'Kunci konfigurasi report tidak valid.' });
@@ -2988,7 +2997,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.delete('/api/reports/config/:key', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/reports/config/:key', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const key = String(req.params.key || '');
     if (!ALLOWED_REPORT_CONFIG_KEYS.has(key)) {
       return res.status(400).json({ error: 'Kunci konfigurasi report tidak valid.' });
@@ -3348,7 +3357,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/backup/auto-config', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.put('/api/backup/auto-config', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const perms = req.authUser?.permissions;
     if (!perms?.canExport && !perms?.canEditMaster && !perms?.canManageUsers) {
       return res.status(403).json({
@@ -3796,7 +3805,7 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.delete('/api/backup/local/:fileName', requireAuth, async (req: AuthenticatedRequest, res) => {
+  app.delete('/api/backup/local/:fileName', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
     const perms = req.authUser?.permissions;
     if (!perms?.canClearData && !perms?.canEditMaster && !perms?.canManageUsers) {
       return res.status(403).json({ error: 'Anda tidak memiliki hak akses menghapus file backup.' });

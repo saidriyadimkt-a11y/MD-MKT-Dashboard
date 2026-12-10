@@ -35,9 +35,11 @@ import {
 import {
   AppUserAccount,
   RoleTemplate,
+  UserAccessMode,
   UserPermissions,
   UserRole,
 } from '../../types/retail';
+import { resolveUserAccessMode } from '../../utils/permissionUtils';
 import {
   MenuPermissionTree,
   summarizeNavPermissions,
@@ -55,12 +57,49 @@ const DEFAULT_NEW_PERMISSIONS: UserPermissions = {
     'crm-member',
   ],
   allowedBranchIds: [],
+  accessMode: 'view_only',
   canExport: true,
   canImport: false,
   canEditMaster: false,
   canClearData: false,
   canManageUsers: false,
 };
+
+function applyAccessModeToPermissions(
+  prev: UserPermissions,
+  mode: UserAccessMode
+): UserPermissions {
+  if (mode === 'view_only') {
+    return {
+      ...prev,
+      accessMode: 'view_only',
+      canImport: false,
+      canEditMaster: false,
+      canClearData: false,
+      canManageUsers: false,
+    };
+  }
+  return {
+    ...prev,
+    accessMode: 'edit',
+    canImport: true,
+    canEditMaster: true,
+  };
+}
+
+function toggleFeaturePermission(
+  prev: UserPermissions,
+  key: 'canExport' | 'canImport' | 'canEditMaster' | 'canClearData' | 'canManageUsers',
+  checked: boolean
+): UserPermissions {
+  const next: UserPermissions = { ...prev, [key]: checked };
+  const hasAnyWrite =
+    next.canImport || next.canEditMaster || next.canClearData || next.canManageUsers;
+  return {
+    ...next,
+    accessMode: hasAnyWrite ? 'edit' : 'view_only',
+  };
+}
 
 export const SetingView: React.FC = () => {
   const {
@@ -224,6 +263,7 @@ export const SetingView: React.FC = () => {
       allowedMenus: [...u.permissions.allowedMenus],
       allowedNavIds: navIds,
       allowedBranchIds: [...u.permissions.allowedBranchIds],
+      accessMode: resolveUserAccessMode(u.permissions),
       canExport: u.permissions.canExport,
       canImport: u.permissions.canImport,
       canEditMaster: u.permissions.canEditMaster,
@@ -244,6 +284,7 @@ export const SetingView: React.FC = () => {
       allowedMenus: deriveAllowedMenusFromNavIds(navIds),
       allowedNavIds: navIds,
       allowedBranchIds: [...template.permissions.allowedBranchIds],
+      accessMode: resolveUserAccessMode(template.permissions),
       canExport: template.permissions.canExport,
       canImport: template.permissions.canImport,
       canEditMaster: template.permissions.canEditMaster,
@@ -351,6 +392,7 @@ export const SetingView: React.FC = () => {
       allowedMenus: [...role.permissions.allowedMenus],
       allowedNavIds: navIds,
       allowedBranchIds: [...role.permissions.allowedBranchIds],
+      accessMode: resolveUserAccessMode(role.permissions),
       canExport: role.permissions.canExport,
       canImport: role.permissions.canImport,
       canEditMaster: role.permissions.canEditMaster,
@@ -482,10 +524,28 @@ export const SetingView: React.FC = () => {
     const list: string[] = [];
     if (p.canExport) list.push('Ekspor');
     if (p.canImport) list.push('Import');
-    if (p.canEditMaster) list.push('Edit Master');
+    if (p.canEditMaster) list.push('Edit');
     if (p.canClearData) list.push('Hapus Data');
     if (p.canManageUsers) list.push('Kelola User');
-    return list.length > 0 ? list.join(' · ') : 'Lihat Saja';
+    return list.length > 0 ? list.join(' · ') : 'Hanya Lihat';
+  };
+
+  const renderAccessModeBadge = (p: UserPermissions) => {
+    const mode = resolveUserAccessMode(p);
+    if (mode === 'view_only') {
+      return (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800">
+          <Eye className="w-3 h-3" />
+          <span>Hanya Lihat</span>
+        </span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800">
+        <Pencil className="w-3 h-3" />
+        <span>Edit &amp; Import</span>
+      </span>
+    );
   };
 
   const selfNavSummary = useMemo(
@@ -684,8 +744,9 @@ export const SetingView: React.FC = () => {
                           <td className="py-3 px-3 text-xs text-slate-700 dark:text-slate-300 max-w-[160px] truncate">
                             {summarizeBranchAccess(u.permissions.allowedBranchIds)}
                           </td>
-                          <td className="py-3 px-3 text-[11px] text-[#7A6A22] dark:text-slate-400 max-w-[200px]">
-                            {summarizeFeaturePermissions(u.permissions)}
+                          <td className="py-3 px-3 text-[11px] text-[#7A6A22] dark:text-slate-400 max-w-[220px]">
+                            <div className="mb-1">{renderAccessModeBadge(u.permissions)}</div>
+                            <div className="truncate">{summarizeFeaturePermissions(u.permissions)}</div>
                           </td>
                           <td className="py-3 px-3 whitespace-nowrap">
                             <button
@@ -948,8 +1009,9 @@ export const SetingView: React.FC = () => {
                       <td className="py-3 px-3 text-xs text-slate-700 dark:text-slate-300 max-w-[160px] truncate">
                         {summarizeBranchAccess(role.permissions.allowedBranchIds)}
                       </td>
-                      <td className="py-3 px-3 text-[11px] text-[#7A6A22] dark:text-slate-400 max-w-[200px]">
-                        {summarizeFeaturePermissions(role.permissions)}
+                      <td className="py-3 px-3 text-[11px] text-[#7A6A22] dark:text-slate-400 max-w-[220px]">
+                        <div className="mb-1">{renderAccessModeBadge(role.permissions)}</div>
+                        <div className="truncate">{summarizeFeaturePermissions(role.permissions)}</div>
                       </td>
                       <td className="py-3 px-3 text-right font-mono-num text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 whitespace-nowrap">
                         {userCount} user
@@ -1353,42 +1415,123 @@ export const SetingView: React.FC = () => {
               )}
             </div>
 
-            {/* 3. Action / Feature Permissions */}
-            <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800 space-y-2.5">
+            {/* 3. Mode Akses (Hanya Lihat vs Edit & Import) + Action / Feature Permissions */}
+            <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800 space-y-3">
               <div className="text-xs font-bold text-[#5C4E0E] dark:text-slate-100">
-                3. Izin Fitur &amp; Pengelolaan Data
+                3. Mode Hak Akses &amp; Izin Fitur
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {(() => {
+                  const activeMode = resolveUserAccessMode(formPermissions);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormPermissions((prev) =>
+                            applyAccessModeToPermissions(prev, 'view_only')
+                          )
+                        }
+                        className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          activeMode === 'view_only'
+                            ? 'border-amber-400 bg-amber-50/90 text-amber-900 dark:border-amber-500 dark:bg-amber-950/45 dark:text-amber-200 ring-1 ring-amber-400/50'
+                            : 'border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800/50 text-[#5C4E0E] dark:text-slate-300 hover:bg-[#FDF9EC] dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="w-8 h-8 rounded-lg bg-amber-100/90 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                          <Eye className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Hanya Lihat (View Only)</div>
+                          <div className="text-[11px] opacity-80 truncate">
+                            Tidak bisa edit, simpan, atau import data
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormPermissions((prev) => applyAccessModeToPermissions(prev, 'edit'))
+                        }
+                        className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          activeMode === 'edit'
+                            ? 'border-emerald-500 bg-emerald-50/90 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/45 dark:text-emerald-200 ring-1 ring-emerald-500/40'
+                            : 'border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800/50 text-[#5C4E0E] dark:text-slate-300 hover:bg-[#FDF9EC] dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="w-8 h-8 rounded-lg bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                          <Pencil className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Edit &amp; Import</div>
+                          <div className="text-[11px] opacity-80 truncate">
+                            Bisa ubah data, simpan simulasi &amp; import Excel
+                          </div>
+                        </div>
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 {(
                   [
-                    { key: 'canExport' as const, label: 'Ekspor Excel/CSV & Cetak Laporan PDF' },
-                    { key: 'canImport' as const, label: 'Import File Excel / CSV (Master)' },
+                    {
+                      key: 'canExport' as const,
+                      label: 'Ekspor Excel/CSV & Cetak Laporan PDF',
+                      isWrite: false,
+                    },
+                    {
+                      key: 'canImport' as const,
+                      label: 'Import File Excel / CSV (Master & Simulasi)',
+                      isWrite: true,
+                    },
                     {
                       key: 'canEditMaster' as const,
-                      label: 'Tambah/Edit Produk, Toko, Target & Restok',
+                      label: 'Edit, Tambah, Simpan & Posting Data',
+                      isWrite: true,
                     },
-                    { key: 'canClearData' as const, label: 'Hapus Data Tabel / Reset Data' },
-                    { key: 'canManageUsers' as const, label: 'Kelola Akun User & Master Role' },
+                    {
+                      key: 'canClearData' as const,
+                      label: 'Hapus Data Tabel / Reset Data',
+                      isWrite: true,
+                    },
+                    {
+                      key: 'canManageUsers' as const,
+                      label: 'Kelola Akun User & Master Role',
+                      isWrite: true,
+                    },
                   ]
-                ).map((perm) => (
-                  <label
-                    key={perm.key}
-                    className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 cursor-pointer hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={formPermissions[perm.key]}
-                      onChange={(e) =>
-                        setFormPermissions((prev) => ({
-                          ...prev,
-                          [perm.key]: e.target.checked,
-                        }))
-                      }
-                      className="w-4 h-4 rounded border-[#C9C09D] text-[#7A6A22] dark:text-[#F9A602] focus:ring-[#7A6A22]"
-                    />
-                    <span>{perm.label}</span>
-                  </label>
-                ))}
+                ).map((perm) => {
+                  const lockedByViewOnly =
+                    perm.isWrite && resolveUserAccessMode(formPermissions) === 'view_only';
+                  return (
+                    <label
+                      key={perm.key}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 ${
+                        lockedByViewOnly
+                          ? 'opacity-50 cursor-not-allowed bg-slate-50 dark:bg-slate-900/40'
+                          : 'cursor-pointer hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={lockedByViewOnly}
+                        checked={formPermissions[perm.key]}
+                        onChange={(e) =>
+                          setFormPermissions((prev) =>
+                            toggleFeaturePermission(prev, perm.key, e.target.checked)
+                          )
+                        }
+                        className="w-4 h-4 rounded border-[#C9C09D] text-[#7A6A22] dark:text-[#F9A602] focus:ring-[#7A6A22]"
+                      />
+                      <span>{perm.label}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
 
@@ -1558,42 +1701,125 @@ export const SetingView: React.FC = () => {
               )}
             </div>
 
-            {/* 3. Action / Feature Permissions */}
-            <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800 space-y-2.5">
+            {/* 3. Mode Akses (Hanya Lihat vs Edit & Import) + Action / Feature Permissions */}
+            <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800 space-y-3">
               <div className="text-xs font-bold text-[#5C4E0E] dark:text-slate-100">
-                3. Izin Fitur &amp; Pengelolaan Data Default
+                3. Mode Hak Akses &amp; Izin Fitur Default
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {(() => {
+                  const activeMode = resolveUserAccessMode(rolePermissionsInput);
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRolePermissionsInput((prev) =>
+                            applyAccessModeToPermissions(prev, 'view_only')
+                          )
+                        }
+                        className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          activeMode === 'view_only'
+                            ? 'border-amber-400 bg-amber-50/90 text-amber-900 dark:border-amber-500 dark:bg-amber-950/45 dark:text-amber-200 ring-1 ring-amber-400/50'
+                            : 'border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800/50 text-[#5C4E0E] dark:text-slate-300 hover:bg-[#FDF9EC] dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="w-8 h-8 rounded-lg bg-amber-100/90 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0">
+                          <Eye className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Hanya Lihat (View Only)</div>
+                          <div className="text-[11px] opacity-80 truncate">
+                            Tidak bisa edit, simpan, atau import data
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRolePermissionsInput((prev) =>
+                            applyAccessModeToPermissions(prev, 'edit')
+                          )
+                        }
+                        className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border text-left transition-colors cursor-pointer ${
+                          activeMode === 'edit'
+                            ? 'border-emerald-500 bg-emerald-50/90 text-emerald-900 dark:border-emerald-500 dark:bg-emerald-950/45 dark:text-emerald-200 ring-1 ring-emerald-500/40'
+                            : 'border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800/50 text-[#5C4E0E] dark:text-slate-300 hover:bg-[#FDF9EC] dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <div className="w-8 h-8 rounded-lg bg-emerald-100/90 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
+                          <Pencil className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Edit &amp; Import</div>
+                          <div className="text-[11px] opacity-80 truncate">
+                            Bisa ubah data, simpan simulasi &amp; import Excel
+                          </div>
+                        </div>
+                      </button>
+                    </>
+                  );
+                })()}
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                 {(
                   [
-                    { key: 'canExport' as const, label: 'Ekspor Excel/CSV & Cetak Laporan PDF' },
-                    { key: 'canImport' as const, label: 'Import File Excel / CSV (Master)' },
+                    {
+                      key: 'canExport' as const,
+                      label: 'Ekspor Excel/CSV & Cetak Laporan PDF',
+                      isWrite: false,
+                    },
+                    {
+                      key: 'canImport' as const,
+                      label: 'Import File Excel / CSV (Master & Simulasi)',
+                      isWrite: true,
+                    },
                     {
                       key: 'canEditMaster' as const,
-                      label: 'Tambah/Edit Produk, Outlet, Target & Restok',
+                      label: 'Edit, Tambah, Simpan & Posting Data',
+                      isWrite: true,
                     },
-                    { key: 'canClearData' as const, label: 'Hapus Data Tabel / Reset Data' },
-                    { key: 'canManageUsers' as const, label: 'Kelola Akun User & Master Role' },
+                    {
+                      key: 'canClearData' as const,
+                      label: 'Hapus Data Tabel / Reset Data',
+                      isWrite: true,
+                    },
+                    {
+                      key: 'canManageUsers' as const,
+                      label: 'Kelola Akun User & Master Role',
+                      isWrite: true,
+                    },
                   ]
-                ).map((perm) => (
-                  <label
-                    key={perm.key}
-                    className="flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 cursor-pointer hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={rolePermissionsInput[perm.key]}
-                      onChange={(e) =>
-                        setRolePermissionsInput((prev) => ({
-                          ...prev,
-                          [perm.key]: e.target.checked,
-                        }))
-                      }
-                      className="w-4 h-4 rounded border-[#C9C09D] text-[#7A6A22] dark:text-[#F9A602] focus:ring-[#7A6A22]"
-                    />
-                    <span>{perm.label}</span>
-                  </label>
-                ))}
+                ).map((perm) => {
+                  const lockedByViewOnly =
+                    perm.isWrite && resolveUserAccessMode(rolePermissionsInput) === 'view_only';
+                  return (
+                    <label
+                      key={perm.key}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 ${
+                        lockedByViewOnly
+                          ? 'opacity-50 cursor-not-allowed bg-slate-50 dark:bg-slate-900/40'
+                          : 'cursor-pointer hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        disabled={lockedByViewOnly}
+                        checked={rolePermissionsInput[perm.key]}
+                        onChange={(e) =>
+                          setRolePermissionsInput((prev) =>
+                            toggleFeaturePermission(prev, perm.key, e.target.checked)
+                          )
+                        }
+                        className="w-4 h-4 rounded border-[#C9C09D] text-[#7A6A22] dark:text-[#F9A602] focus:ring-[#7A6A22]"
+                      />
+                      <span>{perm.label}</span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
 

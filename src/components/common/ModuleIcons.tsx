@@ -36,17 +36,20 @@ export const ModuleLauncherIcon: React.FC<{
   className?: string;
 }> = ({ moduleId, className = 'w-20 h-20' }) => {
   switch (moduleId) {
-    case 'inventory':
+    case 'merchandising':
       return (
         <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">
           <ellipse cx="44" cy="73" rx="28" ry="5" fill="#3B2314" opacity="0.14" />
-          {/* Stacked warm amber/emerald inventory crates */}
+          {/* Stacked warm amber/emerald inventory crates + pricing target emblem */}
           <rect x="16" y="42" width="26" height="26" rx="5" fill="#D97706" />
           <rect x="24" y="42" width="10" height="8" rx="1.5" fill="#FDE68A" />
           <rect x="46" y="42" width="26" height="26" rx="5" fill="#0F766E" />
           <rect x="54" y="42" width="10" height="8" rx="1.5" fill="#99F6E4" />
           <rect x="31" y="16" width="26" height="26" rx="5" fill="#D4A017" />
           <rect x="39" y="16" width="10" height="8" rx="1.5" fill="#FEF3C7" />
+          <circle cx="66" cy="22" r="10" fill="#DC2626" />
+          <circle cx="66" cy="22" r="6" fill="#FFFFFF" />
+          <circle cx="66" cy="22" r="2.8" fill="#FBBF24" />
           <path d="M22 61H32M52 61H62" stroke="#FFFFFF" strokeWidth="2.4" strokeLinecap="round" opacity="0.7" />
         </svg>
       );
@@ -105,22 +108,6 @@ export const ModuleLauncherIcon: React.FC<{
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-        </svg>
-      );
-
-    case 'target':
-      return (
-        <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">
-          <ellipse cx="44" cy="73" rx="26" ry="5" fill="#3B2314" opacity="0.14" />
-          {/* Bullseye Target + Golden Arrow */}
-          <circle cx="42" cy="44" r="27" fill="#DC2626" />
-          <circle cx="42" cy="44" r="19" fill="#FFFFFF" />
-          <circle cx="42" cy="44" r="12" fill="#EF4444" />
-          <circle cx="42" cy="44" r="5.5" fill="#FBBF24" />
-          {/* Dart Arrow */}
-          <path d="M44 42L68 18" stroke="#3B2314" strokeWidth="4" strokeLinecap="round" />
-          <path d="M62 14L72 14L72 24L66 20L62 14Z" fill="#D4A017" />
-          <path d="M41 45L45 36L51 42L41 45Z" fill="#1E293B" />
         </svg>
       );
 

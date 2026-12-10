@@ -58,6 +58,14 @@ export const ModulePlaceholderView: React.FC<ModulePlaceholderViewProps> = ({
 
           <div className="text-xs font-medium text-[#7A6A22] dark:text-slate-400">
             <span>{modText.title}</span>
+            {trail.length === 1 && (trail[0].sectionBreadcrumb || trail[0].section) && (
+              <>
+                <span className="mx-1.5" aria-hidden="true">
+                  /
+                </span>
+                <span>{trail[0].sectionBreadcrumb || trail[0].section}</span>
+              </>
+            )}
             {trail.map((item) => (
               <React.Fragment key={item.id}>
                 <span className="mx-1.5" aria-hidden="true">

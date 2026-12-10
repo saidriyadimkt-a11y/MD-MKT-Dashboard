@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
+import { canUserImportData } from '../../utils/permissionUtils';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
   SingleCalendarRangePicker,
@@ -201,8 +202,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     loadedTxFromDateISO,
     ensureTransactionRangesLoaded,
   } = useRetailStore();
-  const canExport = currentUser?.permissions.canExport ?? true;
-  const canImport = currentUser?.permissions.canImport ?? true;
+  const canExport = currentUser?.permissions.canExport ?? false;
+  const canImport = canUserImportData(currentUser?.permissions);
 
   const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
