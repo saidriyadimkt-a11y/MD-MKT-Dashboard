@@ -25,9 +25,17 @@ export const MARKETPLACE_CHANNELS: Array<{
   colorHex: string;
 }> = [
   { id: 'shopee', label: 'Shopee', shortLabel: 'Shopee', colorHex: '#EE4D2D' },
-  { id: 'tokopedia', label: 'Tokopedia', shortLabel: 'Tokopedia', colorHex: '#10B981' },
-  { id: 'tiktok', label: 'TikTok Shop', shortLabel: 'TikTok', colorHex: '#0EA5E9' },
+  { id: 'tokopedia', label: 'Tokped / TikTok', shortLabel: 'Tokped/TikTok', colorHex: '#10B981' },
 ];
+
+export function normalizeMarketplaceChannel(ch: MarketplaceChannel): 'shopee' | 'tokopedia' {
+  return ch === 'shopee' ? 'shopee' : 'tokopedia';
+}
+
+export function formatMarketplaceChannelLabel(ch: MarketplaceChannel | MarketplaceChannelFilter): string {
+  if (ch === 'all') return 'Semua Marketplace';
+  return ch === 'shopee' ? 'Shopee' : 'Tokped / TikTok';
+}
 
 export const MASEHI_MONTH_NAMES_ID = [
   'Januari',
@@ -390,12 +398,16 @@ export function generateMarketplaceDemoDataset(): MarketplaceSalesDataset {
     const weekendBoost = dow === 0 || dow === 6 ? 1.14 : 1.0;
     const yoyFactor = yr === 2026 ? 1.18 : 1.0;
 
-    (['shopee', 'tokopedia', 'tiktok'] as MarketplaceChannel[]).forEach((ch) => {
+    (['shopee', 'tokopedia'] as MarketplaceChannel[]).forEach((ch) => {
       const prof = channelProfiles[ch];
-      const chYoy = ch === 'tiktok' && yr === 2026 ? 1.29 : yoyFactor;
+      const chYoy = ch === 'tokopedia' && yr === 2026 ? 1.24 : yoyFactor;
       const noise = 0.84 + rand() * 0.34;
+      const baseCombined =
+        ch === 'tokopedia'
+          ? prof.baseDailySales + channelProfiles.tiktok.baseDailySales
+          : prof.baseDailySales;
       const netSales = Math.round(
-        prof.baseDailySales * seasonalFactor * paydayBoost * weekendBoost * chYoy * noise
+        baseCombined * seasonalFactor * paydayBoost * weekendBoost * chYoy * noise
       );
       const cancelRatio = prof.cancelRate * (0.8 + rand() * 0.4) * (yr === 2026 ? 0.92 : 1.0);
       const returnRatio = prof.returnRate * (0.8 + rand() * 0.4);
@@ -577,6 +589,137 @@ export function generateMarketplaceDemoDataset(): MarketplaceSalesDataset {
   };
 }
 
+/**
+ * Consolidates legacy separate 'tokopedia' + 'tiktok' records into a single unified
+ * 'tokopedia' (Tokped / TikTok) channel on read/hydrate/write without losing any data.
+ */
+export function consolidateTokpedTiktokDataset(
+  ds: MarketplaceSalesDataset
+): MarketplaceSalesDataset {
+  const hasTiktokDaily = (ds.dailyRecords ?? []).some((r) => r.channel === 'tiktok');
+  const hasTiktokSku = (ds.skuRecords ?? []).some((r) => r.channel === 'tiktok');
+  const hasTiktokContent = (ds.contentRecords ?? []).some((r) => r.channel === 'tiktok');
+  if (!hasTiktokDaily && !hasTiktokSku && !hasTiktokContent) return ds;
+
+  const dailyMap = new Map<string, MarketplaceDailyRecord>();
+  for (const raw of ds.dailyRecords ?? []) {
+    const ch = normalizeMarketplaceChannel(raw.channel);
+    const id = `${ch}::${raw.dateISO}`;
+    const prev = dailyMap.get(id);
+    if (!prev) {
+      dailyMap.set(id, {
+        ...raw,
+        id,
+        channel: ch,
+        sources: { ...raw.sources },
+        costs: { ...raw.costs },
+      });
+    } else {
+      const mergedOrders = (prev.paidOrders || 0) + (raw.paidOrders || 0);
+      const mergedVisitors = (prev.visitors || 0) + (raw.visitors || 0);
+      const mergedBuyers = (prev.buyers || 0) + (raw.buyers || 0);
+      const mergedExisting = (prev.existingBuyers || 0) + (raw.existingBuyers || 0);
+      dailyMap.set(id, {
+        ...prev,
+        grossSales: (prev.grossSales || 0) + (raw.grossSales || 0),
+        grossOrders: (prev.grossOrders || 0) + (raw.grossOrders || 0),
+        netSales: (prev.netSales || 0) + (raw.netSales || 0),
+        paidOrders: mergedOrders,
+        readySales: (prev.readySales || 0) + (raw.readySales || 0),
+        readyOrders: (prev.readyOrders || 0) + (raw.readyOrders || 0),
+        visitors: mergedVisitors,
+        productClicks: (prev.productClicks || 0) + (raw.productClicks || 0),
+        productViews: (prev.productViews || 0) + (raw.productViews || 0),
+        conversionRatePct:
+          mergedVisitors > 0 ? Number(((mergedOrders / mergedVisitors) * 100).toFixed(2)) : prev.conversionRatePct,
+        cancelledOrders: (prev.cancelledOrders || 0) + (raw.cancelledOrders || 0),
+        cancelledSales: (prev.cancelledSales || 0) + (raw.cancelledSales || 0),
+        returnedOrders: (prev.returnedOrders || 0) + (raw.returnedOrders || 0),
+        returnedSales: (prev.returnedSales || 0) + (raw.returnedSales || 0),
+        buyers: mergedBuyers,
+        newBuyers: (prev.newBuyers || 0) + (raw.newBuyers || 0),
+        existingBuyers: mergedExisting,
+        repeatBuyerRatePct:
+          mergedBuyers > 0 ? Number(((mergedExisting / mergedBuyers) * 100).toFixed(2)) : prev.repeatBuyerRatePct,
+        sources: {
+          productPage: (prev.sources.productPage || 0) + (raw.sources.productPage || 0),
+          live: (prev.sources.live || 0) + (raw.sources.live || 0),
+          video: (prev.sources.video || 0) + (raw.sources.video || 0),
+          affiliate: (prev.sources.affiliate || 0) + (raw.sources.affiliate || 0),
+          ads: (prev.sources.ads || 0) + (raw.sources.ads || 0),
+          search: (prev.sources.search || 0) + (raw.sources.search || 0),
+          recommendation: (prev.sources.recommendation || 0) + (raw.sources.recommendation || 0),
+          shop: (prev.sources.shop || 0) + (raw.sources.shop || 0),
+          cart: (prev.sources.cart || 0) + (raw.sources.cart || 0),
+        },
+        costs: {
+          adminFee: (prev.costs.adminFee || 0) + (raw.costs.adminFee || 0),
+          shippingServiceFee: (prev.costs.shippingServiceFee || 0) + (raw.costs.shippingServiceFee || 0),
+          promoVoucherFee: (prev.costs.promoVoucherFee || 0) + (raw.costs.promoVoucherFee || 0),
+          adsFee: (prev.costs.adsFee || 0) + (raw.costs.adsFee || 0),
+          otherFee: (prev.costs.otherFee || 0) + (raw.costs.otherFee || 0),
+          netSettlement: (prev.costs.netSettlement || 0) + (raw.costs.netSettlement || 0),
+          hasImportedCosts: Boolean(prev.costs.hasImportedCosts || raw.costs.hasImportedCosts),
+        },
+      });
+    }
+  }
+
+  const skuMap = new Map<string, MarketplaceSkuRecord>();
+  for (const raw of ds.skuRecords ?? []) {
+    const ch = normalizeMarketplaceChannel(raw.channel);
+    const id = `${ch}::${raw.periodKey}::${raw.skuCode}`;
+    const prev = skuMap.get(id);
+    if (!prev) {
+      skuMap.set(id, { ...raw, id, channel: ch });
+    } else {
+      const views = (prev.views || 0) + (raw.views || 0);
+      const clicks = (prev.clicks || 0) + (raw.clicks || 0);
+      const orders = (prev.orders || 0) + (raw.orders || 0);
+      const netSales = (prev.netSales || 0) + (raw.netSales || 0);
+      skuMap.set(id, {
+        ...prev,
+        grossSales: (prev.grossSales || 0) + (raw.grossSales || 0),
+        netSales,
+        qtySold: (prev.qtySold || 0) + (raw.qtySold || 0),
+        orders,
+        views,
+        clicks,
+        ctrPct: views > 0 ? Number(((clicks / views) * 100).toFixed(2)) : prev.ctrPct,
+        conversionRatePct: clicks > 0 ? Number(((orders / clicks) * 100).toFixed(2)) : prev.conversionRatePct,
+        avgOrderValue: orders > 0 ? Math.round(netSales / orders) : prev.avgOrderValue,
+        buyers: (prev.buyers || 0) + (raw.buyers || 0),
+      });
+    }
+  }
+
+  const contentMap = new Map<string, MarketplaceContentRecord>();
+  for (const raw of ds.contentRecords ?? []) {
+    const ch = normalizeMarketplaceChannel(raw.channel);
+    const id = `${ch}::${raw.periodKey}::${raw.contentType}::${raw.title}`;
+    const prev = contentMap.get(id);
+    if (!prev) {
+      contentMap.set(id, { ...raw, id, channel: ch });
+    } else {
+      contentMap.set(id, {
+        ...prev,
+        views: (prev.views || 0) + (raw.views || 0),
+        clicks: (prev.clicks || 0) + (raw.clicks || 0),
+        addToCart: (prev.addToCart || 0) + (raw.addToCart || 0),
+        orders: (prev.orders || 0) + (raw.orders || 0),
+        revenue: (prev.revenue || 0) + (raw.revenue || 0),
+      });
+    }
+  }
+
+  return {
+    ...ds,
+    dailyRecords: Array.from(dailyMap.values()).sort((a, b) => a.dateISO.localeCompare(b.dateISO)),
+    skuRecords: Array.from(skuMap.values()),
+    contentRecords: Array.from(contentMap.values()),
+  };
+}
+
 // ==================== PERSISTENCE (LocalStorage + IndexedDB + PostgreSQL) ====================
 
 export function readMarketplaceSalesDataset(): MarketplaceSalesDataset {
@@ -586,8 +729,8 @@ export function readMarketplaceSalesDataset(): MarketplaceSalesDataset {
     if (raw) {
       const parsed = JSON.parse(raw) as MarketplaceSalesDataset;
       if (parsed && Array.isArray(parsed.dailyRecords) && parsed.dailyRecords.length > 0) {
-        memoryDataset = parsed;
-        return parsed;
+        memoryDataset = consolidateTokpedTiktokDataset(parsed);
+        return memoryDataset;
       }
     }
   } catch {
@@ -600,7 +743,7 @@ export function readMarketplaceSalesDataset(): MarketplaceSalesDataset {
 export async function writeMarketplaceSalesDataset(
   next: MarketplaceSalesDataset
 ): Promise<{ ok: boolean; syncedToDb: boolean }> {
-  const normalized: MarketplaceSalesDataset = {
+  const normalized: MarketplaceSalesDataset = consolidateTokpedTiktokDataset({
     version: 1,
     updatedAtISO: new Date().toISOString(),
     isSampleData: Boolean(next.isSampleData),
@@ -608,7 +751,7 @@ export async function writeMarketplaceSalesDataset(
     dailyRecords: next.dailyRecords ?? [],
     skuRecords: next.skuRecords ?? [],
     contentRecords: next.contentRecords ?? [],
-  };
+  });
   memoryDataset = normalized;
   await idbSet(LS_MARKETPLACE_SALES_KEY, normalized);
   try {
@@ -630,7 +773,7 @@ export async function writeMarketplaceSalesDataset(
 export async function hydrateMarketplaceSalesDatasetFromApi(): Promise<MarketplaceSalesDataset> {
   const idbVal = await idbGet<MarketplaceSalesDataset>(LS_MARKETPLACE_SALES_KEY);
   if (idbVal && Array.isArray(idbVal.dailyRecords) && idbVal.dailyRecords.length > 0) {
-    memoryDataset = idbVal;
+    memoryDataset = consolidateTokpedTiktokDataset(idbVal);
   }
 
   if (isDbConnected()) {
@@ -644,10 +787,11 @@ export async function hydrateMarketplaceSalesDatasetFromApi(): Promise<Marketpla
       Array.isArray(res.data.data.dailyRecords) &&
       res.data.data.dailyRecords.length > 0
     ) {
-      memoryDataset = res.data.data;
-      await idbSet(LS_MARKETPLACE_SALES_KEY, res.data.data);
+      const consolidated = consolidateTokpedTiktokDataset(res.data.data);
+      memoryDataset = consolidated;
+      await idbSet(LS_MARKETPLACE_SALES_KEY, consolidated);
       try {
-        localStorage.setItem(LS_MARKETPLACE_SALES_KEY, JSON.stringify(res.data.data));
+        localStorage.setItem(LS_MARKETPLACE_SALES_KEY, JSON.stringify(consolidated));
       } catch {}
     }
   }
@@ -2275,14 +2419,8 @@ export function parseTokopediaTikTokSheets(
         if (!dateISO) continue;
         if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
 
-        // Auto-route channel from "Sumber pesanan" column when present (TikTok Shop vs Tokopedia)
-        const sourceRaw =
-          idxOrderSource >= 0 ? String(row[idxOrderSource] ?? '').trim().toLowerCase() : '';
-        const rowChannel: 'tokopedia' | 'tiktok' = sourceRaw.includes('tokopedia')
-          ? 'tokopedia'
-          : sourceRaw.includes('tiktok')
-            ? 'tiktok'
-            : channel;
+        // Always merge Tokopedia & TikTok Shop rows into unified Tokped / TikTok channel ('tokopedia')
+        const rowChannel: 'tokopedia' = 'tokopedia';
 
         const txType = idxTxType >= 0 ? String(row[idxTxType] ?? '').trim().toLowerCase() : 'pesanan';
         const isOrderTx =
@@ -2364,10 +2502,9 @@ export function parseTokopediaTikTokSheets(
       }
 
       if (importedTxCount > 0) {
-        const chParts = Object.entries(countByChannel).map(
-          ([k, cnt]) => `${cnt} ${k === 'tiktok' ? 'TikTok Shop' : 'Tokopedia'}`
+        detectedSheets.push(
+          `${sheet.sheetName} (Settlement: ${importedTxCount.toLocaleString('id-ID')} transaksi Tokped/TikTok)`
         );
-        detectedSheets.push(`${sheet.sheetName} (Settlement: ${chParts.join(', ')})`);
         continue;
       }
     }
@@ -2652,7 +2789,7 @@ export async function parseMarketplaceReportFile(
     const parsed =
       channel === 'shopee'
         ? parseShopeeExportSheets(sheets, file.name)
-        : parseTokopediaTikTokSheets(sheets, channel, file.name);
+        : parseTokopediaTikTokSheets(sheets, 'tokopedia', file.name);
     setProgress(98);
     return parsed;
   });
@@ -4084,18 +4221,20 @@ export async function downloadMarketplaceTemplateXLSX(channel: MarketplaceChanne
       ],
       ['2509035', 'KURMA AJWA MADINAH 500GR', 'Normal', 6_525_000, 45, 38, 2_450, 520, '21,22%', '7,31%', 35],
     ];
+    const chTag = channel === 'shopee' ? 'SHOPEE' : 'TOKPED_TIKTOK';
+    const chLabel = channel === 'shopee' ? 'Shopee' : 'Tokped / TikTok';
     const contentSheet = [
       ['Tipe', 'Judul', 'Views', 'Klik', 'Add to Cart', 'Orders', 'Omzet'],
-      ['Live', `Live Flash Sale ${channel.toUpperCase()}`, 12_500, 1_420, 380, 96, 14_880_000],
-      ['Video', `Short Video Review ${channel.toUpperCase()}`, 28_400, 1_850, 290, 64, 9_920_000],
-      ['Affiliate', `Affiliate Creator ${channel.toUpperCase()}`, 19_200, 1_190, 210, 58, 8_990_000],
+      ['Live', `Live Flash Sale ${chLabel}`, 12_500, 1_420, 380, 96, 14_880_000],
+      ['Video', `Short Video Review ${chLabel}`, 28_400, 1_850, 290, 64, 9_920_000],
+      ['Affiliate', `Affiliate Creator ${chLabel}`, 19_200, 1_190, 210, 58, 8_990_000],
     ];
 
     setProgress(70);
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(dailySheet), 'Pesanan Dibayar');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(skuSheet), 'Performa SKU');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(contentSheet), 'Konten Live Video');
-    XLSX.writeFile(wb, `Template_Marketplace_Sales_${channel.toUpperCase()}.xlsx`);
+    XLSX.writeFile(wb, `Template_Marketplace_Sales_${chTag}.xlsx`);
     setProgress(100);
   });
 }
@@ -4127,7 +4266,7 @@ export async function exportMarketplaceReportXLSX(
       ['Periode', 'Channel', 'Gross Sales (TY)', 'Net Sales (TY)', 'Net Sales (LY)', 'Growth YoY %', 'Batal & Retur (TY)', 'Batal & Retur (LY)', 'Order (TY)', 'Order (LY)', 'Pengunjung (TY)', 'Pengunjung (LY)', 'Konversi % (TY)', 'AOV (TY)', 'Repeat Buyer % (TY)'],
       ...analytics.salesRows.map((r) => [
         r.label,
-        r.channel.toUpperCase(),
+        formatMarketplaceChannelLabel(r.channel),
         Math.round(r.grossSalesTy),
         Math.round(r.netSalesTy),
         Math.round(r.netSalesLy),
@@ -4172,7 +4311,7 @@ export async function exportMarketplaceReportXLSX(
       ],
       ...analytics.costRows.map((r) => [
         r.label,
-        r.channel.toUpperCase(),
+        formatMarketplaceChannelLabel(r.channel),
         Math.round(r.netSalesLy),
         Math.round(r.netSalesTy),
         Math.round(r.adminFeeLy),
@@ -4200,7 +4339,7 @@ export async function exportMarketplaceReportXLSX(
       ...analytics.skuRows.map((r) => [
         r.skuCode,
         r.productName,
-        r.channel.toUpperCase(),
+        formatMarketplaceChannelLabel(r.channel),
         r.status,
         r.views,
         r.clicks,
@@ -4219,7 +4358,7 @@ export async function exportMarketplaceReportXLSX(
       ['Kanal Konten', 'Channel', 'Judul / Program', 'Views', 'Klik', 'Add to Cart', 'Orders', 'Omzet (TY)', 'Omzet (LY)', 'Growth YoY %'],
       ...analytics.contentRows.map((r) => [
         r.contentType.toUpperCase(),
-        r.channel.toUpperCase(),
+        formatMarketplaceChannelLabel(r.channel),
         r.title,
         r.views,
         r.clicks,

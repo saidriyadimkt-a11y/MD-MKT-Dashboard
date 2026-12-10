@@ -267,4 +267,16 @@ html:not(.dark) table :is(
   animation: radar-blip-glow 2.2s ease-in-out infinite;
 }
 
+/* Global Dark Mode native <select> & <option> contrast fix (prevents white-on-white dropdown lists on Windows) */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark select option,
+html.dark select optgroup {
+  background-color: #0f172a;
+  color: #f8fafc;
+}
+
+
 

@@ -151,6 +151,8 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
   const canExport = currentUser?.permissions.canExport ?? true;
   const canImport = currentUser?.permissions.canImport ?? true;
   const canEdit = currentUser?.permissions.canEditMaster ?? true;
+  const canDeleteData =
+    currentUser?.role === 'super_admin' || Boolean(currentUser?.permissions.canClearData);
 
   const initialPeriod = useMemo(
     () => resolveActiveYearMonth(dateBounds.endISO),
@@ -727,8 +729,61 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
   };
 
   const handleDeleteRow = (rowId: string) => {
-    if (!canEdit || activePlatform === 'all-mp') return;
+    if (!canDeleteData || activePlatform === 'all-mp') return;
     updatePlatformRows(activePlatform, (rows) => rows.filter((r) => r.id !== rowId));
+  };
+
+  const handleDeleteTableData = async () => {
+    if (!canDeleteData || computedRows.length === 0) return;
+    const isFilteredSubset = hasActiveFilter && filteredRows.length > 0 && filteredRows.length < computedRows.length;
+    const targetCount = isFilteredSubset ? filteredRows.length : computedRows.length;
+    const confirmMsg = isFilteredSubset
+      ? `Hapus ${targetCount.toLocaleString('id-ID')} SKU yang sedang tampil (terfilter) pada ${platformLabel} periode ${mLabels.curFull}?`
+      : `Hapus seluruh ${targetCount.toLocaleString('id-ID')} SKU pada tabel Detail Alokasi Item (${platformLabel} · ${mLabels.curFull})?`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    const removeSkuKeys = new Set(
+      filteredRows.map((r) => normalizeItemCodeLoose(r.sku) || r.sku.trim().toLowerCase())
+    );
+    const filterList = (list: MpTargetItemRow[]) =>
+      isFilteredSubset
+        ? list.filter((r) => !removeSkuKeys.has(normalizeItemCodeLoose(r.sku) || r.sku.trim().toLowerCase()))
+        : [];
+
+    const existing = storeMap[periodKey] ?? createEmptyMpPeriodData(periodKey);
+    const nextPeriod: MpTargetPeriodData = {
+      ...existing,
+      shopee:
+        activePlatform === 'shopee' || activePlatform === 'all-mp'
+          ? filterList(existing.shopee ?? [])
+          : existing.shopee ?? [],
+      tokpedTiktok:
+        activePlatform === 'tokped-tiktok' || activePlatform === 'all-mp'
+          ? filterList(existing.tokpedTiktok ?? [])
+          : existing.tokpedTiktok ?? [],
+      updatedAtISO: new Date().toISOString(),
+    };
+
+    const nextMap: MpTargetStoreMap = {
+      ...storeMap,
+      [periodKey]: nextPeriod,
+    };
+
+    setIsSaving(true);
+    try {
+      await saveMpTargetStore(nextMap);
+      setStoreMap(nextMap);
+      setIsDirty(false);
+      pushToast(
+        `${targetCount.toLocaleString('id-ID')} SKU pada ${platformLabel} (${mLabels.curFull}) berhasil dihapus.`,
+        'info'
+      );
+    } catch {
+      pushToast('Gagal menghapus data tabel Detail Alokasi Item.', 'warning');
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // Add SKU from Master Product
@@ -1395,6 +1450,19 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
                 <span>Export</span>
               </button>
             )}
+
+            {canDeleteData && (
+              <button
+                type="button"
+                onClick={() => void handleDeleteTableData()}
+                disabled={isSaving || computedRows.length === 0}
+                title={`Hapus data tabel (${platformLabel} · ${mLabels.curFull})`}
+                aria-label="Hapus data tabel"
+                className="inline-flex items-center justify-center h-8 w-8 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/80 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -1618,7 +1686,7 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
                     </button>
                   </th>
                   <th className="px-2.5 py-2 text-center min-w-[96px]">Keterangan</th>
-                  {canInlineEdit && <th className="px-1.5 py-2 text-center w-8" />}
+                  {canInlineEdit && canDeleteData && <th className="px-1.5 py-2 text-center w-8" />}
                 </tr>
               </thead>
 
@@ -1626,7 +1694,7 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
                 {pageRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={canInlineEdit ? 38 : 37}
+                      colSpan={canInlineEdit && canDeleteData ? 38 : 37}
                       className="py-14 text-center text-xs text-slate-500 dark:text-slate-400"
                     >
                       Belum ada data SKU untuk {platformLabel} ({mLabels.curFull}). Klik{' '}
@@ -1983,7 +2051,7 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
                           </span>
                         </td>
 
-                        {canInlineEdit && (
+                        {canInlineEdit && canDeleteData && (
                           <td className="px-1.5 py-1.5 text-center">
                             <button
                               type="button"
@@ -2081,7 +2149,7 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
                         {resumeKpi.targetNetGmPct >= 5 ? 'OK (Untung)' : 'NOK (Rugi)'}
                       </span>
                     </td>
-                    {canInlineEdit && <td />}
+                    {canInlineEdit && canDeleteData && <td />}
                   </tr>
                 </tfoot>
               )}

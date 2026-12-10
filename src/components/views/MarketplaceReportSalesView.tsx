@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { getCurrentYearMonth, getMonthStartEndISO } from '../../utils/currentDate';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
@@ -7,7 +8,9 @@ import {
   ArrowUp,
   ArrowUpDown,
   Calendar,
+  Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   FileSpreadsheet,
   Info,
@@ -80,14 +83,14 @@ const CHANNEL_BADGE_MAP: Record<MarketplaceChannel, { label: string; className: 
       'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/60 dark:text-orange-300 dark:border-orange-800/70',
   },
   tokopedia: {
-    label: 'Tokopedia',
+    label: 'Tokped / TikTok',
     className:
       'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
   },
   tiktok: {
-    label: 'TikTok Shop',
+    label: 'Tokped / TikTok',
     className:
-      'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/60 dark:text-sky-300 dark:border-sky-800/70',
+      'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800/70',
   },
 };
 
@@ -166,6 +169,39 @@ export const MarketplaceReportSalesView: React.FC = () => {
   }, [dataset.dailyRecords]);
 
   // Active Detail Table Tab + Search / Sort / Pagination
+  const [channelMenuOpen, setChannelMenuOpen] = useState(false);
+  const channelTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const channelPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [channelMenuPos, setChannelMenuPos] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 240,
+  });
+
+  useEffect(() => {
+    if (!channelMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (
+        channelPopoverRef.current &&
+        !channelPopoverRef.current.contains(t) &&
+        channelTriggerRef.current &&
+        !channelTriggerRef.current.contains(t)
+      ) {
+        setChannelMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setChannelMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [channelMenuOpen]);
+
   const [activeTab, setActiveTab] = useState<DetailTabKey>('sales');
   const [tableSearch, setTableSearch] = useState('');
   const [skuStatusFilter, setSkuStatusFilter] = useState<'all' | 'Normal' | 'Diarsipkan'>('all');
@@ -654,8 +690,8 @@ export const MarketplaceReportSalesView: React.FC = () => {
       setShowFeeRateModal(false);
       pushToast(
         isEn
-          ? `Fee rates for ${feeRateChannel.toUpperCase()} saved & applied to estimated periods.`
-          : `Tarif referensi biaya ${feeRateChannel.toUpperCase()} (2024–2026) berhasil disimpan ke database.`,
+          ? `Fee rates for ${feeRateChannel === 'shopee' ? 'Shopee' : 'Tokped / TikTok'} saved & applied to estimated periods.`
+          : `Tarif referensi biaya ${feeRateChannel === 'shopee' ? 'Shopee' : 'Tokped / TikTok'} (2024–2026) berhasil disimpan ke database.`,
         'success'
       );
     } finally {
@@ -933,25 +969,97 @@ export const MarketplaceReportSalesView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Channel Filter */}
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800">
-              <Store className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400" />
-              <select
-                value={channelFilter}
-                onChange={(e) => setChannelFilter(e.target.value as MarketplaceChannelFilter)}
-                aria-label="Filter Channel Marketplace"
-                className="bg-transparent text-xs font-semibold text-[#5C4E0E] dark:text-white outline-none"
-              >
-                <option value="all">
-                  {isEn ? 'All Marketplaces (Combined)' : 'Semua Marketplace (Gabungan)'}
-                </option>
-                {MARKETPLACE_CHANNELS.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            {/* Channel Filter (Custom Theme-Aware Portal Popover) */}
+            <button
+              ref={channelTriggerRef}
+              type="button"
+              onClick={() => {
+                if (channelTriggerRef.current) {
+                  const rect = channelTriggerRef.current.getBoundingClientRect();
+                  const width = Math.max(rect.width, 232);
+                  setChannelMenuPos({
+                    top: rect.bottom + 6,
+                    left: Math.max(12, Math.min(rect.left, window.innerWidth - width - 12)),
+                    width,
+                  });
+                }
+                setChannelMenuOpen((v) => !v);
+              }}
+              aria-label="Filter Channel Marketplace"
+              aria-expanded={channelMenuOpen}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-white transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Store className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
+              <span>
+                {channelFilter === 'all'
+                  ? isEn
+                    ? 'All Marketplaces (Combined)'
+                    : 'Semua Marketplace (Gabungan)'
+                  : MARKETPLACE_CHANNELS.find((c) => c.id === channelFilter)?.label ??
+                    channelFilter}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 opacity-70 transition-transform ${
+                  channelMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {channelMenuOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div
+                  ref={channelPopoverRef}
+                  style={{
+                    position: 'fixed',
+                    top: channelMenuPos.top,
+                    left: channelMenuPos.left,
+                    width: channelMenuPos.width,
+                    zIndex: 9999,
+                  }}
+                  className="rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-2xl p-1.5 space-y-0.5"
+                >
+                  {[
+                    {
+                      id: 'all' as MarketplaceChannelFilter,
+                      label: isEn ? 'All Marketplaces (Combined)' : 'Semua Marketplace (Gabungan)',
+                      colorHex: '#F9A602',
+                    },
+                    ...MARKETPLACE_CHANNELS.map((c) => ({
+                      id: c.id as MarketplaceChannelFilter,
+                      label: c.label,
+                      colorHex: c.colorHex,
+                    })),
+                  ].map((opt) => {
+                    const isSelected = channelFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setChannelFilter(opt.id);
+                          setChannelMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#FAF5E4] dark:bg-[#F9A602]/20 text-[#3B2314] dark:text-[#F9A602]'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <span
+                            className="w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: opt.colorHex }}
+                          />
+                          <span className="truncate">{opt.label}</span>
+                        </span>
+                        {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>,
+                document.body
+              )}
 
             {/* Order Status Toggle */}
             <div className="inline-flex p-0.5 rounded-xl bg-[#FAF6EF] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs font-semibold">
@@ -2243,7 +2351,7 @@ export const MarketplaceReportSalesView: React.FC = () => {
                 <div className="text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
                   1. {isEn ? 'Select Marketplace Channel' : 'Pilih Channel Marketplace'}
                 </div>
-                <div className="grid grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-2 gap-2.5">
                   {MARKETPLACE_CHANNELS.map((ch) => (
                     <button
                       key={ch.id}
@@ -2266,7 +2374,7 @@ export const MarketplaceReportSalesView: React.FC = () => {
                 <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
                   {importChannel === 'shopee'
                     ? 'Mendukung multi-sheet *.shopee-shop-stats.*.xlsx (Pesanan Dibuat/Siap Dikirim/Dibayar, Asal Kunjungan, Kontribusi SKU, Livestream/Video/Affiliate) & Laporan Penghasilan Shopee.'
-                    : 'Mendukung file Kompas Data / Data Compass (Analisis Penjualan & Keuangan, GMV, Settled Sales, Visitors, Live/Video/Affiliate, Komisi, Ongkir, Voucher, Ads, Net Settlement).'}
+                    : 'Format gabungan Tokped / TikTok: mendukung file Kompas Data / Data Compass, Seller Center Tokopedia & TikTok Shop, serta Settlement/Laporan Keuangan (data Tokopedia & TikTok otomatis digabung).'}
                 </p>
               </div>
 
@@ -2502,7 +2610,7 @@ export const MarketplaceReportSalesView: React.FC = () => {
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
               {/* Channel selector */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 {MARKETPLACE_CHANNELS.map((ch) => (
                   <button
                     key={ch.id}

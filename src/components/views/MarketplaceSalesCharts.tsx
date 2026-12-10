@@ -165,11 +165,7 @@ export const MarketplaceSalesCharts: React.FC<MarketplaceSalesChartsProps> = ({
               </span>
               <span className="inline-flex items-center gap-1 text-[#5C4E0E] dark:text-slate-200">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#10B981]" />
-                Tokopedia
-              </span>
-              <span className="inline-flex items-center gap-1 text-[#5C4E0E] dark:text-slate-200">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#0EA5E9]" />
-                TikTok
+                Tokped / TikTok
               </span>
               <span className="inline-flex items-center gap-1 text-[#5C4E0E] dark:text-slate-200">
                 <span className="w-3 h-0.5 border-t-2 border-dashed border-[#D4A017] dark:border-amber-400" />
@@ -198,10 +194,7 @@ export const MarketplaceSalesCharts: React.FC<MarketplaceSalesChartsProps> = ({
                   S: {formatCompactIDR(hoveredPoint.shopeeTy)}
                 </span>
                 <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                  TP: {formatCompactIDR(hoveredPoint.tokopediaTy)}
-                </span>
-                <span className="text-sky-700 dark:text-sky-400 font-semibold">
-                  TT: {formatCompactIDR(hoveredPoint.tiktokTy)}
+                  TP/TT: {formatCompactIDR(hoveredPoint.tokopediaTy + hoveredPoint.tiktokTy)}
                 </span>
                 <span className="font-bold text-[#5C4E0E] dark:text-white">
                   TY: {formatCompactIDR(hoveredPoint.totalTy)}
@@ -278,12 +271,10 @@ export const MarketplaceSalesCharts: React.FC<MarketplaceSalesChartsProps> = ({
                 const barW = Math.max(6, Math.min(28, slotW * 0.62));
                 const bx = padL + idx * slotW + (slotW - barW) / 2;
                 const hShopee = (p.shopeeTy / maxVal) * plotH;
-                const hTokped = (p.tokopediaTy / maxVal) * plotH;
-                const hTiktok = (p.tiktokTy / maxVal) * plotH;
+                const hTokped = ((p.tokopediaTy + p.tiktokTy) / maxVal) * plotH;
 
                 const yShopee = padT + plotH - hShopee;
                 const yTokped = yShopee - hTokped;
-                const yTiktok = yTokped - hTiktok;
                 const isHover = hoveredIdx === idx;
                 const maxTicks = activeTrendMode === 'mtm' ? 12 : 9;
                 const stride = Math.max(1, Math.ceil(visiblePoints.length / maxTicks));
@@ -331,17 +322,6 @@ export const MarketplaceSalesCharts: React.FC<MarketplaceSalesChartsProps> = ({
                         height={hTokped}
                         rx={1.5}
                         fill="#10B981"
-                        opacity={hoveredIdx !== null && !isHover ? 0.5 : 0.92}
-                      />
-                    )}
-                    {hTiktok > 0 && (
-                      <rect
-                        x={bx}
-                        y={yTiktok}
-                        width={barW}
-                        height={hTiktok}
-                        rx={1.5}
-                        fill="#0EA5E9"
                         opacity={hoveredIdx !== null && !isHover ? 0.5 : 0.92}
                       />
                     )}

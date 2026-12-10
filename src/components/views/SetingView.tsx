@@ -1345,7 +1345,7 @@ export const SetingView: React.FC = () => {
                       key: 'canEditMaster' as const,
                       label: 'Tambah/Edit Produk, Toko, Target & Restok',
                     },
-                    { key: 'canClearData' as const, label: 'Kosongkan / Reset Data Lokal' },
+                    { key: 'canClearData' as const, label: 'Hapus Data Tabel / Reset Data' },
                     { key: 'canManageUsers' as const, label: 'Kelola Akun User & Master Role' },
                   ]
                 ).map((perm) => (
@@ -1545,7 +1545,7 @@ export const SetingView: React.FC = () => {
                       key: 'canEditMaster' as const,
                       label: 'Tambah/Edit Produk, Outlet, Target & Restok',
                     },
-                    { key: 'canClearData' as const, label: 'Kosongkan / Reset Data Lokal' },
+                    { key: 'canClearData' as const, label: 'Hapus Data Tabel / Reset Data' },
                     { key: 'canManageUsers' as const, label: 'Kelola Akun User & Master Role' },
                   ]
                 ).map((perm) => (
