@@ -1161,6 +1161,8 @@ export interface TargetGmRule {
   level: TargetGmRuleLevel;
   value: string;
   targetGmPct: number;
+  /** Optional per-month Target GM% keyed by "YYYY-MM" (e.g. "2026-01".."2026-12") */
+  monthlyTargetGmPct?: Record<string, number>;
 }
 
 export interface SimulasiHargaRow {
@@ -1255,7 +1257,12 @@ export function writeMasterTargetGmConfig(config: {
 }): MasterTargetGmConfig {
   const next: MasterTargetGmConfig = {
     targetGmTotalPct: Number.isFinite(config.targetGmTotalPct) ? config.targetGmTotalPct : 30,
-    rules: config.rules.map((r) => ({ ...r })),
+    rules: config.rules.map((r) => ({
+      ...r,
+      ...(r.monthlyTargetGmPct
+        ? { monthlyTargetGmPct: { ...r.monthlyTargetGmPct } }
+        : {}),
+    })),
     updatedAtISO: new Date().toISOString(),
   };
   try {
@@ -1389,41 +1396,130 @@ function normalizeDimensionMatchValue(level: TargetGmRuleLevel, raw: string): st
   return trimmed.replace(/\s+/g, ' ').toLowerCase();
 }
 
+export function resolveRuleGmPctForPeriod(
+  rule: TargetGmRule,
+  periodKey?: string
+): { pct: number; isMonthly: boolean } | null {
+  if (periodKey && rule.monthlyTargetGmPct) {
+    const monthlyVal = rule.monthlyTargetGmPct[periodKey];
+    if (typeof monthlyVal === 'number' && Number.isFinite(monthlyVal) && monthlyVal > 0) {
+      return { pct: monthlyVal, isMonthly: true };
+    }
+  }
+  if (
+    typeof rule.targetGmPct === 'number' &&
+    Number.isFinite(rule.targetGmPct) &&
+    rule.targetGmPct > 0
+  ) {
+    return { pct: rule.targetGmPct, isMonthly: false };
+  }
+  return null;
+}
+
+interface CachedTargetGmIndex {
+  byLevelExact: Map<TargetGmRuleLevel, Map<string, { pct: number; isMonthly: boolean }>>;
+  itemByLoose: Map<string, { pct: number; isMonthly: boolean }>;
+}
+
+const targetGmIndexCache = new WeakMap<TargetGmRule[], Map<string, CachedTargetGmIndex>>();
+
+function getTargetGmLookupIndex(
+  rules: TargetGmRule[],
+  periodKey?: string
+): CachedTargetGmIndex {
+  const cacheKey = periodKey || '__default__';
+  let byPeriod = targetGmIndexCache.get(rules);
+  if (!byPeriod) {
+    byPeriod = new Map();
+    targetGmIndexCache.set(rules, byPeriod);
+  }
+  const cached = byPeriod.get(cacheKey);
+  if (cached) return cached;
+
+  const byLevelExact = new Map<
+    TargetGmRuleLevel,
+    Map<string, { pct: number; isMonthly: boolean }>
+  >();
+  const itemByLoose = new Map<string, { pct: number; isMonthly: boolean }>();
+
+  for (let i = 0; i < rules.length; i++) {
+    const r = rules[i];
+    const resolved = resolveRuleGmPctForPeriod(r, periodKey);
+    if (!resolved) continue;
+    const normVal = normalizeDimensionMatchValue(r.level, r.value);
+    if (!normVal) continue;
+
+    let levelMap = byLevelExact.get(r.level);
+    if (!levelMap) {
+      levelMap = new Map();
+      byLevelExact.set(r.level, levelMap);
+    }
+    const existing = levelMap.get(normVal);
+    if (!existing || (resolved.isMonthly && !existing.isMonthly)) {
+      levelMap.set(normVal, resolved);
+    }
+
+    if (r.level === 'itemCode') {
+      const loose = normalizeItemCodeLoose(extractRuleItemCode(r.value));
+      if (loose) {
+        const exLoose = itemByLoose.get(loose);
+        if (!exLoose || (resolved.isMonthly && !exLoose.isMonthly)) {
+          itemByLoose.set(loose, resolved);
+        }
+      }
+    }
+  }
+
+  const index: CachedTargetGmIndex = { byLevelExact, itemByLoose };
+  byPeriod.set(cacheKey, index);
+  return index;
+}
+
 export function resolveTargetGmForRow(
   row: Pick<
     SimulasiHargaRow,
     'itemCode' | 'subcategory' | 'category' | 'subdept' | 'dept' | 'productRole' | 'tagProduct'
   >,
   targetGmTotalPct: number,
-  rules: TargetGmRule[]
-): { targetGmPct: number; sumberTarget: string } {
-  for (const p of RULE_PRIORITY) {
+  rules: TargetGmRule[],
+  periodKey?: string
+): { targetGmPct: number; sumberTarget: string; matchedLevel: TargetGmRuleLevel | 'total' } {
+  const index = getTargetGmLookupIndex(rules, periodKey);
+  for (let i = 0; i < RULE_PRIORITY.length; i++) {
+    const p = RULE_PRIORITY[i];
     const rowVal = normalizeDimensionMatchValue(p.level, row[p.level] || '');
     if (!rowVal) continue;
-    const rowLooseCode = p.level === 'itemCode' ? normalizeItemCodeLoose(row.itemCode) : '';
-    const match = rules.find((r) => {
-      if (r.level !== p.level) return false;
-      const ruleVal = normalizeDimensionMatchValue(p.level, r.value);
-      if (!ruleVal) return false;
-      if (ruleVal === rowVal) return true;
-      if (p.level === 'itemCode' && rowLooseCode) {
-        return normalizeItemCodeLoose(extractRuleItemCode(r.value)) === rowLooseCode;
+    const levelMap = index.byLevelExact.get(p.level);
+    let hit = levelMap?.get(rowVal);
+    if (!hit && p.level === 'itemCode') {
+      const rowLooseCode = normalizeItemCodeLoose(row.itemCode);
+      if (rowLooseCode) {
+        hit = index.itemByLoose.get(rowLooseCode);
       }
-      return false;
-    });
-    if (match) {
-      return { targetGmPct: match.targetGmPct, sumberTarget: p.label };
+    }
+    if (hit) {
+      return {
+        targetGmPct: hit.pct,
+        sumberTarget: hit.isMonthly && periodKey ? `${p.label} (${formatPeriodLabel(periodKey)})` : p.label,
+        matchedLevel: p.level,
+      };
     }
   }
-  return { targetGmPct: targetGmTotalPct, sumberTarget: 'Target GM% Total' };
+  return { targetGmPct: targetGmTotalPct, sumberTarget: 'Target GM% Total', matchedLevel: 'total' };
 }
 
 export function computeSimulasiHargaRowDerived(
   row: SimulasiHargaRow,
   targetGmTotalPct: number,
-  rules: TargetGmRule[]
+  rules: TargetGmRule[],
+  periodKey?: string
 ): SimulasiHargaRowDerived {
-  const { targetGmPct, sumberTarget } = resolveTargetGmForRow(row, targetGmTotalPct, rules);
+  const { targetGmPct, sumberTarget } = resolveTargetGmForRow(
+    row,
+    targetGmTotalPct,
+    rules,
+    periodKey
+  );
 
   const safeHpp = Math.max(0, Number(row.hpp) || 0);
   const safeActualPrice = Math.max(0, Number(row.actualHargaJual) || 0);

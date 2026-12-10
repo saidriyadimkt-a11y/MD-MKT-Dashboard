@@ -63,6 +63,7 @@ import {
   SlideshowTriggerButton,
 } from '../common/ReportSlideshow';
 import { DailyInventoryProgressCard } from './DailyInventoryProgressCard';
+import { ReportInventoryStoreSection } from './ReportInventoryStoreSection';
 import { ExcelColumnFilter, ExcelFilterPopover } from '../common/ExcelFilterPopover';
 
 type StockTab = 'overview' | 'oos' | 'dsi';
@@ -1425,15 +1426,23 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
   );
 
   const overviewTableSection = (
-    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6">
+    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <h2 className="text-base font-bold text-slate-900 dark:text-white">
-          Daftar Persediaan SKU ({inventoryRows.length})
-        </h2>
+        <div className="flex items-center gap-2.5">
+          <div className="w-8 h-8 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 flex items-center justify-center text-[#5C4E0E] dark:text-[#F9A602] shrink-0">
+            <Boxes className="w-4 h-4" />
+          </div>
+          <h2 className="text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
+            Daftar Persediaan SKU
+          </h2>
+          <span className="inline-flex items-center px-2 py-0.5 rounded-lg text-[11px] font-bold font-mono-num bg-[#DDD5B8]/60 text-[#5C4E0E] dark:bg-slate-800 dark:text-slate-200">
+            {inventoryRows.length.toLocaleString('id-ID')} SKU
+          </span>
+        </div>
 
         <div className="no-print flex flex-wrap items-center gap-2">
           <TableRefreshButton size="xs" />
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
+          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
             {(
               [
                 { id: 'all', label: 'Semua' },
@@ -1446,17 +1455,84 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
                 key={st.id}
                 type="button"
                 onClick={() => setStatusFilter(st.id)}
-                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-lg font-medium transition-colors whitespace-nowrap cursor-pointer ${
                   statusFilter === st.id
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400'
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-700 dark:text-white shadow-2xs'
+                    : 'text-[#7A6A22] dark:text-slate-400'
                 }`}
               >
                 {st.label}
               </button>
             ))}
           </div>
+          {canExport && (
+            <button
+              type="button"
+              onClick={handleExportActiveTab}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#C9BE98] text-[#5C4E0E] dark:text-slate-200 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>CSV SKU</span>
+            </button>
+          )}
         </div>
+      </div>
+
+      {/* Excel-style Filter Bar untuk Daftar Persediaan SKU */}
+      <div className="no-print flex flex-wrap items-center gap-1.5 mb-4 pb-3 border-b border-[#E8E2CC]/70 dark:border-slate-800">
+        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 mr-1">
+          <Filter className="w-3 h-3 text-[#5E5CE6]" />
+          <span>Filter:</span>
+        </span>
+        <ExcelColumnFilter
+          variant="pill"
+          label="Toko"
+          shortLabel="Toko"
+          options={branches.map((b) => ({ value: b.id, label: b.name }))}
+          selectedValues={localBranchFilter === 'all' ? [] : [localBranchFilter]}
+          onApply={(vals, isAll) => {
+            setLocalBranchFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+          }}
+        />
+        <ExcelColumnFilter
+          variant="pill"
+          label="Category"
+          shortLabel="Cat"
+          options={allCategories.map((c) => ({ value: c, label: c }))}
+          selectedValues={categoryFilter === 'all' ? [] : [categoryFilter]}
+          onApply={(vals, isAll) => {
+            setCategoryFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+          }}
+        />
+        <ExcelColumnFilter
+          variant="pill"
+          label="Tag Produk"
+          shortLabel="Tag"
+          options={[
+            { value: 'pb-only', label: 'PB Otomatis (Centang P · Aktif)' },
+            { value: 'non-pb', label: 'Non-PB Otomatis / Inactive' },
+            ...allProductTags.map((tg) => ({ value: tg, label: `Tag ${tg}` })),
+          ]}
+          selectedValues={tagFilter === 'all' ? [] : [tagFilter]}
+          onApply={(vals, isAll) => {
+            setTagFilter(isAll || vals.length === 0 ? 'all' : vals[0]);
+          }}
+        />
+        {(localBranchFilter !== 'all' ||
+          categoryFilter !== 'all' ||
+          tagFilter !== 'all') && (
+          <button
+            type="button"
+            onClick={() => {
+              setLocalBranchFilter('all');
+              setCategoryFilter('all');
+              setTagFilter('all');
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#5E5CE6] hover:underline cursor-pointer"
+          >
+            Reset Filter
+          </button>
+        )}
       </div>
 
       <div className="overflow-x-auto">
@@ -2584,12 +2660,16 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
     </div>
   );
 
+  const reportInventorySection = (
+    <ReportInventoryStoreSection externalBranchId={filters.selectedBranchId} />
+  );
+
   const inventorySlides: ReportSlideItem[] = [
     {
       id: 'stok-kpi',
-      title: 'Ringkasan KPI Persediaan SKU',
-      subtitle: 'Total unit, valuasi HPP, stok menipis, dan OOS lintas toko',
-      content: overviewKpiSection,
+      title: 'Report Inventory per Toko',
+      subtitle: 'Ringkasan Qty Stok, Rp Stok (HPP), Avg Sales, DSI, dan Dead Stock per Toko',
+      content: reportInventorySection,
     },
     {
       id: 'stok-daftar',
@@ -2641,20 +2721,28 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
           }
         : lockedTab === 'overview'
           ? {
-              title: 'Stock & Nilai Persediaan',
-              subtitle: 'Pantau stok SKU lintas toko, valuasi HPP, stok menipis, dan status persediaan',
+              title: 'Report Inventory',
+              subtitle: '',
             }
           : {
-              title: 'Report Stok',
-              subtitle:
-                'Pantau stok SKU, laporan OOS (Out of Stock) harian per toko, serta DSI (Days Sales Inventory)',
+              title: 'Report Inventory',
+              subtitle: '',
             };
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-[#DDD5B8]/70 dark:bg-slate-800 border border-[#C9BE98]/70 dark:border-slate-700 flex items-center justify-center text-[#5C4E0E] dark:text-[#F9A602] shrink-0">
+            {lockedTab === 'oos' ? (
+              <CalendarX className="w-4 h-4" />
+            ) : lockedTab === 'dsi' ? (
+              <Gauge className="w-4 h-4" />
+            ) : (
+              <Boxes className="w-4 h-4" />
+            )}
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
             {pageHeading.title}
           </h1>
         </div>
@@ -2692,7 +2780,7 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
               )}
             </>
           )}
-          {canExport && (
+          {canExport && tab !== 'overview' && (
             <button
               type="button"
               onClick={handleExportActiveTab}
@@ -2705,14 +2793,14 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
         </div>
       </div>
 
-      {/* Sub-navigation (hanya jika tidak dikunci oleh submenu sidebar) + Shared Store & Category Filters (tidak tampil di OOS) */}
-      {(!lockedTab || tab !== 'oos') && (
+      {/* Sub-navigation (hanya jika tidak dikunci oleh submenu sidebar) + Shared Store & Category Filters (khusus DSI) */}
+      {(!lockedTab || tab === 'dsi') && (
         <div className="no-print flex flex-wrap items-center justify-between gap-3">
           {!lockedTab && (
-            <div className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-800">
               {(
                 [
-                  { id: 'overview', label: 'Stok & Nilai Persediaan', icon: Boxes },
+                  { id: 'overview', label: 'Report Inventory', icon: Boxes },
                   { id: 'oos', label: 'Report OOS (Harian & Toko)', icon: CalendarX },
                   { id: 'dsi', label: 'Report DSI (Day Sales Inventory)', icon: Gauge },
                 ] as const
@@ -2724,10 +2812,10 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
                     key={item.id}
                     type="button"
                     onClick={() => setTab(item.id)}
-                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap ${
+                    className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                       active
-                        ? 'bg-[#F9A602] text-white shadow-sm'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white shadow-2xs'
+                        : 'text-[#7A6A22] dark:text-slate-300 hover:bg-[#FDF9EC] dark:hover:bg-slate-800'
                     }`}
                   >
                     <Icon className="w-4 h-4" />
@@ -2738,7 +2826,7 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
             </div>
           )}
 
-          {tab !== 'oos' && (
+          {tab === 'dsi' && (
             <div className="flex flex-wrap items-center gap-2">
               <ExcelColumnFilter
                 variant="pill"
@@ -2805,10 +2893,10 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
         initialSlideIndex={tab === 'overview' ? 0 : tab === 'oos' ? 2 : 4}
         presentationSlides={inventorySlides}
       >
-        {/* TAB 1: STOCK OVERVIEW */}
+        {/* TAB 1: REPORT INVENTORY PER TOKO + DAFTAR PERSEDIAAN SKU */}
         {tab === 'overview' && (
           <div className="space-y-5">
-            {overviewKpiSection}
+            {reportInventorySection}
             {overviewTableSection}
           </div>
         )}
