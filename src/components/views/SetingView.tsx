@@ -49,10 +49,10 @@ type SetingTab = 'users' | 'roles' | 'profile' | 'autobackup' | 'data';
 const DEFAULT_NEW_PERMISSIONS: UserPermissions = {
   allowedMenus: ['sales-perform', 'report-spd-std-apc', 'report-stok', 'report-member'],
   allowedNavIds: [
-    'rpt-sales-performance',
-    'rpt-daily-sales',
-    'rpt-inventory',
-    'mkt-promosi-membership',
+    'ar-sales-perform',
+    'ar-daily-sales',
+    'ar-inventory-stock',
+    'crm-member',
   ],
   allowedBranchIds: [],
   canExport: true,
@@ -110,6 +110,18 @@ export const SetingView: React.FC = () => {
   const [ownerRole, setOwnerRole] = useState(settings.ownerRole);
   const [lowStockThreshold, setLowStockThreshold] = useState(settings.lowStockThreshold);
 
+  useEffect(() => {
+    setStoreBrandName(settings.storeBrandName);
+    setOwnerName(settings.ownerName);
+    setOwnerRole(settings.ownerRole);
+    setLowStockThreshold(settings.lowStockThreshold);
+  }, [
+    settings.storeBrandName,
+    settings.ownerName,
+    settings.ownerRole,
+    settings.lowStockThreshold,
+  ]);
+
   // User Management Filter & Delete Confirm
   const [userSearch, setUserSearch] = useState('');
   const [confirmDeleteUserId, setConfirmDeleteUserId] = useState<string | null>(null);
@@ -129,6 +141,7 @@ export const SetingView: React.FC = () => {
     DEFAULT_NEW_PERMISSIONS
   );
   const [userFormError, setUserFormError] = useState<string | null>(null);
+  const [isSavingUser, setIsSavingUser] = useState(false);
 
   // Master Role Template Filter & Modal State
   const [roleSearch, setRoleSearch] = useState('');
@@ -142,6 +155,7 @@ export const SetingView: React.FC = () => {
   );
   const [syncRoleToUsers, setSyncRoleToUsers] = useState(true);
   const [roleFormError, setRoleFormError] = useState<string | null>(null);
+  const [isSavingRole, setIsSavingRole] = useState(false);
 
   // Change Own Password State
   const [currPass, setCurrPass] = useState('');
@@ -224,9 +238,7 @@ export const SetingView: React.FC = () => {
     setFormRole(roleId);
     const template = roleTemplates.find((r) => r.id === roleId);
     if (!template) return;
-    const navIds = Array.isArray(template.permissions.allowedNavIds)
-      ? [...template.permissions.allowedNavIds]
-      : deriveAllowedNavIdsFromMenus(template.permissions.allowedMenus);
+    const navIds = Array.from(getEffectiveAllowedNavSet(template.permissions));
 
     setFormPermissions({
       allowedMenus: deriveAllowedMenusFromNavIds(navIds),
@@ -260,36 +272,41 @@ export const SetingView: React.FC = () => {
 
   const handleSaveUserModal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingUser) return;
     setUserFormError(null);
-
-    if (editingUser) {
-      const res = await updateAppUser(editingUser.id, {
-        username: formUsername,
-        fullName: formFullName,
-        role: formRole,
-        newPassword: formPassword.trim() ? formPassword : undefined,
-        isActive: formIsActive,
-        permissions: formPermissions,
-      });
-      if (!res.ok) {
-        setUserFormError(res.error || 'Gagal memperbarui user.');
-        return;
+    setIsSavingUser(true);
+    try {
+      if (editingUser) {
+        const res = await updateAppUser(editingUser.id, {
+          username: formUsername,
+          fullName: formFullName,
+          role: formRole,
+          newPassword: formPassword.trim() ? formPassword : undefined,
+          isActive: formIsActive,
+          permissions: formPermissions,
+        });
+        if (!res.ok) {
+          setUserFormError(res.error || 'Gagal memperbarui user.');
+          return;
+        }
+      } else {
+        const res = await addAppUser({
+          username: formUsername,
+          fullName: formFullName,
+          role: formRole,
+          password: formPassword,
+          isActive: formIsActive,
+          permissions: formPermissions,
+        });
+        if (!res.ok) {
+          setUserFormError(res.error || 'Gagal menambahkan user.');
+          return;
+        }
       }
-    } else {
-      const res = await addAppUser({
-        username: formUsername,
-        fullName: formFullName,
-        role: formRole,
-        password: formPassword,
-        isActive: formIsActive,
-        permissions: formPermissions,
-      });
-      if (!res.ok) {
-        setUserFormError(res.error || 'Gagal menambahkan user.');
-        return;
-      }
+      setUserModalOpen(false);
+    } finally {
+      setIsSavingUser(false);
     }
-    setUserModalOpen(false);
   };
 
   const handleToggleUserActive = async (u: AppUserAccount) => {
@@ -365,31 +382,36 @@ export const SetingView: React.FC = () => {
 
   const handleSaveRoleModal = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSavingRole) return;
     setRoleFormError(null);
-
-    if (editingRole) {
-      const res = await updateRoleTemplate(editingRole.id, {
-        name: roleNameInput,
-        description: roleDescInput,
-        permissions: rolePermissionsInput,
-        syncAssignedUsers: syncRoleToUsers,
-      });
-      if (!res.ok) {
-        setRoleFormError(res.error || 'Gagal memperbarui template role.');
-        return;
+    setIsSavingRole(true);
+    try {
+      if (editingRole) {
+        const res = await updateRoleTemplate(editingRole.id, {
+          name: roleNameInput,
+          description: roleDescInput,
+          permissions: rolePermissionsInput,
+          syncAssignedUsers: syncRoleToUsers,
+        });
+        if (!res.ok) {
+          setRoleFormError(res.error || 'Gagal memperbarui template role.');
+          return;
+        }
+      } else {
+        const res = await addRoleTemplate({
+          name: roleNameInput,
+          description: roleDescInput,
+          permissions: rolePermissionsInput,
+        });
+        if (!res.ok) {
+          setRoleFormError(res.error || 'Gagal menambahkan template role.');
+          return;
+        }
       }
-    } else {
-      const res = await addRoleTemplate({
-        name: roleNameInput,
-        description: roleDescInput,
-        permissions: rolePermissionsInput,
-      });
-      if (!res.ok) {
-        setRoleFormError(res.error || 'Gagal menambahkan template role.');
-        return;
-      }
+      setRoleModalOpen(false);
+    } finally {
+      setIsSavingRole(false);
     }
-    setRoleModalOpen(false);
   };
 
   const handleDeleteRole = async (roleId: string) => {
@@ -1380,9 +1402,14 @@ export const SetingView: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-sm font-semibold transition-colors"
+                disabled={isSavingUser}
+                className="px-5 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
               >
-                {editingUser ? 'Simpan Perubahan' : 'Buat Akun User'}
+                {isSavingUser
+                  ? 'Menyimpan...'
+                  : editingUser
+                    ? 'Simpan Perubahan'
+                    : 'Buat Akun User'}
               </button>
             </div>
           </form>
@@ -1580,9 +1607,14 @@ export const SetingView: React.FC = () => {
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-sm font-semibold transition-colors"
+                disabled={isSavingRole}
+                className="px-5 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
               >
-                {editingRole ? 'Simpan Template Role' : 'Simpan Template Baru'}
+                {isSavingRole
+                  ? 'Menyimpan...'
+                  : editingRole
+                    ? 'Simpan Template Role'
+                    : 'Simpan Template Baru'}
               </button>
             </div>
           </form>

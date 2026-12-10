@@ -85,6 +85,7 @@ import {
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import { WholesaleSchemeModal } from '../common/WholesaleSchemeModal';
+import { SimulasiHargaTargetGmSection } from './SimulasiHargaTargetGmSection';
 import {
   MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
   MasterWholesalePriceStore,
@@ -1139,7 +1140,12 @@ export const SimulasiHargaView: React.FC = () => {
   // Derived rows across full dataset (including Master H.Jual Grs & 6 Harga per Range from Wholesale Engine)
   const computedRows = useMemo<ComputedHargaEntry[]>(() => {
     return liveRows.map((row) => {
-      const derived = computeSimulasiHargaRowDerived(row, data.targetGmTotalPct, data.rules);
+      const derived = computeSimulasiHargaRowDerived(
+        row,
+        data.targetGmTotalPct,
+        data.rules,
+        periodKey
+      );
       const actualHGrs = lookupMasterWholesalePrice(row.itemCode, masterWholesaleLookup);
       const baseRetailForTiers =
         derived.recFixed > 0 ? derived.recFixed : derived.effectiveRecHargaJual;
@@ -1169,6 +1175,7 @@ export const SimulasiHargaView: React.FC = () => {
     liveRows,
     data.targetGmTotalPct,
     data.rules,
+    periodKey,
     masterWholesaleLookup,
     wholesaleConfig,
     wholesaleRuleIndex,
@@ -1623,7 +1630,12 @@ export const SimulasiHargaView: React.FC = () => {
           ...row,
           recPriceManualOverride: false,
         };
-        const d = computeSimulasiHargaRowDerived(cleanRow, activeTotalPct, activeRules);
+        const d = computeSimulasiHargaRowDerived(
+          cleanRow,
+          activeTotalPct,
+          activeRules,
+          periodKey
+        );
         totalRecDpp += d.recDppTotal;
         totalRecGp += d.recGpTotal;
         return {
@@ -1929,7 +1941,12 @@ export const SimulasiHargaView: React.FC = () => {
         autoRecKeys.forEach((k) => {
           const row = existingMap.get(k);
           if (!row) return;
-          const d = computeSimulasiHargaRowDerived(row, data.targetGmTotalPct, nextRules);
+          const d = computeSimulasiHargaRowDerived(
+            row,
+            data.targetGmTotalPct,
+            nextRules,
+            periodKey
+          );
           row.recHargaJual = d.suggestedRecHargaJual;
           row.recPriceManualOverride = false;
         });
@@ -3329,6 +3346,54 @@ export const SimulasiHargaView: React.FC = () => {
           unitLabel="item"
         />
       </div>
+
+      {/* Tabel Target GM% per Tag / Dept / Subdept / Cat / Subcat / Item Name (Periode Per Bulan) */}
+      <SimulasiHargaTargetGmSection
+        liveRows={liveRows}
+        rules={data.rules}
+        targetGmTotalPct={data.targetGmTotalPct}
+        activeYear={selectedYear}
+        activeMonth={selectedMonth}
+        canExport={canExport}
+        onChangeRulesLive={(nextRules) => {
+          const normalized = normalizeRulesWithMasterRoles(nextRules);
+          masterGmRef.current = {
+            targetGmTotalPct: data.targetGmTotalPct,
+            rules: normalized,
+            hasPersistedConfig: true,
+          };
+          setData((prev) => ({
+            ...prev,
+            rules: normalized,
+          }));
+          setIsDirty(true);
+        }}
+        onSaveRulesPersist={(nextRules) => {
+          const normalized = normalizeRulesWithMasterRoles(nextRules);
+          writeMasterTargetGmConfig({
+            targetGmTotalPct: data.targetGmTotalPct,
+            rules: normalized,
+          });
+          masterGmRef.current = {
+            targetGmTotalPct: data.targetGmTotalPct,
+            rules: normalized,
+            hasPersistedConfig: true,
+          };
+          const nextPayload: SimulasiHargaPeriodData = {
+            ...data,
+            rules: normalized,
+            rows: liveRows,
+          };
+          saveHargaPeriodData(nextPayload);
+          setData(nextPayload);
+          setSavedPeriods(listSavedHargaPeriods());
+          setIsDirty(false);
+          pushToast(
+            `Target GM% berhasil disimpan & diterapkan ke Simulasi Harga (${formatPeriodLabel(periodKey)})`,
+            'success'
+          );
+        }}
+      />
 
       {/* Modal: Master Target GM% */}
       {showTargetGmModal && (

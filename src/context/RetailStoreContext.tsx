@@ -1466,10 +1466,16 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     (async () => {
       try {
-        // Always load users, role templates & auto-backup config from backend (works in both PG & fallback modes)
+        // Load users, role templates & auto-backup config from backend.
+        // Only overwrite localStorage state when PostgreSQL is actually connected (dbConnected !== false),
+        // so local fallback edits are never wiped by static server fallback defaults.
         const [usersRes, rolesRes, autoBackupRes] = await Promise.all([
-          apiFetch<{ users?: AppUserAccount[] }>('/api/users', { silent: true }),
-          apiFetch<{ roles?: RoleTemplate[] }>('/api/roles', { silent: true }),
+          apiFetch<{ users?: AppUserAccount[]; dbConnected?: boolean }>('/api/users', {
+            silent: true,
+          }),
+          apiFetch<{ roles?: RoleTemplate[]; dbConnected?: boolean }>('/api/roles', {
+            silent: true,
+          }),
           fetchServerAutoBackupConfig(),
         ]);
         if (cancelled) return;
@@ -1481,10 +1487,20 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           }
         }
 
-        if (usersRes.ok && Array.isArray(usersRes.data?.users) && usersRes.data.users.length > 0) {
+        if (
+          usersRes.ok &&
+          usersRes.data?.dbConnected !== false &&
+          Array.isArray(usersRes.data?.users) &&
+          usersRes.data.users.length > 0
+        ) {
           setAppUsers(sanitizeUserMenus(usersRes.data.users));
         }
-        if (rolesRes.ok && Array.isArray(rolesRes.data?.roles) && rolesRes.data.roles.length > 0) {
+        if (
+          rolesRes.ok &&
+          rolesRes.data?.dbConnected !== false &&
+          Array.isArray(rolesRes.data?.roles) &&
+          rolesRes.data.roles.length > 0
+        ) {
           setRoleTemplates(
             rolesRes.data.roles.map((rt) => ({
               ...rt,
@@ -6763,6 +6779,9 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             : r
         )
       );
+      if (patch.syncAssignedUsers && currentUser && currentUser.role === roleId) {
+        await refreshSession();
+      }
       pushToast(`Template Role "${nextName}" berhasil diperbarui`);
       return { ok: true };
     }
@@ -6902,8 +6921,12 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       try {
         if (authUser) {
           const [usersRes, rolesRes, autoBackupRes] = await Promise.all([
-            apiFetch<{ users?: AppUserAccount[] }>('/api/users', { silent: true }).catch(() => ({ ok: false as const, status: 0, data: undefined })),
-            apiFetch<{ roles?: RoleTemplate[] }>('/api/roles', { silent: true }).catch(() => ({ ok: false as const, status: 0, data: undefined })),
+            apiFetch<{ users?: AppUserAccount[]; dbConnected?: boolean }>('/api/users', {
+              silent: true,
+            }).catch(() => ({ ok: false as const, status: 0, data: undefined })),
+            apiFetch<{ roles?: RoleTemplate[]; dbConnected?: boolean }>('/api/roles', {
+              silent: true,
+            }).catch(() => ({ ok: false as const, status: 0, data: undefined })),
             fetchServerAutoBackupConfig().catch(() => null),
           ]);
           if (autoBackupRes) {
@@ -6912,10 +6935,20 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
               setAutoBackupServerPath(autoBackupRes.resolvedFolderPath);
             }
           }
-          if (usersRes.ok && Array.isArray(usersRes.data?.users) && usersRes.data.users.length > 0) {
+          if (
+            usersRes.ok &&
+            usersRes.data?.dbConnected !== false &&
+            Array.isArray(usersRes.data?.users) &&
+            usersRes.data.users.length > 0
+          ) {
             setAppUsers(sanitizeUserMenus(usersRes.data.users));
           }
-          if (rolesRes.ok && Array.isArray(rolesRes.data?.roles) && rolesRes.data.roles.length > 0) {
+          if (
+            rolesRes.ok &&
+            rolesRes.data?.dbConnected !== false &&
+            Array.isArray(rolesRes.data?.roles) &&
+            rolesRes.data.roles.length > 0
+          ) {
             setRoleTemplates(
               rolesRes.data.roles.map((rt) => ({
                 ...rt,

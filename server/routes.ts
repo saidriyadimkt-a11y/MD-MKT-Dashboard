@@ -115,8 +115,10 @@ interface DbUserRow {
 function normalizeDbPermissions(role: string, raw: unknown): UserPermissions {
   const sanitized = sanitizePermissionsInput(raw);
   const rawObj = (raw && typeof raw === 'object' ? raw : {}) as Partial<UserPermissions>;
-  const hasExplicitMenus = Array.isArray(rawObj.allowedMenus) && rawObj.allowedMenus.length > 0;
-  if (role === 'super_admin' && !hasExplicitMenus) {
+  const hasExplicitSelection =
+    (Array.isArray(rawObj.allowedNavIds) && rawObj.allowedNavIds.length > 0) ||
+    (Array.isArray(rawObj.allowedMenus) && rawObj.allowedMenus.length > 0);
+  if (role === 'super_admin' && !hasExplicitSelection) {
     const preset = SERVER_ROLE_PRESETS.super_admin.permissions;
     return {
       ...preset,
@@ -181,9 +183,14 @@ function requirePgOrFallback(res: Response): boolean {
 function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Partial<UserPermissions>;
+  const hasNavIds = Array.isArray(p.allowedNavIds);
   return {
-    allowedMenus: Array.isArray(p.allowedMenus) ? p.allowedMenus : ['sales-perform'],
-    ...(Array.isArray(p.allowedNavIds) ? { allowedNavIds: p.allowedNavIds } : {}),
+    allowedMenus: Array.isArray(p.allowedMenus)
+      ? p.allowedMenus
+      : hasNavIds
+        ? []
+        : ['sales-perform'],
+    ...(hasNavIds ? { allowedNavIds: Array.from(new Set(p.allowedNavIds)) } : {}),
     allowedBranchIds: Array.isArray(p.allowedBranchIds) ? p.allowedBranchIds : [],
     canExport: Boolean(p.canExport),
     canImport: Boolean(p.canImport),

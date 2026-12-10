@@ -784,10 +784,40 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
   'mkt-dm-meta': ['crm-dm-meta'],
   'mkt-dm-tiktok': ['crm-dm-tiktok'],
   'mkt-dm-google': ['crm-dm-google'],
-  'mkt-event-report': ['crm-event-report', 'crm-event-proposal', 'crm-event-jadwal'],
-  'mkt-event-cs-event': ['crm-event-report', 'crm-event-proposal', 'crm-event-jadwal'],
-  'mkt-cs-report': ['crm-cs-overview', 'crm-cs-tickets'],
-  'mkt-event-cs-cs': ['crm-cs-overview', 'crm-cs-tickets'],
+  'mkt-social-meta': ['crm-dm-meta'],
+  'mkt-social-tiktok': ['crm-dm-tiktok', 'crm-dm-google'],
+  'mkt-event-report': [
+    'crm-event-report',
+    'crm-event-proposal',
+    'crm-event-jadwal',
+    'crm-program-activity',
+    'crm-program-monitoring',
+  ],
+  'mkt-event-cs-event': [
+    'crm-event-report',
+    'crm-event-proposal',
+    'crm-event-jadwal',
+    'crm-program-activity',
+    'crm-program-monitoring',
+  ],
+  'mkt-cs-report': [
+    'crm-cs-overview',
+    'crm-cs-tickets',
+    'crm-cs-chatbot-wa',
+    'crm-cs-chatbot-ig',
+    'crm-cs-chatbot-fb',
+    'crm-cs-chatbot-tt',
+    'crm-cs-chatbot-setting',
+  ],
+  'mkt-event-cs-cs': [
+    'crm-cs-overview',
+    'crm-cs-tickets',
+    'crm-cs-chatbot-wa',
+    'crm-cs-chatbot-ig',
+    'crm-cs-chatbot-fb',
+    'crm-cs-chatbot-tt',
+    'crm-cs-chatbot-setting',
+  ],
   'mkt-marketplace-target': ['mp-simulasi-target'],
   'mkt-marketplace-ads': ['mp-ads'],
   'mkt-marketplace-report-sales': ['mp-report-sales'],
@@ -796,10 +826,20 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
 
   // Old Merchandise -> Target
   'tgt-simulasi-target': ['tgt-simulasi-target-store', 'tgt-simulasi-target-marketplace'],
-  'md-simulasi-target': ['tgt-simulasi-target-store', 'tgt-simulasi-target-marketplace'],
-  'mrc-target-planning': ['tgt-simulasi-target-store', 'tgt-simulasi-target-marketplace'],
-  'md-simulasi-harga': ['tgt-simulasi-harga'],
-  'mrc-simulasi-harga': ['tgt-simulasi-harga'],
+  'md-simulasi-target': [
+    'tgt-simulasi-target-store',
+    'tgt-simulasi-target-marketplace',
+    'tgt-master-target-store',
+    'tgt-master-target-marketplace',
+  ],
+  'mrc-target-planning': [
+    'tgt-simulasi-target-store',
+    'tgt-simulasi-target-marketplace',
+    'tgt-master-target-store',
+    'tgt-master-target-marketplace',
+  ],
+  'md-simulasi-harga': ['tgt-simulasi-harga', 'tgt-target-gm'],
+  'mrc-simulasi-harga': ['tgt-simulasi-harga', 'tgt-target-gm'],
   'tgt-master-target': ['tgt-master-target-store', 'tgt-master-target-marketplace'],
   'mst-target': ['tgt-master-target-store', 'tgt-master-target-marketplace'],
 
@@ -807,7 +847,17 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
   'rpt-sales-performance': ['ar-sales-perform'],
   'rpt-daily-sales': ['ar-daily-sales'],
   'rpt-report-gm': ['ar-gm'],
-  'rpt-inventory': ['ar-inventory-oos', 'ar-inventory-dsi', 'ar-inventory-stock', 'inv-mino-pkm'],
+  'rpt-monthly-report': ['ar-monthly-pptx'],
+  'rpt-inventory': [
+    'ar-inventory-oos',
+    'ar-inventory-dsi',
+    'ar-inventory-stock',
+    'inv-product-view',
+    'inv-mino-pkm',
+    'inv-po-jwp',
+    'inv-po-monitoring',
+    'inv-po-report',
+  ],
   'ar-inventory': ['ar-inventory-oos', 'ar-inventory-dsi', 'ar-inventory-stock'],
   'rpt-ai-analisa': ['ar-ai-analytic'],
   'rpt-ai-analisis': ['ar-ai-analytic'],
@@ -819,143 +869,32 @@ export function getEffectiveAllowedNavSet(permissions?: {
 }): Set<string> {
   if (!permissions) return new Set();
   const allowedMenus = permissions.allowedMenus ?? [];
+  const validSelectableIds = new Set(getAllSelectableNavIds());
+
+  // When explicit granular `allowedNavIds` are saved (e.g. from Seting > Hak Akses),
+  // strictly respect the admin's exact checked/unchecked selections instead of force-re-adding menus.
   if (Array.isArray(permissions.allowedNavIds)) {
+    // Legacy empty-array record that only had `allowedMenus` populated: migrate once from menus
+    if (permissions.allowedNavIds.length === 0 && allowedMenus.length > 0) {
+      return new Set(deriveAllowedNavIdsFromMenus(allowedMenus));
+    }
+
     const out = new Set<string>();
     for (const rawId of permissions.allowedNavIds) {
-      out.add(rawId);
-      const mapped = LEGACY_NAV_ID_ALIASES[rawId];
-      if (mapped) mapped.forEach((m) => out.add(m));
+      if (validSelectableIds.has(rawId)) {
+        out.add(rawId);
+      } else {
+        const mapped = LEGACY_NAV_ID_ALIASES[rawId];
+        if (mapped) {
+          mapped.forEach((m) => {
+            if (validSelectableIds.has(m)) out.add(m);
+          });
+        }
+      }
     }
-
-    // Sync target & merchandise menus
-    if (allowedMenus.includes('simulasi-target')) {
-      out.add('tgt-simulasi-target-store');
-      out.add('tgt-simulasi-target-marketplace');
-    }
-    if (allowedMenus.includes('simulasi-harga')) {
-      out.add('tgt-simulasi-harga');
-      out.add('tgt-target-gm');
-    }
-    if (allowedMenus.includes('target-gm')) out.add('tgt-target-gm');
-    if (allowedMenus.includes('master-target') || allowedMenus.includes('master') || allowedMenus.includes('simulasi-target')) {
-      out.add('tgt-master-target-store');
-      out.add('tgt-master-target-marketplace');
-    }
-
-    // Sync Analytic & Report menus
-    if (allowedMenus.includes('sales-perform')) out.add('ar-sales-perform');
-    if (allowedMenus.includes('report-spd-std-apc')) out.add('ar-daily-sales');
-    if (
-      allowedMenus.includes('report-gm') ||
-      out.has('ar-daily-sales') ||
-      out.has('ar-sales-perform')
-    ) {
-      out.add('ar-gm');
-    }
-    if (allowedMenus.includes('report-stok')) {
-      out.add('ar-inventory-oos');
-      out.add('ar-inventory-dsi');
-      out.add('ar-inventory-stock');
-      out.add('inv-mino-pkm');
-    }
-    const hasAnyArInventory =
-      out.has('ar-inventory') ||
-      out.has('ar-inventory-oos') ||
-      out.has('ar-inventory-dsi') ||
-      out.has('ar-inventory-stock');
-    if (
-      allowedMenus.includes('inv-product-view') ||
-      allowedMenus.includes('inv-mino-pkm') ||
-      allowedMenus.includes('inv-po-jwp') ||
-      allowedMenus.includes('inv-po-monitoring') ||
-      allowedMenus.includes('inv-po-report') ||
-      allowedMenus.includes('report-stok') ||
-      allowedMenus.includes('master') ||
-      allowedMenus.includes('sales-perform') ||
-      allowedMenus.includes('seting') ||
-      out.has('inv-mino-pkm') ||
-      hasAnyArInventory
-    ) {
-      out.add('inv-product-view');
-      out.add('inv-mino-pkm');
-      out.add('inv-po-jwp');
-      out.add('inv-po-monitoring');
-      out.add('inv-po-report');
-    }
-    if (
-      allowedMenus.includes('report-monthly-pptx') ||
-      allowedMenus.includes('sales-perform') ||
-      allowedMenus.includes('report-gm') ||
-      allowedMenus.includes('report-stok') ||
-      allowedMenus.includes('seting') ||
-      out.has('ar-sales-perform') ||
-      hasAnyArInventory
-    ) {
-      out.add('ar-monthly-pptx');
-    }
-    if (allowedMenus.includes('ai-analisis')) out.add('ar-ai-analytic');
-
-    // Sync Promosi menus
-    if (allowedMenus.includes('simulasi-promo')) out.add('prm-kkp');
-    if (
-      allowedMenus.includes('report-promo') ||
-      allowedMenus.includes('simulasi-promo') ||
-      out.has('prm-kkp')
-    ) {
-      out.add('prm-report-promo');
-    }
-
-    // Sync CRM & Digital Marketing & CS Chatbot menus
-    const hasAnyCrmOrMarketing =
-      allowedMenus.includes('marketing-dashboard') ||
-      allowedMenus.includes('simulasi-promo') ||
-      allowedMenus.includes('report-promo') ||
-      allowedMenus.includes('report-member') ||
-      allowedMenus.includes('dm-meta') ||
-      allowedMenus.includes('dm-tiktok') ||
-      allowedMenus.includes('dm-google') ||
-      allowedMenus.includes('seting') ||
-      Array.from(out).some((id) => id.startsWith('crm-') || id.startsWith('mkt-'));
-
-    if (hasAnyCrmOrMarketing) {
-      out.add('crm-member');
-      out.add('crm-dm-meta');
-      out.add('crm-dm-tiktok');
-      out.add('crm-dm-google');
-      out.add('crm-event-proposal');
-      out.add('crm-event-jadwal');
-      out.add('crm-event-report');
-      out.add('crm-program-activity');
-      out.add('crm-program-monitoring');
-      out.add('crm-cs-overview');
-      out.add('crm-cs-chatbot-wa');
-      out.add('crm-cs-chatbot-ig');
-      out.add('crm-cs-chatbot-fb');
-      out.add('crm-cs-chatbot-tt');
-      out.add('crm-cs-chatbot-setting');
-      out.add('crm-cs-tickets');
-    }
-
-    if (allowedMenus.includes('report-member')) out.add('crm-member');
-    if (allowedMenus.includes('dm-meta')) out.add('crm-dm-meta');
-    if (allowedMenus.includes('dm-tiktok')) out.add('crm-dm-tiktok');
-    if (allowedMenus.includes('dm-google')) out.add('crm-dm-google');
-
-    // Sync Master & Marketplace
-    if (allowedMenus.includes('master-tag-product') || allowedMenus.includes('master')) {
-      out.add('mst-tag-product');
-    }
-    if (allowedMenus.includes('master') || allowedMenus.includes('seting')) {
-      out.add('inv-mino-pkm');
-      out.add('mp-simulasi-target');
-      out.add('mp-ads');
-      out.add('mp-report-sales');
-      out.add('mp-report-promo');
-      out.add('mp-report-ads');
-    }
-
     return out;
   }
+
   return new Set(deriveAllowedNavIdsFromMenus(allowedMenus));
 }
 
