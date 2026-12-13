@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import { Branch, DisplayUnit } from '../../types/retail';
 import { addDaysUTCISO, resolveMappedLyDate } from '../../utils/hijriCalendar';
 import { computeWeightedGmPct, resolveLineNsAndGp } from '../../utils/gmMetrics';
@@ -1831,7 +1832,7 @@ export const SalesPerformView: React.FC = () => {
           </h1>
         </div>
 
-        <div className="no-print flex items-center gap-2.5">
+        <div className="no-print flex flex-wrap items-center gap-2">
           {/* Penuh / Jutaan / Miliyaran Switch */}
           <div className="flex items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
             {(
@@ -1872,6 +1873,9 @@ export const SalesPerformView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Inline Store, Period & LY Filter Strip */}
+      <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
 
       <ReportSlideDeck
         isOpen={slideshowOpen}

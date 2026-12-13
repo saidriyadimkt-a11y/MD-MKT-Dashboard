@@ -1,20 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Menu,
-  Store,
   Settings,
   LogOut,
   ChevronDown,
   Sun,
   Moon,
-  CalendarRange,
   Maximize2,
   Minimize2,
   Loader2,
   RefreshCw,
   LayoutGrid,
   ChevronRight,
-  Check,
   Bell,
   AlertTriangle,
   MessageCircle,
@@ -23,12 +20,6 @@ import {
   Eye,
 } from 'lucide-react';
 import { isViewOnlyPermissions } from '../../utils/permissionUtils';
-import {
-  encodeSelectedBranchIds,
-  formatBranchSelectionLabel,
-  isAllBranchesSelected,
-  parseSelectedBranchIds,
-} from '../../utils/branchFilter';
 import { hydrateTagProductRulesFromApi } from '../../utils/tagProductRules';
 import { globalLoading, GlobalLoaderMode } from '../../utils/globalLoading';
 import { useRetailStore } from '../../context/RetailStoreContext';
@@ -47,7 +38,6 @@ import {
   isModuleAccessible,
   isNavNodeAllowed,
 } from '../../data/erpNavigation';
-import { SingleCalendarRangePicker } from '../common/SingleCalendarRangePicker';
 import { ErpBrandLogo, ModuleLauncherIcon } from '../common/ModuleIcons';
 
 interface TopBarProps {
@@ -81,19 +71,12 @@ export const TopBar: React.FC<TopBarProps> = ({
     activeNavId,
     isNavigating,
     isSyncingToServer,
-    accessibleBranches,
     products,
     currentUser,
     getRoleLabel,
     logoutAppUser,
-    filters,
-    dateBounds,
     settings,
-    calendarComparisonMode,
-    setCalendarComparisonMode,
     updateSettings,
-    setSelectedBranchId,
-    setCustomDateRange,
     setActiveMenu,
     openModule,
     selectNavNode,
@@ -111,7 +94,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [launcherSwitcherOpen, setLauncherSwitcherOpen] = useState(false);
   const [switcherExpandedIds, setSwitcherExpandedIds] = useState<Set<string>>(() => new Set());
   const [alertsOpen, setAlertsOpen] = useState(false);
-  const [branchMenuOpen, setBranchMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isGlobalRefreshing, setIsGlobalRefreshing] = useState(false);
   const [loaderMode, setLoaderMode] = useState<GlobalLoaderMode>(() => globalLoading.getMode());
@@ -124,7 +106,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const alertsRef = useRef<HTMLDivElement | null>(null);
-  const branchMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -136,7 +117,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!userMenuOpen && !launcherSwitcherOpen && !branchMenuOpen && !alertsOpen) return;
+    if (!userMenuOpen && !launcherSwitcherOpen && !alertsOpen) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
       if (userMenuRef.current && !userMenuRef.current.contains(target)) {
@@ -148,16 +129,12 @@ export const TopBar: React.FC<TopBarProps> = ({
       if (alertsRef.current && !alertsRef.current.contains(target)) {
         setAlertsOpen(false);
       }
-      if (branchMenuRef.current && !branchMenuRef.current.contains(target)) {
-        setBranchMenuOpen(false);
-      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setUserMenuOpen(false);
         setLauncherSwitcherOpen(false);
         setAlertsOpen(false);
-        setBranchMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -166,7 +143,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [userMenuOpen, launcherSwitcherOpen, branchMenuOpen, alertsOpen]);
+  }, [userMenuOpen, launcherSwitcherOpen, alertsOpen]);
 
   const handleToggleFullscreen = async () => {
     try {
@@ -208,62 +185,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   const canOpenSeting =
     allowedMenus.includes('seting') ||
     (Array.isArray(allowedNavIds) && allowedNavIds.includes('seting'));
-  const isSingleBranchRestricted =
-    Boolean(currentUser?.permissions?.allowedBranchIds?.length) &&
-    accessibleBranches.length === 1;
-
-  const accessibleBranchIds = accessibleBranches.map((b) => b.id);
-  const allBranchesLabel = currentUser?.permissions?.allowedBranchIds?.length
-    ? `${t('allAccessStores')} (${accessibleBranches.length})`
-    : t('allStores');
-  const isAllBranchChecked = isAllBranchesSelected(filters.selectedBranchId);
-  const selectedBranchIdSet = new Set(
-    isAllBranchChecked
-      ? accessibleBranchIds
-      : parseSelectedBranchIds(filters.selectedBranchId)
-  );
-  const selectedBranchCount = isAllBranchChecked
-    ? accessibleBranches.length
-    : accessibleBranches.filter((b) => selectedBranchIdSet.has(b.id)).length;
-  const branchButtonLabel = formatBranchSelectionLabel(
-    accessibleBranches,
-    filters.selectedBranchId,
-    { allLabel: allBranchesLabel, compact: true }
-  );
-  const branchButtonTitle = formatBranchSelectionLabel(
-    accessibleBranches,
-    filters.selectedBranchId,
-    { allLabel: allBranchesLabel, compact: false, maxNames: 10 }
-  );
-
-  const handleToggleBranchItem = (branchId: string) => {
-    if (isSingleBranchRestricted) return;
-    const nextIds = new Set(
-      isAllBranchChecked
-        ? accessibleBranchIds
-        : parseSelectedBranchIds(filters.selectedBranchId)
-    );
-    if (nextIds.has(branchId)) {
-      nextIds.delete(branchId);
-    } else {
-      nextIds.add(branchId);
-    }
-    setSelectedBranchId(encodeSelectedBranchIds(Array.from(nextIds), accessibleBranchIds));
-  };
-
-  const handleSelectOnlyBranch = (branchId: string) => {
-    if (isSingleBranchRestricted) return;
-    setSelectedBranchId(encodeSelectedBranchIds([branchId], accessibleBranchIds));
-  };
-
-  const handleSelectAllBranches = () => {
-    if (isSingleBranchRestricted) return;
-    setSelectedBranchId('all');
-  };
 
   // Breadcrumb segments
-  const activeNode =
-    activeModule && activeNavId ? findNavNodeById(activeModule, activeNavId) : null;
   const activeTrail =
     activeModule && activeNavId ? findNavTrailById(activeModule, activeNavId) : [];
 
@@ -328,16 +251,6 @@ export const TopBar: React.FC<TopBarProps> = ({
     selectNavNode,
     setActiveMenu,
   ]);
-
-  const showDataFilters =
-    !isLauncher &&
-    (!activeNode || (!activeNode.children?.length && Boolean(activeNode.targetMenu))) &&
-    (activeMenu === 'sales-perform' ||
-      activeMenu === 'report-spd-std-apc' ||
-      activeMenu === 'report-gm' ||
-      activeMenu === 'report-stok' ||
-      activeMenu === 'monitoring-upload' ||
-      activeMenu === 'ai-analisis');
 
   const handleGlobalRefresh = async () => {
     if (isGlobalRefreshing || isRefreshingWorkspace) return;
@@ -506,11 +419,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           {/* Active Breadcrumb */}
           <nav
             aria-label="Breadcrumb"
-            className={`items-center gap-1 min-w-0 pl-2 border-l border-[#C9C09D] dark:border-slate-800 text-xs ${
-              showDataFilters && filters.dateRangePreset === 'custom'
-                ? 'hidden 2xl:flex'
-                : 'hidden sm:flex'
-            }`}
+            className="hidden sm:flex items-center gap-1 min-w-0 pl-2 border-l border-[#C9C09D] dark:border-slate-800 text-xs"
           >
             {breadcrumbItems.map((item, idx) => {
               const isLast = idx === breadcrumbItems.length - 1;
@@ -569,192 +478,6 @@ export const TopBar: React.FC<TopBarProps> = ({
               {isGlobalRefreshing || isRefreshingWorkspace ? t('loading') : 'Refresh'}
             </span>
           </button>
-
-          {showDataFilters && (
-            <>
-              {/* Multi-Select Branch Selector */}
-              <div ref={branchMenuRef} className="relative flex items-center">
-                <button
-                  type="button"
-                  disabled={isSingleBranchRestricted}
-                  onClick={() => setBranchMenuOpen((v) => !v)}
-                  title={branchButtonTitle}
-                  aria-haspopup="listbox"
-                  aria-expanded={branchMenuOpen}
-                  className={`inline-flex items-center gap-1.5 pl-2.5 pr-2 py-1 max-w-[155px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:opacity-80 disabled:cursor-not-allowed cursor-pointer ${
-                    branchMenuOpen
-                      ? 'border-[#7A6A22] dark:border-[#F9A602] ring-2 ring-[#7A6A22]/25 dark:ring-[#F9A602]/30 bg-[#FAF6EF] dark:bg-slate-800 text-[#5C4E0E] dark:text-white'
-                      : 'border-[#C9C09D] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 hover:bg-[#EAE3CB] dark:hover:bg-slate-700/90'
-                  }`}
-                >
-                  <Store className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 shrink-0" />
-                  <span className="truncate">{branchButtonLabel}</span>
-                  {!isAllBranchChecked && selectedBranchCount > 1 && (
-                    <span className="inline-flex items-center justify-center min-w-[18px] h-[16px] px-1 rounded text-[10px] font-bold font-mono-num bg-[#7A6A22] dark:bg-[#F9A602] text-white shrink-0">
-                      {selectedBranchCount}
-                    </span>
-                  )}
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 shrink-0 transition-transform ${
-                      branchMenuOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {branchMenuOpen && !isSingleBranchRestricted && (
-                  <div
-                    role="listbox"
-                    aria-multiselectable="true"
-                    className="absolute left-0 sm:left-auto sm:right-0 top-full mt-1.5 w-64 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 shadow-xl py-1.5 z-50"
-                  >
-                    <div className="px-2 pb-1.5 mb-1 border-b border-[#EFE9D4] dark:border-slate-800">
-                      <button
-                        type="button"
-                        onClick={handleSelectAllBranches}
-                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                          isAllBranchChecked
-                            ? 'bg-[#FAF6EF] dark:bg-indigo-950/60 text-[#5C4E0E] dark:text-indigo-200'
-                            : 'text-[#5C4E0E] dark:text-slate-200 hover:bg-[#FAF6EF] dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`w-4 h-4 rounded flex items-center justify-center border transition-colors shrink-0 ${
-                              isAllBranchChecked
-                                ? 'bg-[#7A6A22] border-[#7A6A22] dark:bg-[#F9A602] dark:border-[#F9A602] text-white'
-                                : 'border-[#C9C09D] dark:border-slate-600 bg-white dark:bg-slate-800'
-                            }`}
-                          >
-                            {isAllBranchChecked && <Check className="w-3 h-3 stroke-[2.75]" />}
-                          </span>
-                          <span className="truncate">{allBranchesLabel}</span>
-                        </span>
-                        <span className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 shrink-0">
-                          {selectedBranchCount}/{accessibleBranches.length}
-                        </span>
-                      </button>
-                    </div>
-
-                    <div className="max-h-64 overflow-y-auto px-2 space-y-0.5">
-                      {accessibleBranches.map((b) => {
-                        const checked = selectedBranchIdSet.has(b.id);
-                        return (
-                          <div
-                            key={b.id}
-                            className={`group flex items-center justify-between gap-1.5 rounded-lg transition-colors ${
-                              checked
-                                ? 'bg-[#FAF6EF]/80 dark:bg-slate-800/80'
-                                : 'hover:bg-[#FAF6EF]/60 dark:hover:bg-slate-800/50'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={checked}
-                              onClick={() => handleToggleBranchItem(b.id)}
-                              className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 text-left text-xs text-[#5C4E0E] dark:text-slate-200"
-                            >
-                              <span
-                                className={`w-4 h-4 rounded flex items-center justify-center border transition-colors shrink-0 ${
-                                  checked
-                                    ? 'bg-[#7A6A22] border-[#7A6A22] dark:bg-[#F9A602] dark:border-[#F9A602] text-white'
-                                    : 'border-[#C9C09D] dark:border-slate-600 bg-white dark:bg-slate-800'
-                                }`}
-                              >
-                                {checked && <Check className="w-3 h-3 stroke-[2.75]" />}
-                              </span>
-                              <span
-                                className={`truncate ${
-                                  checked ? 'font-semibold text-[#5C4E0E] dark:text-white' : 'font-medium'
-                                }`}
-                              >
-                                {b.name}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleSelectOnlyBranch(b.id)}
-                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 mr-1.5 px-1.5 py-0.5 rounded text-[10px] font-semibold text-[#7A6A22] dark:text-indigo-300 hover:bg-[#EAE3CB] dark:hover:bg-indigo-950/70 transition-opacity shrink-0"
-                            >
-                              {t('onlyThis')}
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="mt-1.5 pt-1.5 px-2.5 border-t border-[#EFE9D4] dark:border-slate-800 flex items-center justify-between gap-2 text-[11px]">
-                      <span className="text-[#7A6A22] dark:text-slate-400 truncate">
-                        {isAllBranchChecked
-                          ? t('allStoresActive')
-                          : `${selectedBranchCount} ${t('storesSelected')}`}
-                      </span>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {!isAllBranchChecked && (
-                          <button
-                            type="button"
-                            onClick={handleSelectAllBranches}
-                            className="px-2 py-0.5 rounded font-semibold text-[#7A6A22] dark:text-indigo-400 hover:bg-[#FAF6EF] dark:hover:bg-slate-800 transition-colors"
-                          >
-                            {t('reset')}
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setBranchMenuOpen(false)}
-                          className="px-2.5 py-0.5 rounded-md font-semibold bg-[#7A6A22] dark:bg-[#F9A602] text-white hover:opacity-90 transition-opacity"
-                        >
-                          {t('done')}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Unified Period Calendar Range Picker */}
-              <SingleCalendarRangePicker
-                startDate={dateBounds.startISO}
-                endDate={dateBounds.endISO}
-                onChangeRange={(s, e) => setCustomDateRange(s, e)}
-                locale={language === 'en' ? 'en' : 'id'}
-              />
-
-              {/* Global LY Basis Switch: Masehi / Hijriyah */}
-              <div
-                className="flex items-center p-0.5 rounded-lg bg-[#FAF6EF]/80 dark:bg-slate-800 border border-[#C9C09D] dark:border-slate-700 text-[11px] shrink-0"
-                role="group"
-                aria-label="LY Calendar Basis"
-              >
-                <span className="hidden xl:inline-flex items-center gap-1 pl-1.5 pr-1 font-semibold text-[#7A6A22] dark:text-slate-400">
-                  <CalendarRange className="w-3 h-3" />
-                  <span>LY:</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCalendarComparisonMode('masehi')}
-                  className={`px-2 py-0.5 rounded-md font-semibold transition-colors whitespace-nowrap ${
-                    calendarComparisonMode === 'masehi'
-                      ? 'bg-[#7A6A22] dark:bg-[#F9A602] text-white'
-                      : 'text-[#5C4E0E] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:text-white'
-                  }`}
-                >
-                  Masehi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCalendarComparisonMode('hijriyah')}
-                  className={`px-2 py-0.5 rounded-md font-semibold transition-colors whitespace-nowrap ${
-                    calendarComparisonMode === 'hijriyah'
-                      ? 'bg-emerald-700 dark:bg-emerald-600 text-white'
-                      : 'text-[#5C4E0E] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:text-white'
-                  }`}
-                >
-                  Hijriyah
-                </button>
-              </div>
-            </>
-          )}
 
           {/* Language Switcher (ID | EN) — instant, zero state reset */}
           <div

@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
   SingleCalendarRangePicker,
@@ -1426,6 +1427,9 @@ export const ReportGmView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Inline Store, Period & LY Filter Strip */}
+      <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
 
       {/* KPI Summary Cards — with LM row directly ABOVE LY row */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">

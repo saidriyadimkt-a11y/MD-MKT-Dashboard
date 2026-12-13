@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import {
   exportToCSV,
   formatDateID,
@@ -1765,6 +1766,9 @@ export const ReportSpdStdApcView: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Inline Store, Period & LY Filter Strip */}
+      <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
 
       <ReportSlideDeck
         isOpen={slideshowOpen}

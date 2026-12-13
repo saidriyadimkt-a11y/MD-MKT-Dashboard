@@ -52,6 +52,7 @@ import { AutoBackupSettingsPanel } from './AutoBackupSettingsPanel';
 import { TablePagination } from '../common/TablePagination';
 import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
+import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 
 type MonitoringSubTab = 'monitoring' | 'backup' | 'autobackup' | 'restore';
 type DailyUploadKind = 'customer-invoices' | 'daily-sales-perf' | 'daily-stock';
@@ -1211,59 +1212,65 @@ export const MonitoringUploadView: React.FC = () => {
         </div>
       </div>
 
-      {/* Sub-menu Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 w-fit max-w-full">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('monitoring')}
-          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'monitoring'
-              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <CalendarCheck2 className="w-4 h-4 text-[#F9A602]" />
-          <span>Monitoring &amp; Kelengkapan</span>
-        </button>
+      {/* Sub-menu Navigation Tabs + Inline Store & Period Filter */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5 p-1.5 rounded-2xl bg-slate-100/90 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 w-fit max-w-full">
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('monitoring')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'monitoring'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <CalendarCheck2 className="w-4 h-4 text-[#F9A602]" />
+            <span>Monitoring &amp; Kelengkapan</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('backup')}
-          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'backup'
-              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <HardDriveDownload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          <span>Backup Data</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('backup')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'backup'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <HardDriveDownload className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span>Backup Data</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('autobackup')}
-          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'autobackup'
-              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-          <span>Auto Backup</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('autobackup')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'autobackup'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Clock className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+            <span>Auto Backup</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('restore')}
-          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-            activeSubTab === 'restore'
-              ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-              : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-          }`}
-        >
-          <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-          <span>Import Backup / Pemulihan</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setActiveSubTab('restore')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+              activeSubTab === 'restore'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <RotateCcw className="w-4 h-4 text-amber-600 dark:text-amber-400" />
+            <span>Import Backup / Pemulihan</span>
+          </button>
+        </div>
+
+        {activeSubTab === 'monitoring' && (
+          <WorkspaceFilterBar showStore showPeriod align="right" />
+        )}
       </div>
 
       {activeSubTab === 'backup' && <BackupDataPanel />}

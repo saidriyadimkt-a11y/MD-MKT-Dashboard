@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import { useAuth } from '../../context/AuthContext';
 import { apiFetch } from '../../lib/apiClient';
 import {
@@ -1265,6 +1266,9 @@ export const AiAnalisaView: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Inline Store, Period & LY Filter Strip */}
+      <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
 
       <ReportSlideDeck
         isOpen={slideshowOpen}

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
@@ -2792,6 +2793,9 @@ export const ReportStokView: React.FC<ReportStokViewProps> = ({ lockedTab }) => 
           )}
         </div>
       </div>
+
+      {/* Inline Store & Period Filter Strip */}
+      <WorkspaceFilterBar showStore showPeriod align="left" />
 
       {/* Sub-navigation (hanya jika tidak dikunci oleh submenu sidebar) + Shared Store & Category Filters (khusus DSI) */}
       {(!lockedTab || tab === 'dsi') && (
