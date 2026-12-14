@@ -23,6 +23,24 @@ export const KPI_MONTH_NAMES_ID = [
 
 export type KpiTargetUnit = '%' | 'Rp' | 'Qty' | 'Hari' | 'Skor' | 'Text';
 
+export type KpiMeasurementGroup =
+  | 'Corporate Measurement'
+  | 'Functional Measurement'
+  | 'Individual Measurement';
+
+export const KPI_MEASUREMENT_GROUPS: readonly KpiMeasurementGroup[] = [
+  'Corporate Measurement',
+  'Functional Measurement',
+  'Individual Measurement',
+] as const;
+
+export function normalizeKpiMeasurementGroup(raw?: string | null): KpiMeasurementGroup {
+  const s = (raw || '').trim().toLowerCase();
+  if (s.includes('corp')) return 'Corporate Measurement';
+  if (s.includes('indiv')) return 'Individual Measurement';
+  return 'Functional Measurement';
+}
+
 export interface KpiScaleCriteria {
   s5: string;
   s4: string;
@@ -33,6 +51,7 @@ export interface KpiScaleCriteria {
 
 export interface KpiPlanItem {
   id: string;
+  measurementGroup?: KpiMeasurementGroup;
   programKerja: string;
   targetValue: number;
   targetDisplay: string;

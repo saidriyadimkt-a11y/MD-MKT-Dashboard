@@ -2,10 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Award,
-  BarChart3,
   Calendar,
   CheckCircle2,
-  ClipboardList,
   Clock,
   Download,
   FileSpreadsheet,
@@ -26,14 +24,15 @@ import { canUserEditData } from '../../utils/permissionUtils';
 import { getTodayISO, resolveActiveYearMonth } from '../../utils/currentDate';
 import { exportWorkbookXLSX } from '../../utils/promoMerchEngine';
 import { parseKpiExcelFile } from '../../utils/kpiExcelImport';
-import { KpiReportSection } from './KpiReportSection';
 import {
   KPI_MAX_ROWS,
   KPI_MAX_WEIGHT_PCT,
+  KPI_MEASUREMENT_GROUPS,
   KPI_MONTH_NAMES_ID,
   KPI_UPDATED_EVENT,
   KpiApprovalStatus,
   KpiEmployeeSheet,
+  KpiMeasurementGroup,
   KpiMonthlyPeriodRecord,
   KpiMonthlyRowEntry,
   KpiPlanItem,
@@ -49,6 +48,7 @@ import {
   loadKpiStoreAsync,
   makeKpiSheetKey,
   normalizeEmployeeKey,
+  normalizeKpiMeasurementGroup,
   readKpiStore,
   writeKpiStore,
 } from '../../utils/kpiStorage';
@@ -67,20 +67,51 @@ function formatShortDateTime(iso?: string): string {
   });
 }
 
+const GROUP_BAND_STYLE: Record<
+  KpiMeasurementGroup,
+  { bgClass: string; textClass: string; borderClass: string }
+> = {
+  'Corporate Measurement': {
+    bgClass: 'bg-[#38BDF8] dark:bg-sky-500',
+    textClass: 'text-slate-950',
+    borderClass: 'border-[#0284C7] dark:border-sky-600',
+  },
+  'Functional Measurement': {
+    bgClass: 'bg-[#00FF00] dark:bg-[#22C55E]',
+    textClass: 'text-slate-950',
+    borderClass: 'border-[#16A34A] dark:border-emerald-600',
+  },
+  'Individual Measurement': {
+    bgClass: 'bg-[#FF0000] dark:bg-red-600',
+    textClass: 'text-white',
+    borderClass: 'border-[#B91C1C] dark:border-red-700',
+  },
+};
+
+function formatCommaInt(val: number): string {
+  if (!Number.isFinite(val)) return '0';
+  return Math.round(val).toLocaleString('en-US', { maximumFractionDigits: 0 });
+}
+
+function parseCommaIntInput(raw: string): number {
+  const cleaned = raw.replace(/[^\d-]/g, '');
+  if (!cleaned || cleaned === '-') return 0;
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
+
 function formatTargetDisplay(val: number, unit: KpiTargetUnit, rawDisplay: string): string {
   if (unit === 'Text') return rawDisplay || '-';
-  if (!Number.isFinite(val) || val === 0) return rawDisplay || '0';
-  if (unit === 'Rp') return `Rp ${Math.round(val).toLocaleString('id-ID')}`;
-  if (unit === '%') return `${val.toLocaleString('id-ID', { maximumFractionDigits: 2 })}%`;
-  return `${val.toLocaleString('id-ID', { maximumFractionDigits: 2 })} ${unit}`;
+  if (!Number.isFinite(val) || val === 0) return rawDisplay && rawDisplay !== '0' ? rawDisplay : '-';
+  if (unit === '%') return `${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`;
+  return formatCommaInt(val);
 }
 
 function formatAchievementDisplay(val: number | null | undefined, unit: KpiTargetUnit): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '-';
-  if (unit === 'Rp') return `Rp ${Math.round(val).toLocaleString('id-ID')}`;
-  if (unit === '%') return `${val.toLocaleString('id-ID', { maximumFractionDigits: 2 })}%`;
+  if (unit === '%') return `${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`;
   if (unit === 'Text') return String(val);
-  return `${val.toLocaleString('id-ID', { maximumFractionDigits: 2 })} ${unit}`;
+  return formatCommaInt(val);
 }
 
 const APPROVAL_BADGE_META: Record<
@@ -135,7 +166,6 @@ export const KpiView: React.FC = () => {
   // Centralized KPI Store (localStorage + IndexedDB + PostgreSQL /api/reports/config/kpi_module_v1)
   const [kpiStore, setKpiStore] = useState<KpiStoreData>(() => readKpiStore());
   const [isDirty, setIsDirty] = useState(false);
-  const [activeKpiTab, setActiveKpiTab] = useState<'input' | 'report'>('input');
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   // Admin Modal for Revision Note / Unlock Reason
@@ -341,8 +371,26 @@ export const KpiView: React.FC = () => {
     const avgAcvPct = acvCount > 0 ? acvSum / acvCount : null;
     const category = getKpiScoreCategory(totalAxC);
 
+    // Compute vertical merged rowSpan blocks for consecutive rows sharing the same Group KPI
+    const groupSpanByRowIdx: Array<{ group: KpiMeasurementGroup; rowSpan: number } | null> =
+      new Array(rows.length).fill(null);
+    let gStart = 0;
+    while (gStart < rows.length) {
+      const grp = normalizeKpiMeasurementGroup(rows[gStart].item.measurementGroup);
+      let gEnd = gStart + 1;
+      while (
+        gEnd < rows.length &&
+        normalizeKpiMeasurementGroup(rows[gEnd].item.measurementGroup) === grp
+      ) {
+        gEnd++;
+      }
+      groupSpanByRowIdx[gStart] = { group: grp, rowSpan: gEnd - gStart };
+      gStart = gEnd;
+    }
+
     return {
       rows,
+      groupSpanByRowIdx,
       totalBobotPct: Math.round(totalBobotPct * 100) / 100,
       totalAxC: Math.round(totalAxC * 1000) / 1000,
       avgAcvPct,
@@ -974,35 +1022,7 @@ export const KpiView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Segmented Mode Switcher: Pengisian KPI | Report KPI */}
-            <div className="inline-flex items-center p-0.5 rounded-xl bg-[#FAF5E4] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setActiveKpiTab('input')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeKpiTab === 'input'
-                    ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602] dark:text-slate-950 shadow-2xs'
-                    : 'text-[#5C4E0E] dark:text-slate-300 hover:bg-[#EFE9D4]/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>Pengisian KPI</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveKpiTab('report')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  activeKpiTab === 'report'
-                    ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602] dark:text-slate-950 shadow-2xs'
-                    : 'text-[#5C4E0E] dark:text-slate-300 hover:bg-[#EFE9D4]/70 dark:hover:bg-slate-800'
-                }`}
-              >
-                <BarChart3 className="w-3.5 h-3.5" />
-                <span>Report KPI</span>
-              </button>
-            </div>
-
-            {activeKpiTab === 'input' && canExport && (
+            {canExport && (
               <button
                 type="button"
                 onClick={handleExportExcel}
@@ -1012,7 +1032,7 @@ export const KpiView: React.FC = () => {
                 <span>Export Excel</span>
               </button>
             )}
-            {activeKpiTab === 'input' && canEdit && (canEditPlan || canEditMonthly) && (
+            {canEdit && (canEditPlan || canEditMonthly) && (
               <button
                 type="button"
                 onClick={handleSave}
@@ -1028,47 +1048,45 @@ export const KpiView: React.FC = () => {
         {/* Top Filter & Workflow Bar: Period Selector + Employee Selector (Strict Per-Account Access) + Approval/Unlock Actions */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EFE9D4] dark:border-slate-800">
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Period Selector (Month + Year) — shown in Pengisian KPI mode (Report KPI has its own Perbulan/Perkuartal/Pertahun filters) */}
-            {activeKpiTab === 'input' && (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
-                <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
-                <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400">
-                  Periode:
-                </span>
-                <select
-                  value={selectedMonth}
-                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                  aria-label="Pilih Bulan KPI"
-                  className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer"
-                >
-                  {KPI_MONTH_NAMES_ID.map((mName, idx) => (
-                    <option
-                      key={mName}
-                      value={idx + 1}
-                      className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
-                    >
-                      {mName} {String(selectedYear).slice(-2)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={selectedYear}
-                  onChange={(e) => setSelectedYear(Number(e.target.value))}
-                  aria-label="Pilih Tahun KPI"
-                  className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white border-l border-[#DDD5B8] dark:border-slate-700 pl-1.5 focus:outline-none cursor-pointer"
-                >
-                  {AVAILABLE_YEARS.map((yr) => (
-                    <option
-                      key={yr}
-                      value={yr}
-                      className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
-                    >
-                      {yr}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
+            {/* Period Selector (Month + Year) */}
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
+              <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
+              <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400">
+                Periode:
+              </span>
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                aria-label="Pilih Bulan KPI"
+                className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer"
+              >
+                {KPI_MONTH_NAMES_ID.map((mName, idx) => (
+                  <option
+                    key={mName}
+                    value={idx + 1}
+                    className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
+                  >
+                    {mName} {String(selectedYear).slice(-2)}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={selectedYear}
+                onChange={(e) => setSelectedYear(Number(e.target.value))}
+                aria-label="Pilih Tahun KPI"
+                className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white border-l border-[#DDD5B8] dark:border-slate-700 pl-1.5 focus:outline-none cursor-pointer"
+              >
+                {AVAILABLE_YEARS.map((yr) => (
+                  <option
+                    key={yr}
+                    value={yr}
+                    className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
+                  >
+                    {yr}
+                  </option>
+                ))}
+              </select>
+            </div>
 
             {/* Employee Selector — Strict Per-Account Access (Manager & Admin can view all) */}
             {canViewAllEmployees ? (
@@ -1112,7 +1130,6 @@ export const KpiView: React.FC = () => {
           </div>
 
           {/* Workflow & Super Admin Approval / Unlock Controls */}
-          {activeKpiTab === 'input' && (
           <div className="flex flex-wrap items-center gap-2">
             {/* Submit Plan for Approval (Employee or Super Admin when Draft/Revision) */}
             {canEditPlan && (
@@ -1186,26 +1203,9 @@ export const KpiView: React.FC = () => {
               </button>
             )}
           </div>
-          )}
         </div>
       </div>
 
-      {/* Report KPI Mode (Perbulan / Perkuartal / Pertahun + Excel & PDF Export) */}
-      {activeKpiTab === 'report' ? (
-        <KpiReportSection
-          sheet={activeSheet}
-          employeeName={activeEmployeeMeta.fullName}
-          employeeUsername={activeEmployeeMeta.username}
-          employeeRoleLabel={activeEmployeeMeta.jobTitle || activeEmployeeMeta.roleLabel}
-          selectedYear={selectedYear}
-          selectedMonth={selectedMonth}
-          onChangeYear={setSelectedYear}
-          onChangeMonth={setSelectedMonth}
-          canExport={canExport}
-          pushToast={pushToast}
-        />
-      ) : (
-        <>
       {/* 4 KPI Summary Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4">
@@ -1375,14 +1375,32 @@ export const KpiView: React.FC = () => {
         <div className="overflow-x-auto rounded-xl border border-[#E8E2CC] dark:border-slate-800">
           <table className="w-max min-w-full text-[11px] border-separate border-spacing-0">
             <thead>
-              {/* Top Group Header Row */}
+              {/* Top Group Header Row — Frozen left up to Tolok Ukur (B) */}
               <tr>
                 <th
-                  colSpan={8}
-                  className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold text-center py-2 px-3 border-b border-r border-[#C9BE98] dark:border-slate-700 tracking-wide uppercase"
+                  rowSpan={2}
+                  title="Group KPI (Corporate / Functional / Individual Measurement)"
+                  className="sticky left-0 z-30 w-[34px] min-w-[34px] max-w-[34px] bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold text-center py-2 px-1 border-b border-r border-[#C9BE98] dark:border-slate-700"
+                >
+                  <span className="inline-block [writing-mode:vertical-rl] rotate-180 text-[10px] tracking-wide uppercase">
+                    Group
+                  </span>
+                </th>
+                <th
+                  colSpan={4}
+                  className="sticky left-[34px] z-20 bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold text-center py-2 px-3 border-b border-r border-[#C9BE98] dark:border-slate-700 tracking-wide uppercase shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]"
                 >
                   <div className="inline-flex items-center gap-1.5">
                     <span>RENCANA KINERJA</span>
+                    {isPlanLocked && <Lock className="w-3 h-3 opacity-80" />}
+                  </div>
+                </th>
+                <th
+                  colSpan={4}
+                  className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold text-center py-2 px-3 border-b border-r border-[#C9BE98] dark:border-slate-700 tracking-wide uppercase"
+                >
+                  <div className="inline-flex items-center gap-1.5">
+                    <span>DETAIL &amp; BOBOT RENCANA</span>
                     {isPlanLocked && <Lock className="w-3 h-3 opacity-80" />}
                   </div>
                 </th>
@@ -1405,19 +1423,19 @@ export const KpiView: React.FC = () => {
                 )}
               </tr>
 
-              {/* Column Header Row */}
+              {/* Column Header Row — Freeze Panes up to Tolok Ukur (B) */}
               <tr className="bg-[#FAF5E4] dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 font-bold">
-                {/* Group 1: RENCANA KINERJA */}
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-center w-[40px]">
+                {/* Frozen Group 1 Columns: No, Program Kerja, Target, Tolok Ukur (B) */}
+                <th className="sticky left-[34px] z-20 w-[42px] min-w-[42px] max-w-[42px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-center">
                   No
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[200px]">
+                <th className="sticky left-[76px] z-20 w-[210px] min-w-[210px] max-w-[210px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left">
                   Program Kerja
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[140px]">
+                <th className="sticky left-[286px] z-20 w-[155px] min-w-[155px] max-w-[155px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left">
                   Target
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[175px]">
+                <th className="sticky left-[441px] z-20 w-[175px] min-w-[175px] max-w-[175px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-left shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
                   Tolok Ukur (B)
                 </th>
                 <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[180px]">
@@ -1443,7 +1461,7 @@ export const KpiView: React.FC = () => {
                 >
                   A X C
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-right min-w-[125px] bg-[#FDF9EC] dark:bg-indigo-950/30">
+                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-right min-w-[130px] bg-[#FDF9EC] dark:bg-indigo-950/30">
                   Total Pencapaian
                 </th>
                 <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-right min-w-[78px] bg-[#FAF5E4] dark:bg-slate-800/80">
@@ -1459,28 +1477,65 @@ export const KpiView: React.FC = () => {
             </thead>
 
             <tbody>
-              {computedSummary.rows.map(({ index, item, entry, axc, acvPct }) => (
+              {computedSummary.rows.map(({ index, item, entry, axc, acvPct }) => {
+                const groupSpan = computedSummary.groupSpanByRowIdx[index];
+                const currentGroup = normalizeKpiMeasurementGroup(item.measurementGroup);
+                const bandStyle = groupSpan ? GROUP_BAND_STYLE[groupSpan.group] : null;
+                return (
                 <tr
                   key={item.id}
-                  className="align-top hover:bg-[#FDF9EC]/70 dark:hover:bg-slate-800/40 transition-colors"
+                  className="group align-top hover:bg-[#FDF9EC]/70 dark:hover:bg-slate-800/40 transition-colors"
                 >
-                  {/* 1. No */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-2 text-center font-mono-num font-bold text-[#5C4E0E] dark:text-slate-200">
+                  {/* 0. Group KPI Vertical Merged Band (Freeze Pane Col 1) */}
+                  {groupSpan && bandStyle && (
+                    <td
+                      rowSpan={groupSpan.rowSpan}
+                      title={groupSpan.group}
+                      className={`sticky left-0 z-20 w-[34px] min-w-[34px] max-w-[34px] border-b border-r px-0.5 py-2 text-center align-middle select-none ${bandStyle.bgClass} ${bandStyle.textClass} ${bandStyle.borderClass}`}
+                    >
+                      <div className="flex items-center justify-center h-full">
+                        <span className="[writing-mode:vertical-rl] rotate-180 font-bold text-[11px] tracking-wide whitespace-nowrap">
+                          {groupSpan.group}
+                        </span>
+                      </div>
+                    </td>
+                  )}
+
+                  {/* 1. No (Frozen) */}
+                  <td className="sticky left-[34px] z-10 w-[42px] min-w-[42px] max-w-[42px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-2 text-center font-mono-num font-bold text-[#5C4E0E] dark:text-slate-200">
                     {index + 1}
                   </td>
 
-                  {/* 2. Program Kerja */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 2. Program Kerja (Frozen) */}
+                  <td className="sticky left-[76px] z-10 w-[210px] min-w-[210px] max-w-[210px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
                     {canEditPlan ? (
-                      <textarea
-                        rows={2}
-                        value={item.programKerja}
-                        onChange={(e) =>
-                          handleUpdatePlanItem(item.id, { programKerja: e.target.value })
-                        }
-                        placeholder="Nama program kerja..."
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-100 text-[11px] font-semibold resize-y focus:outline-none focus:border-[#7A6A22] dark:focus:border-[#F9A602]"
-                      />
+                      <div className="space-y-1">
+                        <select
+                          value={currentGroup}
+                          onChange={(e) =>
+                            handleUpdatePlanItem(item.id, {
+                              measurementGroup: e.target.value as KpiMeasurementGroup,
+                            })
+                          }
+                          aria-label={`Group KPI baris ${index + 1}`}
+                          className="w-full px-1.5 py-0.5 rounded border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-[10px] font-bold text-[#5C4E0E] dark:text-slate-200 focus:outline-none cursor-pointer"
+                        >
+                          {KPI_MEASUREMENT_GROUPS.map((g) => (
+                            <option key={g} value={g}>
+                              {g}
+                            </option>
+                          ))}
+                        </select>
+                        <textarea
+                          rows={2}
+                          value={item.programKerja}
+                          onChange={(e) =>
+                            handleUpdatePlanItem(item.id, { programKerja: e.target.value })
+                          }
+                          placeholder="Nama program kerja..."
+                          className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-100 text-[11px] font-semibold resize-y focus:outline-none focus:border-[#7A6A22] dark:focus:border-[#F9A602]"
+                        />
+                      </div>
                     ) : (
                       <div className="px-1 py-0.5 font-semibold text-[#5C4E0E] dark:text-slate-100 whitespace-pre-wrap">
                         {item.programKerja || '-'}
@@ -1488,34 +1543,54 @@ export const KpiView: React.FC = () => {
                     )}
                   </td>
 
-                  {/* 3. Target */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 3. Target (Frozen, auto comma without decimals for non-%) */}
+                  <td className="sticky left-[286px] z-10 w-[155px] min-w-[155px] max-w-[155px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
                     {canEditPlan ? (
                       <div className="space-y-1">
                         <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step="any"
-                            value={item.targetValue || ''}
-                            onChange={(e) => {
-                              const v = Number(e.target.value);
-                              const safeV = Number.isFinite(v) ? v : 0;
-                              handleUpdatePlanItem(item.id, {
-                                targetValue: safeV,
-                                targetDisplay: formatTargetDisplay(safeV, item.targetUnit, ''),
-                              });
-                            }}
-                            placeholder="Nilai target"
-                            className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-100 text-[11px] focus:outline-none focus:border-[#7A6A22]"
-                          />
+                          {item.targetUnit === '%' ? (
+                            <input
+                              type="number"
+                              step="any"
+                              value={item.targetValue || ''}
+                              onChange={(e) => {
+                                const v = Number(e.target.value);
+                                const safeV = Number.isFinite(v) ? v : 0;
+                                handleUpdatePlanItem(item.id, {
+                                  targetValue: safeV,
+                                  targetDisplay: formatTargetDisplay(safeV, item.targetUnit, ''),
+                                });
+                              }}
+                              placeholder="Nilai %"
+                              className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-100 text-[11px] focus:outline-none focus:border-[#7A6A22]"
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              value={item.targetValue ? formatCommaInt(item.targetValue) : ''}
+                              onChange={(e) => {
+                                const safeV = parseCommaIntInput(e.target.value);
+                                handleUpdatePlanItem(item.id, {
+                                  targetValue: safeV,
+                                  targetDisplay: formatTargetDisplay(safeV, item.targetUnit, ''),
+                                });
+                              }}
+                              placeholder="0"
+                              className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-100 text-[11px] focus:outline-none focus:border-[#7A6A22]"
+                            />
+                          )}
                           <select
                             value={item.targetUnit}
                             onChange={(e) => {
                               const nextUnit = e.target.value as KpiTargetUnit;
+                              const nextVal =
+                                nextUnit === '%' ? item.targetValue : Math.round(item.targetValue);
                               handleUpdatePlanItem(item.id, {
                                 targetUnit: nextUnit,
+                                targetValue: nextVal,
                                 targetDisplay: formatTargetDisplay(
-                                  item.targetValue,
+                                  nextVal,
                                   nextUnit,
                                   item.targetDisplay
                                 ),
@@ -1543,14 +1618,14 @@ export const KpiView: React.FC = () => {
                         )}
                       </div>
                     ) : (
-                      <div className="px-1 py-0.5 font-mono-num font-bold text-[#5C4E0E] dark:text-slate-100 whitespace-nowrap">
+                      <div className="px-1 py-0.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-slate-100 whitespace-nowrap">
                         {formatTargetDisplay(item.targetValue, item.targetUnit, item.targetDisplay)}
                       </div>
                     )}
                   </td>
 
-                  {/* 4. Tolok Ukur (B) — 5..1 scale */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 4. Tolok Ukur (B) — 5..1 scale (Last Frozen Column) */}
+                  <td className="sticky left-[441px] z-10 w-[175px] min-w-[175px] max-w-[175px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 p-1.5 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
                     <div className="space-y-0.5">
                       {(
                         [
@@ -1702,22 +1777,42 @@ export const KpiView: React.FC = () => {
                     {entry.tolokUkurScore ? axc.toFixed(2) : '-'}
                   </td>
 
-                  {/* 11. Total Pencapaian */}
+                  {/* 11. Total Pencapaian (auto comma without decimals for non-%) */}
                   <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 text-right bg-[#FDF9EC]/35 dark:bg-indigo-950/10">
                     {canEditMonthly ? (
-                      <input
-                        type="number"
-                        step="any"
-                        value={entry.totalPencapaian ?? ''}
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          handleUpdateMonthlyEntry(item.id, {
-                            totalPencapaian: raw === '' ? null : Number(raw),
-                          });
-                        }}
-                        placeholder="0"
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-white text-[11px] focus:outline-none focus:border-[#7A6A22]"
-                      />
+                      item.targetUnit === '%' ? (
+                        <input
+                          type="number"
+                          step="any"
+                          value={entry.totalPencapaian ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value;
+                            handleUpdateMonthlyEntry(item.id, {
+                              totalPencapaian: raw === '' ? null : Number(raw),
+                            });
+                          }}
+                          placeholder="0"
+                          className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-white text-[11px] focus:outline-none focus:border-[#7A6A22]"
+                        />
+                      ) : (
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={
+                            entry.totalPencapaian !== null && entry.totalPencapaian !== undefined
+                              ? formatCommaInt(entry.totalPencapaian)
+                              : ''
+                          }
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            handleUpdateMonthlyEntry(item.id, {
+                              totalPencapaian: raw === '' ? null : parseCommaIntInput(raw),
+                            });
+                          }}
+                          placeholder="0"
+                          className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-white text-[11px] focus:outline-none focus:border-[#7A6A22]"
+                        />
+                      )
                     ) : (
                       <div className="px-1 py-1 font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-200 whitespace-nowrap">
                         {formatAchievementDisplay(entry.totalPencapaian, item.targetUnit)}
@@ -1792,12 +1887,13 @@ export const KpiView: React.FC = () => {
                     </td>
                   )}
                 </tr>
-              ))}
+                );
+              })}
 
               {computedSummary.rows.length === 0 && (
                 <tr>
                   <td
-                    colSpan={canEditPlan ? 15 : 14}
+                    colSpan={canEditPlan ? 16 : 15}
                     className="px-4 py-10 text-center text-xs text-[#7A6A22] dark:text-slate-400"
                   >
                     Belum ada Program Kerja KPI untuk{' '}
@@ -1816,11 +1912,15 @@ export const KpiView: React.FC = () => {
               <tfoot>
                 <tr className="bg-[#DDD5B8]/60 dark:bg-slate-800/90 font-bold text-[#5C4E0E] dark:text-white">
                   <td
-                    colSpan={7}
-                    className="border-t border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2.5 text-right uppercase tracking-wide"
+                    colSpan={5}
+                    className="sticky left-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2.5 text-right uppercase tracking-wide shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]"
                   >
                     TOTAL
                   </td>
+                  <td
+                    colSpan={3}
+                    className="border-t border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2.5"
+                  />
                   <td
                     className={`border-t border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2.5 text-right font-mono-num whitespace-nowrap ${
                       computedSummary.isWeightExceeded
@@ -1971,8 +2071,6 @@ export const KpiView: React.FC = () => {
           </div>
         </div>
       </div>
-        </>
-      )}
 
       {/* Super Admin Modal: Revision Note / Unlock Reason */}
       {adminModal && (

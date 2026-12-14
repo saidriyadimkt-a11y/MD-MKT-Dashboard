@@ -1,11 +1,13 @@
 import {
   KPI_MAX_WEIGHT_PCT,
+  KpiMeasurementGroup,
   KpiMonthlyRowEntry,
   KpiPlanItem,
   KpiScaleCriteria,
   KpiTargetUnit,
   createEmptyKpiItem,
   defaultScaleCriteria,
+  normalizeKpiMeasurementGroup,
 } from './kpiStorage';
 import { parseFlexibleNumber } from './promoMerchEngine';
 
@@ -135,9 +137,9 @@ function detectTargetUnitSmart(
 function formatTargetDisplayLocal(val: number, unit: KpiTargetUnit, rawText: string): string {
   if (unit === 'Text') return rawText || '-';
   if (!Number.isFinite(val) || val === 0) return rawText || '0';
-  if (unit === 'Rp') return `Rp ${Math.round(val).toLocaleString('id-ID')}`;
-  if (unit === '%') return `${val.toLocaleString('id-ID', { maximumFractionDigits: 2 })}%`;
-  return `${val.toLocaleString('id-ID', { maximumFractionDigits: 2 })} ${unit}`;
+  if (unit === 'Rp') return Math.round(val).toLocaleString('en-US', { maximumFractionDigits: 0 });
+  if (unit === '%') return `${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`;
+  return Math.round(val).toLocaleString('en-US', { maximumFractionDigits: 0 });
 }
 
 function isFooterRowText(text: string): boolean {
@@ -188,7 +190,9 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
         if (!txt) continue;
         const low = txt.toLowerCase();
 
-        if (/^no\.?$/i.test(low) || /^nomor$/i.test(low)) {
+        if (/^group(\s*kpi)?$|^kategori\s*kpi$|^measurement/i.test(low)) {
+          found.group = c;
+        } else if (/^no\.?$/i.test(low) || /^nomor$/i.test(low)) {
           if (found.no === undefined) found.no = c;
         } else if (/^program\s*kerja/i.test(low) || /^indikator\s*kerja/i.test(low)) {
           progCol = c;
@@ -293,11 +297,24 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
   const isFlatTemplate =
     colMap.s5 !== undefined || colMap.s4 !== undefined || colMap.s3 !== undefined;
 
+  // In official Company Form KPI, column A (left of "No") holds vertical merged Group KPI
+  const groupColIdx =
+    colMap.group !== undefined
+      ? colMap.group
+      : colMap.no !== undefined && colMap.no > range.s.c
+        ? colMap.no - 1
+        : -1;
+
   const parsedRows: ParsedKpiImportRow[] = [];
 
   if (isFlatTemplate) {
     // Format B: 1 row per KPI
+    let activeGroup: KpiMeasurementGroup = 'Functional Measurement';
     for (let r = headerRowIdx + 1; r <= range.e.r; r++) {
+      const groupCellText = groupColIdx >= 0 ? getCellInfo(ws, XLSX, r, groupColIdx).text : '';
+      if (groupCellText && /(corp|func|indiv|measur)/i.test(groupCellText)) {
+        activeGroup = normalizeKpiMeasurementGroup(groupCellText);
+      }
       const progText = getCellInfo(ws, XLSX, r, colMap.programKerja).text;
       if (!progText || isFooterRowText(progText)) continue;
 
@@ -313,7 +330,12 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
         colMap.unit !== undefined ? getCellInfo(ws, XLSX, r, colMap.unit) : null;
       const parsedTarget = parseNullableNumberFromCell(targetInfo);
       const targetUnit = detectTargetUnitSmart(targetInfo, unitInfo, progText, parsedTarget);
-      const targetValue = targetUnit === 'Text' ? 0 : parsedTarget ?? 0;
+      const targetValue =
+        targetUnit === 'Text'
+          ? 0
+          : targetUnit === '%'
+            ? parsedTarget ?? 0
+            : Math.round(parsedTarget ?? 0);
 
       const defScales = defaultScaleCriteria();
       const tolokUkur: KpiScaleCriteria = {
@@ -339,10 +361,16 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
         colMap.scoreC !== undefined
           ? parseScoreFromCell(getCellInfo(ws, XLSX, r, colMap.scoreC))
           : null;
-      const actualVal =
+      const rawActualVal =
         colMap.actual !== undefined
           ? parseNullableNumberFromCell(getCellInfo(ws, XLSX, r, colMap.actual))
           : null;
+      const actualVal =
+        rawActualVal === null
+          ? null
+          : targetUnit === '%'
+            ? rawActualVal
+            : Math.round(rawActualVal);
       const kendala =
         colMap.kendala !== undefined ? getCellInfo(ws, XLSX, r, colMap.kendala).text : '';
       const solusi =
@@ -353,6 +381,7 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
         no: noVal,
         item: {
           ...base,
+          measurementGroup: activeGroup,
           programKerja: progText,
           targetValue,
           targetUnit,
@@ -384,8 +413,14 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
 
   // Format A: Official Company Form KPI (5-row vertical merged blocks)
   let current: ParsedKpiImportRow | null = null;
+  let activeGroup: KpiMeasurementGroup = 'Functional Measurement';
 
   for (let r = headerRowIdx + 1; r <= range.e.r; r++) {
+    const groupCellText = groupColIdx >= 0 ? getCellInfo(ws, XLSX, r, groupColIdx).text : '';
+    if (groupCellText && /(corp|func|indiv|measur)/i.test(groupCellText)) {
+      activeGroup = normalizeKpiMeasurementGroup(groupCellText);
+    }
+
     const noText = colMap.no !== undefined ? getCellInfo(ws, XLSX, r, colMap.no).text : '';
     const progText = getCellInfo(ws, XLSX, r, colMap.programKerja).text;
 
@@ -415,7 +450,12 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
           : { raw: undefined, text: '', isPctFormat: false };
       const parsedTarget = parseNullableNumberFromCell(targetInfo);
       const targetUnit = detectTargetUnitSmart(targetInfo, null, progText, parsedTarget);
-      const targetValue = targetUnit === 'Text' ? 0 : parsedTarget ?? 0;
+      const targetValue =
+        targetUnit === 'Text'
+          ? 0
+          : targetUnit === '%'
+            ? parsedTarget ?? 0
+            : Math.round(parsedTarget ?? 0);
 
       const deskripsi =
         colMap.deskripsi !== undefined ? getCellInfo(ws, XLSX, r, colMap.deskripsi).text : '';
@@ -432,10 +472,16 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
         colMap.scoreC !== undefined
           ? parseScoreFromCell(getCellInfo(ws, XLSX, r, colMap.scoreC))
           : null;
-      const actualVal =
+      const rawActualVal =
         colMap.actual !== undefined
           ? parseNullableNumberFromCell(getCellInfo(ws, XLSX, r, colMap.actual))
           : null;
+      const actualVal =
+        rawActualVal === null
+          ? null
+          : targetUnit === '%'
+            ? rawActualVal
+            : Math.round(rawActualVal);
       const kendala =
         colMap.kendala !== undefined ? getCellInfo(ws, XLSX, r, colMap.kendala).text : '';
       const solusi =
@@ -446,6 +492,7 @@ export async function parseKpiExcelFile(file: File): Promise<ParsedKpiWorkbookRe
         no: noVal,
         item: {
           ...base,
+          measurementGroup: activeGroup,
           programKerja: progText,
           targetValue,
           targetUnit,
