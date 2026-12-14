@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   CheckCircle2,
   Download,
+  FileSpreadsheet,
   FolderPlus,
   Plus,
   Save,
@@ -61,6 +63,325 @@ function shiftDays(iso: string, delta: number): string {
   const dt = new Date(Date.UTC(y, m - 1, d + delta));
   return dt.toISOString().slice(0, 10);
 }
+
+function formatIdNumber(val: number): string {
+  if (!Number.isFinite(val)) return '0';
+  return new Intl.NumberFormat('id-ID', {
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(Math.round(val));
+}
+
+function parseIdInputNumber(raw: string): number {
+  const cleaned = raw.replace(/%/g, '').trim();
+  if (!cleaned) return 0;
+  // Indonesian format: dots are thousands separators, comma is decimal separator
+  if (cleaned.includes(',')) {
+    const normalized = cleaned.replace(/\./g, '').replace(',', '.');
+    const n = Number(normalized);
+    return Number.isFinite(n) ? n : 0;
+  }
+  const dots = (cleaned.match(/\./g) || []).length;
+  if (dots > 1) {
+    const n = Number(cleaned.replace(/\./g, ''));
+    return Number.isFinite(n) ? n : 0;
+  }
+  if (dots === 1) {
+    const parts = cleaned.split('.');
+    if (parts[1] && parts[1].length === 3 && /^\d+$/.test(parts[0]) && /^\d+$/.test(parts[1])) {
+      const n = Number(parts.join(''));
+      return Number.isFinite(n) ? n : 0;
+    }
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : 0;
+}
+
+const PromoNumberInput: React.FC<{
+  value: number;
+  min?: number;
+  onCommit: (val: number) => void;
+  className?: string;
+}> = ({ value, min = 0, onCommit, className = '' }) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const displayVal = isFocused ? draft : formatIdNumber(value);
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      value={displayVal}
+      onFocus={() => {
+        setIsFocused(true);
+        setDraft(Number.isFinite(value) ? String(Math.round(value)) : '0');
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        const parsed = Math.round(parseIdInputNumber(next));
+        onCommit(Math.max(min, parsed));
+      }}
+      onBlur={() => {
+        setIsFocused(false);
+      }}
+      className={className}
+    />
+  );
+};
+
+const PromoNullableNumberInput: React.FC<{
+  value: number | null;
+  min?: number;
+  placeholder?: string;
+  onCommit: (val: number | null) => void;
+  className?: string;
+}> = ({ value, min = 0, placeholder = '-', onCommit, className = '' }) => {
+  const [isFocused, setIsFocused] = useState(false);
+  const [draft, setDraft] = useState('');
+
+  const displayVal = isFocused
+    ? draft
+    : value !== null && Number.isFinite(value)
+      ? formatIdNumber(value)
+      : '';
+
+  return (
+    <input
+      type="text"
+      inputMode="numeric"
+      value={displayVal}
+      placeholder={placeholder}
+      onFocus={() => {
+        setIsFocused(true);
+        setDraft(
+          value !== null && Number.isFinite(value)
+            ? String(Math.round(value))
+            : ''
+        );
+      }}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        if (next.trim() === '') {
+          onCommit(null);
+        } else {
+          const parsed = Math.round(parseIdInputNumber(next));
+          onCommit(Math.max(min, parsed));
+        }
+      }}
+      onBlur={() => {
+        setIsFocused(false);
+      }}
+      className={className}
+    />
+  );
+};
+
+const FreeItemProductPicker: React.FC<{
+  value: string;
+  products: Array<{ itemCode: string; sku: string; name: string; costPrice: number }>;
+  selectedProduct?: { itemCode: string; name: string };
+  onSelect: (itemCode: string) => void;
+}> = ({ value, products, selectedProduct, onSelect }) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
+    top: 0,
+    left: 0,
+    width: 300,
+  });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const updatePos = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const popW = 320;
+    const popH = 290;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const top = spaceBelow >= popH || spaceBelow >= rect.top ? rect.bottom + 4 : Math.max(8, rect.top - popH - 4);
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - popW - 8));
+    setPos({ top, left, width: popW });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    updatePos();
+    const t = window.setTimeout(() => searchInputRef.current?.focus(), 0);
+    const onScrollOrResize = () => updatePos();
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        (triggerRef.current && triggerRef.current.contains(target)) ||
+        (popoverRef.current && popoverRef.current.contains(target))
+      ) {
+        return;
+      }
+      setOpen(false);
+      setQuery('');
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setQuery('');
+      }
+    };
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('scroll', onScrollOrResize, true);
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, updatePos]);
+
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return products.slice(0, 60);
+    const out: typeof products = [];
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      if (
+        p.itemCode.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
+        p.name.toLowerCase().includes(q)
+      ) {
+        out.push(p);
+        if (out.length >= 60) break;
+      }
+    }
+    return out;
+  }, [products, query]);
+
+  const hasValue = Boolean(value && value.trim());
+
+  return (
+    <div className="inline-flex items-center gap-1 max-w-[170px]">
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => {
+          setQuery('');
+          setOpen((v) => !v);
+        }}
+        title={
+          selectedProduct
+            ? `${selectedProduct.itemCode} — ${selectedProduct.name}`
+            : hasValue
+              ? value
+              : 'Klik untuk cari & pilih Free Item dari Master Product'
+        }
+        className={`flex items-center justify-between gap-1.5 w-[148px] px-2 py-0.5 rounded border text-left text-[11px] transition-colors cursor-pointer ${
+          hasValue
+            ? 'bg-[#FDF9EC] dark:bg-slate-800 border-[#C9BE98] dark:border-amber-600/60 text-[#5C4E0E] dark:text-slate-100 font-semibold'
+            : 'bg-white dark:bg-slate-900 border-[#E8E2CC] dark:border-slate-700 text-[#7A6A22]/75 dark:text-slate-400 hover:border-[#7A6A22]'
+        }`}
+      >
+        <span className="truncate font-mono-num">
+          {selectedProduct
+            ? `${selectedProduct.itemCode} — ${selectedProduct.name}`
+            : hasValue
+              ? value
+              : 'Pilih Free Item...'}
+        </span>
+        <Search className="w-3 h-3 shrink-0 opacity-70" />
+      </button>
+
+      {hasValue && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSelect('');
+          }}
+          title="Hapus Free Item"
+          className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer shrink-0"
+        >
+          <X className="w-3 h-3" />
+        </button>
+      )}
+
+      {open &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            style={{ position: 'fixed', top: pos.top, left: pos.left, width: pos.width, zIndex: 9999 }}
+            className="bg-white dark:bg-slate-900 rounded-xl border border-[#DDD5B8] dark:border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <div className="p-2 border-b border-[#EFE9D4] dark:border-slate-800 bg-[#FDF9EC] dark:bg-slate-800/80">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  ref={searchInputRef}
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Cari SKU / nama item Master Product..."
+                  className="w-full pl-8 pr-7 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-[#5C4E0E] dark:text-white focus:outline-none focus:border-[#7A6A22] dark:focus:border-[#F9A602]"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="max-h-[225px] overflow-y-auto divide-y divide-[#F5F0DF] dark:divide-slate-800">
+              {matches.length === 0 ? (
+                <div className="px-3 py-6 text-center text-xs text-[#7A6A22] dark:text-slate-400">
+                  Item tidak ditemukan di Master Product.
+                </div>
+              ) : (
+                matches.map((p) => {
+                  const isSelected = value.trim().toLowerCase() === p.itemCode.trim().toLowerCase();
+                  return (
+                    <button
+                      key={p.itemCode}
+                      type="button"
+                      onClick={() => {
+                        onSelect(p.itemCode);
+                        setOpen(false);
+                        setQuery('');
+                      }}
+                      className={`w-full px-3 py-1.5 text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        isSelected
+                          ? 'bg-[#FAF5E4] dark:bg-indigo-950/60 text-[#5C4E0E] dark:text-amber-300 font-bold'
+                          : 'hover:bg-[#FDF9EC] dark:hover:bg-slate-800 text-[#5C4E0E] dark:text-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-mono-num font-bold text-[#7A6A22] dark:text-amber-300">
+                          {p.itemCode}
+                        </div>
+                        <div className="text-[11px] truncate">{p.name}</div>
+                      </div>
+                      <span className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 shrink-0">
+                        {formatIDR(p.costPrice)}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+};
 
 export const SimulasiPromoView: React.FC = () => {
   const {
@@ -476,14 +797,39 @@ export const SimulasiPromoView: React.FC = () => {
         pushToast('File Excel kosong.', 'warning');
         return;
       }
+      const pickCol = (row: Record<string, unknown>, patterns: RegExp[]): unknown => {
+        const entries = Object.entries(row);
+        for (let p = 0; p < patterns.length; p++) {
+          const rx = patterns[p];
+          for (let e = 0; e < entries.length; e++) {
+            const normKey = entries[e][0]
+              .replace(/[\r\n\t]+/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .toLowerCase();
+            if (rx.test(normKey)) {
+              return entries[e][1];
+            }
+          }
+        }
+        return undefined;
+      };
+
+      const isNonEmptyCell = (v: unknown) =>
+        v !== undefined && v !== null && String(v).trim() !== '' && String(v).trim() !== '-';
+
       updatePeriodData((prev) => {
         const nextPrograms = [...prev.programs];
         const progByName = new Map(nextPrograms.map((p) => [p.namaProgram.toLowerCase(), p]));
         const nextItems = [...prev.programItems];
 
         rawRows.forEach((r, idx) => {
-          const progName = String(r['Nama Program'] ?? 'Program Import').trim();
-          const estPct = parseFlexibleNumber(r['Est. Kenaikan %'] ?? 20);
+          const progName = String(
+            pickCol(r, [/^nama\s*program$/, /^program$/]) ?? 'Program Import'
+          ).trim();
+          const estPct = parseFlexibleNumber(
+            pickCol(r, [/^est\.?\s*kenaikan/]) ?? 0
+          );
           let prog = progByName.get(progName.toLowerCase());
           if (!prog) {
             prog = { id: `prg-imp-${Date.now()}-${idx}`, namaProgram: progName, estKenaikanPct: estPct };
@@ -491,10 +837,12 @@ export const SimulasiPromoView: React.FC = () => {
             progByName.set(progName.toLowerCase(), prog);
           }
           const code = String(
-            r['SKU'] ?? r['sku'] ?? r['Item Code'] ?? r['ITEM CODE'] ?? r['Kode Item'] ?? ''
+            pickCol(r, [/^sku$/, /^item\s*code$/, /^kode\s*item$/]) ?? ''
           ).trim();
           const prod = productByCode.get(code.toLowerCase());
-          const tipeRaw = String(r['Tipe Promo'] ?? 'Diskon Langsung').trim();
+          const tipeRaw = String(
+            pickCol(r, [/^tipe\s*promo$/, /^mekanisme/]) ?? 'Diskon Langsung'
+          ).trim();
           const tipePromo: TipePromo = TIPE_PROMO_OPTIONS.includes(tipeRaw as TipePromo)
             ? (tipeRaw as TipePromo)
             : 'Diskon Langsung';
@@ -502,43 +850,67 @@ export const SimulasiPromoView: React.FC = () => {
             ? buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots)
             : emptyStoreMatrix();
           const liveHist = lookupLiveHistory(code);
-          const rawTargetSame = r['Target Qty Same Str.'] ?? r['Target Same Str.'];
-          const rawTargetNew = r['Target Qty New Str.'] ?? r['Target New Str.'];
-          const targetSameQtyOverride =
-            rawTargetSame !== '' && rawTargetSame !== undefined
-              ? parseFlexibleNumber(rawTargetSame)
-              : null;
-          const targetNewQtyOverride =
-            rawTargetNew !== '' && rawTargetNew !== undefined
-              ? parseFlexibleNumber(rawTargetNew)
-              : null;
-          const rawTargetTotal = r['Target Qty Total'] ?? r['Target Qty'];
+
+          // Match wrapped/multi-line headers such as "Target Qty\nSame Str." and "Target Qty\nNew Str."
+          const rawTargetSame = pickCol(r, [
+            /target.*same\s*st(r|ore)?/,
+            /^same\s*st(r|ore)?\s*target/,
+          ]);
+          const rawTargetNew = pickCol(r, [
+            /target.*new\s*st(r|ore)?/,
+            /^new\s*st(r|ore)?\s*target/,
+          ]);
+          const targetSameQtyOverride = isNonEmptyCell(rawTargetSame)
+            ? parseFlexibleNumber(rawTargetSame)
+            : null;
+          const targetNewQtyOverride = isNonEmptyCell(rawTargetNew)
+            ? parseFlexibleNumber(rawTargetNew)
+            : null;
+          const rawTargetTotal = pickCol(r, [
+            /^target\s*(sale\s*)?qty\s*total$/,
+            /^target\s*(sale\s*)?qty(\s*promo)?$/,
+          ]);
           const targetQtyOverride =
             targetSameQtyOverride !== null || targetNewQtyOverride !== null
               ? (targetSameQtyOverride ?? 0) + (targetNewQtyOverride ?? 0)
-              : rawTargetTotal !== '' && rawTargetTotal !== undefined
+              : isNonEmptyCell(rawTargetTotal)
                 ? parseFlexibleNumber(rawTargetTotal)
                 : null;
+
+          const itemNameRaw = pickCol(r, [/^item\s*name$/, /^nama\s*item$/, /^nama\s*produk$/]);
+          const rawBuyQty = pickCol(r, [/^buy\s*qty$/]);
+          const rawGetQty = pickCol(r, [/^get\s*qty$/]);
+          const rawFreeItem = pickCol(r, [/^free\s*item/]);
+          const rawMinQty = pickCol(r, [/^min\s*qty$/]);
+          const rawPotUnit = pickCol(r, [/^pot\s*\/?\s*unit$/, /^potongan/]);
+          const rawHpp = pickCol(r, [/^hpp$/, /^cogs$/, /^harga\s*beli$/]);
+          const rawPrice = pickCol(r, [/^price$/, /^harga\s*jual$/, /^h\.?\s*jual$/]);
+          const rawDiskon = pickCol(r, [/^diskon(\s*rp)?$/]);
+          const rawStokToko = pickCol(r, [/^stok\s*toko$/]);
+          const rawStokDc = pickCol(r, [/^stok\s*dc$/]);
+          const rawHistSame = pickCol(r, [/history.*qty.*same\s*st(r|ore)?/]);
+          const rawHistNew = pickCol(r, [/history.*qty.*new\s*st(r|ore)?/]);
+          const rawHistTotal = pickCol(r, [/^history\s*qty(\s*total)?$/]);
 
           nextItems.push({
             id: `pitm-imp-${Date.now()}-${idx}`,
             programId: prog.id,
             itemCode: code || `IMP-${idx + 1}`,
-            itemName: String(r['Item Name'] ?? prod?.name ?? code).trim(),
+            itemName: String(itemNameRaw ?? prod?.name ?? code).trim(),
             tipePromo,
-            buyQty: parseFlexibleNumber(r['Buy Qty']) || 1,
-            getQty: parseFlexibleNumber(r['Get Qty']) || 0,
-            freeItemCode: String(r['Free Item'] ?? '').trim(),
-            minQty: parseFlexibleNumber(r['Min Qty']) || 1,
-            potPerUnit: parseFlexibleNumber(r['Pot/Unit']),
-            hpp: parseFlexibleNumber(r['HPP']) || prod?.costPrice || 0,
-            price: parseFlexibleNumber(r['Price'] ?? r['Harga Jual']) || prod?.sellPrice || 0,
-            diskonRp: parseFlexibleNumber(r['Diskon']),
-            stockToko: parseFlexibleNumber(r['Stok Toko']) || sumStoreMatrix(stockMat) - stockMat.DC,
-            stockDc: parseFlexibleNumber(r['Stok DC']) || stockMat.DC,
-            historyQty: liveHist?.totalQty ?? parseFlexibleNumber(r['History Qty'] ?? r['History Qty Total']),
-            historySameQty: liveHist?.sameQty ?? parseFlexibleNumber(r['History Qty Same Str.']),
-            historyNewQty: liveHist?.newQty ?? parseFlexibleNumber(r['History Qty New Str.']),
+            buyQty: parseFlexibleNumber(rawBuyQty) || 1,
+            getQty: parseFlexibleNumber(rawGetQty) || 0,
+            freeItemCode: String(rawFreeItem ?? '').trim(),
+            minQty: parseFlexibleNumber(rawMinQty) || 1,
+            potPerUnit: parseFlexibleNumber(rawPotUnit),
+            hpp: parseFlexibleNumber(rawHpp) || prod?.costPrice || 0,
+            price: parseFlexibleNumber(rawPrice) || prod?.sellPrice || 0,
+            diskonRp: parseFlexibleNumber(rawDiskon),
+            stockToko: parseFlexibleNumber(rawStokToko) || sumStoreMatrix(stockMat) - stockMat.DC,
+            stockDc: parseFlexibleNumber(rawStokDc) || stockMat.DC,
+            historyQty: liveHist?.totalQty ?? parseFlexibleNumber(rawHistTotal),
+            historySameQty: liveHist?.sameQty ?? parseFlexibleNumber(rawHistSame),
+            historyNewQty: liveHist?.newQty ?? parseFlexibleNumber(rawHistNew),
             historySameNs: liveHist?.sameNs,
             historyNewNs: liveHist?.newNs,
             targetQtyOverride,
@@ -556,6 +928,51 @@ export const SimulasiPromoView: React.FC = () => {
         'warning'
       );
     }
+  };
+
+  const handleDownloadPromoTemplate = () => {
+    const p1 = products[0];
+    const p2 = products[1] ?? products[0];
+    const sampleRows = [
+      {
+        'Nama Program': 'Promo Payday Spesial',
+        'Est. Kenaikan %': 25,
+        SKU: p1?.itemCode ?? '1006178',
+        'Item Name': p1?.name ?? 'CONTOH ITEM PROMO 1',
+        'Tipe Promo': 'Diskon Langsung',
+        'Buy Qty': 1,
+        'Get Qty': 0,
+        'Free Item': '',
+        'Min Qty': 1,
+        'Pot/Unit': 0,
+        HPP: p1?.costPrice ?? 50000,
+        Price: p1?.sellPrice ?? 80000,
+        Diskon: 5000,
+        'Target Qty Same Str.': '',
+        'Target Qty New Str.': '',
+      },
+      {
+        'Nama Program': 'Promo Tebus / Free Item',
+        'Est. Kenaikan %': 30,
+        SKU: p2?.itemCode ?? '2202156',
+        'Item Name': p2?.name ?? 'CONTOH ITEM PROMO 2',
+        'Tipe Promo': 'Buy X Get Y Free Item Berbeda',
+        'Buy Qty': 2,
+        'Get Qty': 1,
+        'Free Item': p1?.itemCode ?? 'FREE-ITEM-01',
+        'Min Qty': 2,
+        'Pot/Unit': 0,
+        HPP: p2?.costPrice ?? 45000,
+        Price: p2?.sellPrice ?? 75000,
+        Diskon: 0,
+        'Target Qty Same Str.': '',
+        'Target Qty New Str.': '',
+      },
+    ];
+    void exportWorkbookXLSX(`Template_Import_Program_Promo_${periodKey}.xlsx`, [
+      { name: 'Template Program Promo', rows: sampleRows },
+    ]);
+    pushToast('Template Excel Import Program Promo berhasil diunduh.', 'success');
   };
 
   return (
@@ -614,10 +1031,19 @@ export const SimulasiPromoView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => progFileRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     Import
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadPromoTemplate}
+                    title="Unduh template Excel untuk import Program Promo"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    Template
                   </button>
                 </>
               )}
@@ -811,7 +1237,7 @@ export const SimulasiPromoView: React.FC = () => {
                   shortLabel="Program"
                   options={periodData.programs.map((p) => ({
                     value: p.id,
-                    label: `${p.namaProgram} (+${p.estKenaikanPct}%)`,
+                    label: `${p.namaProgram} (${formatPercent(p.estKenaikanPct, true, 2)})`,
                   }))}
                   selectedValues={selectedProgramIds}
                   onApply={(vals, isAll) => {
@@ -853,7 +1279,7 @@ export const SimulasiPromoView: React.FC = () => {
               </div>
             </div>
 
-            {/* Table — Sticky 3-row header + Freeze 5 left columns */}
+            {/* Table — Sticky 3-row header + Freeze 4 left columns */}
             <div className="overflow-auto max-h-[60vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
               <table className="w-full text-[11px] border-separate border-spacing-0">
                 <thead>
@@ -873,19 +1299,13 @@ export const SimulasiPromoView: React.FC = () => {
                     </th>
                     <th
                       rowSpan={3}
-                      className="sticky top-0 left-[190px] z-30 w-[86px] min-w-[86px] max-w-[86px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right"
-                    >
-                      Est. Kenaikan %
-                    </th>
-                    <th
-                      rowSpan={3}
-                      className="sticky top-0 left-[276px] z-30 w-[90px] min-w-[90px] max-w-[90px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
+                      className="sticky top-0 left-[190px] z-30 w-[90px] min-w-[90px] max-w-[90px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
                     >
                       SKU
                     </th>
                     <th
                       rowSpan={3}
-                      className="sticky top-0 left-[366px] z-30 w-[180px] min-w-[180px] max-w-[180px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
+                      className="sticky top-0 left-[280px] z-30 w-[180px] min-w-[180px] max-w-[180px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
                     >
                       Item Name
                     </th>
@@ -1057,7 +1477,7 @@ export const SimulasiPromoView: React.FC = () => {
                   {pagedProgItems.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={37}
+                        colSpan={36}
                         className="py-10 text-center text-[#7A6A22] dark:text-slate-400"
                       >
                         Belum ada item program. Klik <strong>+ Program</strong> dan <strong>+ Item</strong> atau <strong>Import</strong> untuk menambahkan.
@@ -1071,14 +1491,6 @@ export const SimulasiPromoView: React.FC = () => {
                           ...prev,
                           programItems: prev.programItems.map((it) =>
                             it.id === item.id ? { ...it, ...patch } : it
-                          ),
-                        }));
-                      };
-                      const updateProgramIncrease = (pct: number) => {
-                        updatePeriodData((prev) => ({
-                          ...prev,
-                          programs: prev.programs.map((p) =>
-                            p.id === item.programId ? { ...p, estKenaikanPct: pct } : p
                           ),
                         }));
                       };
@@ -1096,20 +1508,12 @@ export const SimulasiPromoView: React.FC = () => {
                           >
                             {derived.namaProgram}
                           </td>
-                          <td className="sticky left-[190px] z-10 w-[86px] min-w-[86px] max-w-[86px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1.5 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
-                              value={derived.estKenaikanPct}
-                              onChange={(e) => updateProgramIncrease(Number(e.target.value))}
-                              className="w-14 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5 font-semibold"
-                            />
-                          </td>
-                          <td className="sticky left-[276px] z-10 w-[90px] min-w-[90px] max-w-[90px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
+                          <td className="sticky left-[190px] z-10 w-[90px] min-w-[90px] max-w-[90px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
                             {item.itemCode}
                           </td>
                           <td
                             title={item.itemName}
-                            className="sticky left-[366px] z-10 w-[180px] min-w-[180px] max-w-[180px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                            className="sticky left-[280px] z-10 w-[180px] min-w-[180px] max-w-[180px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                           >
                             {item.itemName}
                           </td>
@@ -1131,53 +1535,47 @@ export const SimulasiPromoView: React.FC = () => {
                             </select>
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
+                            <PromoNumberInput
                               value={item.buyQty}
-                              onChange={(e) =>
-                                updateItem({ buyQty: Math.max(1, Number(e.target.value)) })
-                              }
+                              min={1}
+                              onCommit={(val) => updateItem({ buyQty: val })}
                               className="w-12 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
                             />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
+                            <PromoNumberInput
                               value={item.getQty}
-                              onChange={(e) =>
-                                updateItem({ getQty: Math.max(0, Number(e.target.value)) })
-                              }
+                              min={0}
+                              onCommit={(val) => updateItem({ getQty: val })}
                               className="w-12 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
                             />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1">
-                            <input
-                              type="text"
+                            <FreeItemProductPicker
                               value={item.freeItemCode}
-                              disabled={item.tipePromo !== 'Buy X Get Y Free Item Berbeda'}
-                              onChange={(e) => updateItem({ freeItemCode: e.target.value })}
-                              placeholder="-"
-                              className="w-20 bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 disabled:opacity-40 font-mono-num"
+                              products={products}
+                              selectedProduct={
+                                item.freeItemCode
+                                  ? productByCode.get(item.freeItemCode.trim().toLowerCase())
+                                  : undefined
+                              }
+                              onSelect={(itemCode) => updateItem({ freeItemCode: itemCode })}
                             />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
+                            <PromoNumberInput
                               value={item.minQty}
-                              onChange={(e) =>
-                                updateItem({ minQty: Math.max(1, Number(e.target.value)) })
-                              }
+                              min={1}
+                              onCommit={(val) => updateItem({ minQty: val })}
                               className="w-12 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
                             />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
+                            <PromoNumberInput
                               value={item.potPerUnit}
-                              onChange={(e) =>
-                                updateItem({ potPerUnit: Math.max(0, Number(e.target.value)) })
-                              }
-                              className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
+                              min={0}
+                              onCommit={(val) => updateItem({ potPerUnit: val })}
+                              className="w-20 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1 py-0.5"
                             />
                           </td>
 
@@ -1189,12 +1587,10 @@ export const SimulasiPromoView: React.FC = () => {
                             {formatIDR(item.price)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
+                            <PromoNumberInput
                               value={item.diskonRp}
-                              onChange={(e) =>
-                                updateItem({ diskonRp: Math.max(0, Number(e.target.value)) })
-                              }
+                              min={0}
+                              onCommit={(val) => updateItem({ diskonRp: val })}
                               className="w-20 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5"
                             />
                           </td>
@@ -1202,11 +1598,11 @@ export const SimulasiPromoView: React.FC = () => {
                             {formatIDR(derived.fixPrice)}
                           </td>
 
-                          {/* GM% */}
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
-                            {formatPercent(derived.gmNormalPct, false, 1)}
+                          {/* GM% (2 angka di belakang koma) */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
+                            {formatPercent(derived.gmNormalPct, false, 2)}
                           </td>
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
                             <span
                               className={`inline-block px-1.5 py-0.5 rounded font-bold ${
                                 derived.gmPromoUnitPct >= 20
@@ -1214,58 +1610,95 @@ export const SimulasiPromoView: React.FC = () => {
                                   : 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300'
                               }`}
                             >
-                              {formatPercent(derived.gmPromoUnitPct, false, 1)}
+                              {formatPercent(derived.gmPromoUnitPct, false, 2)}
                             </span>
                           </td>
 
                           {/* STOCK */}
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
-                            {item.stockToko.toLocaleString('id-ID')}
+                            {formatIdNumber(item.stockToko)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
-                            {item.stockDc.toLocaleString('id-ID')}
+                            {formatIdNumber(item.stockDc)}
                           </td>
 
                           {/* TARGET SALE QTY PROMO — History (Same Str., New Str., Total) & Target (Same Str., New Str., Total) & Growth */}
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
-                            {derived.historySameQty.toLocaleString('id-ID')}
+                            {formatIdNumber(derived.historySameQty)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
-                            {derived.historyNewQty.toLocaleString('id-ID')}
+                            {formatIdNumber(derived.historyNewQty)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white">
-                            {derived.historyQty.toLocaleString('id-ID')}
+                            {formatIdNumber(derived.historyQty)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
-                              value={derived.targetSameQty}
-                              onChange={(e) => {
-                                const nextSame = Math.max(0, Number(e.target.value) || 0);
+                            <PromoNullableNumberInput
+                              value={
+                                item.targetSameQtyOverride !== undefined &&
+                                item.targetSameQtyOverride !== null
+                                  ? item.targetSameQtyOverride
+                                  : item.targetQtyOverride !== undefined &&
+                                      item.targetQtyOverride !== null
+                                    ? derived.targetSameQty
+                                    : null
+                              }
+                              min={0}
+                              onCommit={(nextSame) => {
+                                const curNew =
+                                  item.targetNewQtyOverride !== undefined &&
+                                  item.targetNewQtyOverride !== null
+                                    ? item.targetNewQtyOverride
+                                    : null;
                                 updateItem({
                                   targetSameQtyOverride: nextSame,
-                                  targetQtyOverride: nextSame + derived.targetNewQty,
+                                  targetQtyOverride:
+                                    nextSame !== null || curNew !== null
+                                      ? (nextSame ?? 0) + (curNew ?? 0)
+                                      : null,
                                 });
                               }}
                               className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 font-semibold"
                             />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
-                            <input
-                              type="number"
-                              value={derived.targetNewQty}
-                              onChange={(e) => {
-                                const nextNew = Math.max(0, Number(e.target.value) || 0);
+                            <PromoNullableNumberInput
+                              value={
+                                item.targetNewQtyOverride !== undefined &&
+                                item.targetNewQtyOverride !== null
+                                  ? item.targetNewQtyOverride
+                                  : item.targetQtyOverride !== undefined &&
+                                      item.targetQtyOverride !== null
+                                    ? derived.targetNewQty
+                                    : null
+                              }
+                              min={0}
+                              onCommit={(nextNew) => {
+                                const curSame =
+                                  item.targetSameQtyOverride !== undefined &&
+                                  item.targetSameQtyOverride !== null
+                                    ? item.targetSameQtyOverride
+                                    : null;
                                 updateItem({
                                   targetNewQtyOverride: nextNew,
-                                  targetQtyOverride: derived.targetSameQty + nextNew,
+                                  targetQtyOverride:
+                                    curSame !== null || nextNew !== null
+                                      ? (curSame ?? 0) + (nextNew ?? 0)
+                                      : null,
                                 });
                               }}
                               className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5 font-semibold"
                             />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white">
-                            {derived.targetQty.toLocaleString('id-ID')}
+                            {item.targetSameQtyOverride !== null &&
+                            item.targetSameQtyOverride !== undefined ||
+                            (item.targetNewQtyOverride !== null &&
+                              item.targetNewQtyOverride !== undefined) ||
+                            (item.targetQtyOverride !== null &&
+                              item.targetQtyOverride !== undefined)
+                              ? formatIdNumber(derived.targetQty)
+                              : '-'}
                           </td>
                           <td
                             className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap ${
@@ -1274,7 +1707,7 @@ export const SimulasiPromoView: React.FC = () => {
                                 : 'text-rose-600'
                             }`}
                           >
-                            {formatPercent(derived.qtyGrowthPct, true, 1)}
+                            {formatPercent(derived.qtyGrowthPct, true, 2)}
                           </td>
 
                           {/* NS PROMO — History (Same Str., New Str., Total) & Target (Same Str., New Str., Total) & Growth */}
@@ -1303,7 +1736,7 @@ export const SimulasiPromoView: React.FC = () => {
                                 : 'text-rose-600'
                             }`}
                           >
-                            {formatPercent(derived.nsGrowthPct, true, 1)}
+                            {formatPercent(derived.nsGrowthPct, true, 2)}
                           </td>
 
                           {/* PROGRAM PROFIT */}
@@ -1313,8 +1746,8 @@ export const SimulasiPromoView: React.FC = () => {
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
                             {formatIDR(derived.targetGp)}
                           </td>
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
-                            {formatPercent(derived.gmProgramPct, false, 1)}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap">
+                            {formatPercent(derived.gmProgramPct, false, 2)}
                           </td>
 
                           {/* Aksi */}

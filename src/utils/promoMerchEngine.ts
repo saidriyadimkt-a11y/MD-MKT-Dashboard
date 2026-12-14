@@ -564,9 +564,6 @@ export function computeProgramItemDerived(
       : 0;
   const historyQty = historySameQty + historyNewQty;
 
-  const defaultTargetSameQty = Math.max(0, Math.round(historySameQty * (1 + estPct / 100)));
-  const defaultTargetNewQty = Math.max(0, Math.round(historyNewQty * (1 + estPct / 100)));
-
   const hasSameOverride =
     item.targetSameQtyOverride !== undefined && item.targetSameQtyOverride !== null;
   const hasNewOverride =
@@ -577,10 +574,10 @@ export function computeProgramItemDerived(
   if (hasSameOverride || hasNewOverride) {
     targetSameQty = hasSameOverride
       ? Math.max(0, Number(item.targetSameQtyOverride) || 0)
-      : defaultTargetSameQty;
+      : 0;
     targetNewQty = hasNewOverride
       ? Math.max(0, Number(item.targetNewQtyOverride) || 0)
-      : defaultTargetNewQty;
+      : 0;
   } else if (item.targetQtyOverride !== null && item.targetQtyOverride !== undefined) {
     const legacyTotal = Math.max(0, Number(item.targetQtyOverride) || 0);
     if (historyQty > 0 && historyNewQty > 0) {
@@ -591,8 +588,9 @@ export function computeProgramItemDerived(
       targetNewQty = 0;
     }
   } else {
-    targetSameQty = defaultTargetSameQty;
-    targetNewQty = defaultTargetNewQty;
+    // Kosong (0) jika tidak ada di data import / belum diisi manual
+    targetSameQty = 0;
+    targetNewQty = 0;
   }
 
   const targetQty = targetSameQty + targetNewQty;

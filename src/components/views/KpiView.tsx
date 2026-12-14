@@ -59,6 +59,36 @@ import {
 
 const AVAILABLE_YEARS = [2025, 2026, 2027, 2028];
 const TARGET_UNITS: KpiTargetUnit[] = ['%', 'Rp', 'Qty', 'Hari', 'Skor', 'Text'];
+type KpiResizableColKey = 'deskripsi' | 'sumberData' | 'formula' | 'kendala' | 'solusi';
+const LS_KPI_COL_WIDTHS_KEY = 'mdmkt_kpi_col_widths_v1';
+
+function readSavedKpiColWidths(): Partial<Record<KpiResizableColKey, number>> {
+  try {
+    const raw = localStorage.getItem(LS_KPI_COL_WIDTHS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Partial<Record<KpiResizableColKey, number>> = {};
+    (['deskripsi', 'sumberData', 'formula', 'kendala', 'solusi'] as const).forEach((k) => {
+      const n = Number(parsed[k]);
+      if (Number.isFinite(n) && n >= 120 && n <= 640) {
+        out[k] = Math.round(n);
+      }
+    });
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function estimateWrappedRows(text: string, colWidthPx: number, minRows = 3): number {
+  const clean = (text || '').trim();
+  if (!clean) return minRows;
+  const charsPerLine = Math.max(16, Math.floor((colWidthPx - 24) / 6.3));
+  const lines = clean
+    .split('\n')
+    .reduce((acc, seg) => acc + Math.max(1, Math.ceil(seg.length / charsPerLine)), 0);
+  return Math.min(8, Math.max(minRows, lines));
+}
 
 function formatShortDateTime(iso?: string): string {
   if (!iso) return '-';
@@ -171,6 +201,9 @@ export const KpiView: React.FC = () => {
   const [kpiStore, setKpiStore] = useState<KpiStoreData>(() => readKpiStore());
   const [isDirty, setIsDirty] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [customColWidths, setCustomColWidths] = useState<
+    Partial<Record<KpiResizableColKey, number>>
+  >(() => readSavedKpiColWidths());
 
   // Admin Modal for Revision Note / Unlock Reason
   const [adminModal, setAdminModal] = useState<{
@@ -404,6 +437,86 @@ export const KpiView: React.FC = () => {
       isRowLimitReached: activeSheet.items.length >= KPI_MAX_ROWS,
     };
   }, [activeSheet.items, activeMonthlyRecord]);
+
+  // Auto-calculated column widths based on character lengths (with manual drag-resize override)
+  const autoColWidths = useMemo<Record<KpiResizableColKey, number>>(() => {
+    let maxDesc = 0;
+    let maxSumber = 0;
+    let maxFormula = 0;
+    let maxKendala = 0;
+    let maxSolusi = 0;
+
+    for (let i = 0; i < computedSummary.rows.length; i++) {
+      const { item, entry } = computedSummary.rows[i];
+      if ((item.deskripsi || '').length > maxDesc) maxDesc = item.deskripsi.length;
+      if ((item.sumberData || '').length > maxSumber) maxSumber = item.sumberData.length;
+      if ((item.formula || '').length > maxFormula) maxFormula = item.formula.length;
+      if ((entry.kendala || '').length > maxKendala) maxKendala = entry.kendala.length;
+      if ((entry.solusi || '').length > maxSolusi) maxSolusi = entry.solusi.length;
+    }
+
+    return {
+      deskripsi: Math.min(420, Math.max(200, Math.round(maxDesc * 3.2 + 56))),
+      sumberData: Math.min(340, Math.max(165, Math.round(maxSumber * 4.4 + 48))),
+      formula: Math.min(420, Math.max(200, Math.round(maxFormula * 3.6 + 56))),
+      kendala: Math.min(340, Math.max(175, Math.round(maxKendala * 4.0 + 48))),
+      solusi: Math.min(340, Math.max(175, Math.round(maxSolusi * 4.0 + 48))),
+    };
+  }, [computedSummary.rows]);
+
+  const effectiveColWidths: Record<KpiResizableColKey, number> = {
+    deskripsi: customColWidths.deskripsi ?? autoColWidths.deskripsi,
+    sumberData: customColWidths.sumberData ?? autoColWidths.sumberData,
+    formula: customColWidths.formula ?? autoColWidths.formula,
+    kendala: customColWidths.kendala ?? autoColWidths.kendala,
+    solusi: customColWidths.solusi ?? autoColWidths.solusi,
+  };
+
+  const startColumnResize = (colKey: KpiResizableColKey, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startWidth = effectiveColWidths[colKey];
+    let latestWidth = startWidth;
+
+    const onMouseMove = (ev: MouseEvent) => {
+      const delta = ev.clientX - startX;
+      latestWidth = Math.min(640, Math.max(120, Math.round(startWidth + delta)));
+      setCustomColWidths((prev) => ({ ...prev, [colKey]: latestWidth }));
+    };
+
+    const onMouseUp = () => {
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+      document.body.style.cursor = '';
+      setCustomColWidths((prev) => {
+        const next = { ...prev, [colKey]: latestWidth };
+        try {
+          localStorage.setItem(LS_KPI_COL_WIDTHS_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota
+        }
+        return next;
+      });
+    };
+
+    document.body.style.cursor = 'col-resize';
+    document.addEventListener('mousemove', onMouseMove);
+    document.addEventListener('mouseup', onMouseUp);
+  };
+
+  const resetColumnWidth = (colKey: KpiResizableColKey) => {
+    setCustomColWidths((prev) => {
+      const next = { ...prev };
+      delete next[colKey];
+      try {
+        localStorage.setItem(LS_KPI_COL_WIDTHS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  };
 
   // Helper to update the active sheet in state (optionally persisting immediately)
   const mutateActiveSheet = (
@@ -1468,14 +1581,59 @@ export const KpiView: React.FC = () => {
                 <th className="sticky left-[441px] z-20 w-[175px] min-w-[175px] max-w-[175px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-left shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
                   Tolok Ukur (B)
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[180px]">
-                  Deskripsi / Batasan KPI
+                <th
+                  style={{
+                    width: effectiveColWidths.deskripsi,
+                    minWidth: effectiveColWidths.deskripsi,
+                    maxWidth: effectiveColWidths.deskripsi,
+                  }}
+                  className="relative border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left select-none"
+                >
+                  <span>Deskripsi / Batasan KPI</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Geser untuk atur lebar kolom · Double-klik untuk reset otomatis"
+                    onMouseDown={(e) => startColumnResize('deskripsi', e)}
+                    onDoubleClick={() => resetColumnWidth('deskripsi')}
+                    className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-[#7A6A22]/50 dark:hover:bg-[#F9A602]/60 transition-colors"
+                  />
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[150px]">
-                  Sumber Data Telusur
+                <th
+                  style={{
+                    width: effectiveColWidths.sumberData,
+                    minWidth: effectiveColWidths.sumberData,
+                    maxWidth: effectiveColWidths.sumberData,
+                  }}
+                  className="relative border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left select-none"
+                >
+                  <span>Sumber Data Telusur</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Geser untuk atur lebar kolom · Double-klik untuk reset otomatis"
+                    onMouseDown={(e) => startColumnResize('sumberData', e)}
+                    onDoubleClick={() => resetColumnWidth('sumberData')}
+                    className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-[#7A6A22]/50 dark:hover:bg-[#F9A602]/60 transition-colors"
+                  />
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[165px]">
-                  Formula Penghitungan Pencapaian
+                <th
+                  style={{
+                    width: effectiveColWidths.formula,
+                    minWidth: effectiveColWidths.formula,
+                    maxWidth: effectiveColWidths.formula,
+                  }}
+                  className="relative border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left select-none"
+                >
+                  <span>Formula Penghitungan Pencapaian</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Geser untuk atur lebar kolom · Double-klik untuk reset otomatis"
+                    onMouseDown={(e) => startColumnResize('formula', e)}
+                    onDoubleClick={() => resetColumnWidth('formula')}
+                    className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-[#7A6A22]/50 dark:hover:bg-[#F9A602]/60 transition-colors"
+                  />
                 </th>
                 <th className="border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right min-w-[82px]">
                   BOBOT (A)
@@ -1497,11 +1655,41 @@ export const KpiView: React.FC = () => {
                 <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-right min-w-[78px] bg-[#FAF5E4] dark:bg-slate-800/80">
                   Acv%
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[165px] bg-[#FDF9EC] dark:bg-indigo-950/30">
-                  Kendala
+                <th
+                  style={{
+                    width: effectiveColWidths.kendala,
+                    minWidth: effectiveColWidths.kendala,
+                    maxWidth: effectiveColWidths.kendala,
+                  }}
+                  className="relative border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left bg-[#FDF9EC] dark:bg-indigo-950/30 select-none"
+                >
+                  <span>Kendala</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Geser untuk atur lebar kolom · Double-klik untuk reset otomatis"
+                    onMouseDown={(e) => startColumnResize('kendala', e)}
+                    onDoubleClick={() => resetColumnWidth('kendala')}
+                    className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-[#7A6A22]/50 dark:hover:bg-[#F9A602]/60 transition-colors"
+                  />
                 </th>
-                <th className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left min-w-[165px] bg-[#FDF9EC] dark:bg-indigo-950/30">
-                  Solusi
+                <th
+                  style={{
+                    width: effectiveColWidths.solusi,
+                    minWidth: effectiveColWidths.solusi,
+                    maxWidth: effectiveColWidths.solusi,
+                  }}
+                  className="relative border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left bg-[#FDF9EC] dark:bg-indigo-950/30 select-none"
+                >
+                  <span>Solusi</span>
+                  <div
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="Geser untuk atur lebar kolom · Double-klik untuk reset otomatis"
+                    onMouseDown={(e) => startColumnResize('solusi', e)}
+                    onDoubleClick={() => resetColumnWidth('solusi')}
+                    className="absolute top-0 right-0 h-full w-1.5 cursor-col-resize hover:bg-[#7A6A22]/50 dark:hover:bg-[#F9A602]/60 transition-colors"
+                  />
                 </th>
               </tr>
             </thead>
@@ -1687,58 +1875,79 @@ export const KpiView: React.FC = () => {
                     </div>
                   </td>
 
-                  {/* 5. Deskripsi / Batasan KPI */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 5. Deskripsi / Batasan KPI (Wrap Text + Auto/Resizable Width) */}
+                  <td
+                    style={{
+                      width: effectiveColWidths.deskripsi,
+                      minWidth: effectiveColWidths.deskripsi,
+                      maxWidth: effectiveColWidths.deskripsi,
+                    }}
+                    className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 align-top whitespace-pre-wrap break-words"
+                  >
                     {canEditPlan ? (
                       <textarea
-                        rows={3}
+                        rows={estimateWrappedRows(item.deskripsi, effectiveColWidths.deskripsi, 3)}
                         value={item.deskripsi}
                         onChange={(e) =>
                           handleUpdatePlanItem(item.id, { deskripsi: e.target.value })
                         }
                         placeholder="Deskripsi / batasan KPI..."
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] resize-y focus:outline-none focus:border-[#7A6A22]"
+                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] leading-relaxed whitespace-pre-wrap break-words resize-y focus:outline-none focus:border-[#7A6A22]"
                       />
                     ) : (
-                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 whitespace-pre-wrap">
+                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
                         {item.deskripsi || '-'}
                       </div>
                     )}
                   </td>
 
-                  {/* 6. Sumber Data Telusur */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 6. Sumber Data Telusur (Wrap Text + Auto/Resizable Width) */}
+                  <td
+                    style={{
+                      width: effectiveColWidths.sumberData,
+                      minWidth: effectiveColWidths.sumberData,
+                      maxWidth: effectiveColWidths.sumberData,
+                    }}
+                    className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 align-top whitespace-pre-wrap break-words"
+                  >
                     {canEditPlan ? (
                       <textarea
-                        rows={2}
+                        rows={estimateWrappedRows(item.sumberData, effectiveColWidths.sumberData, 3)}
                         value={item.sumberData}
                         onChange={(e) =>
                           handleUpdatePlanItem(item.id, { sumberData: e.target.value })
                         }
                         placeholder="Sumber data..."
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] resize-y focus:outline-none focus:border-[#7A6A22]"
+                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] leading-relaxed whitespace-pre-wrap break-words resize-y focus:outline-none focus:border-[#7A6A22]"
                       />
                     ) : (
-                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 whitespace-pre-wrap">
+                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
                         {item.sumberData || '-'}
                       </div>
                     )}
                   </td>
 
-                  {/* 7. Formula Penghitungan Pencapaian */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 7. Formula Penghitungan Pencapaian (Wrap Text + Auto/Resizable Width) */}
+                  <td
+                    style={{
+                      width: effectiveColWidths.formula,
+                      minWidth: effectiveColWidths.formula,
+                      maxWidth: effectiveColWidths.formula,
+                    }}
+                    className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 align-top whitespace-pre-wrap break-words"
+                  >
                     {canEditPlan ? (
                       <textarea
-                        rows={2}
+                        rows={estimateWrappedRows(item.formula, effectiveColWidths.formula, 3)}
                         value={item.formula}
                         onChange={(e) =>
                           handleUpdatePlanItem(item.id, { formula: e.target.value })
                         }
                         placeholder="Formula pencapaian..."
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] resize-y focus:outline-none focus:border-[#7A6A22]"
+                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/70 dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] leading-relaxed whitespace-pre-wrap break-words resize-y focus:outline-none focus:border-[#7A6A22]"
                       />
                     ) : (
-                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 whitespace-pre-wrap">
+                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
                         {item.formula || '-'}
                       </div>
                     )}
@@ -1865,39 +2074,53 @@ export const KpiView: React.FC = () => {
                     {acvPct !== null ? `${acvPct.toFixed(1)}%` : '-'}
                   </td>
 
-                  {/* 13. Kendala */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 bg-[#FDF9EC]/35 dark:bg-indigo-950/10">
+                  {/* 13. Kendala (Wrap Text + Auto/Resizable Width) */}
+                  <td
+                    style={{
+                      width: effectiveColWidths.kendala,
+                      minWidth: effectiveColWidths.kendala,
+                      maxWidth: effectiveColWidths.kendala,
+                    }}
+                    className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 bg-[#FDF9EC]/35 dark:bg-indigo-950/10 align-top whitespace-pre-wrap break-words"
+                  >
                     {canEditMonthly ? (
                       <textarea
-                        rows={2}
+                        rows={estimateWrappedRows(entry.kendala, effectiveColWidths.kendala, 2)}
                         value={entry.kendala}
                         onChange={(e) =>
                           handleUpdateMonthlyEntry(item.id, { kendala: e.target.value })
                         }
                         placeholder="Kendala bulan ini..."
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] resize-y focus:outline-none focus:border-[#7A6A22]"
+                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] leading-relaxed whitespace-pre-wrap break-words resize-y focus:outline-none focus:border-[#7A6A22]"
                       />
                     ) : (
-                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 whitespace-pre-wrap">
+                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
                         {entry.kendala || '-'}
                       </div>
                     )}
                   </td>
 
-                  {/* 14. Solusi */}
-                  <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 bg-[#FDF9EC]/35 dark:bg-indigo-950/10">
+                  {/* 14. Solusi (Wrap Text + Auto/Resizable Width) */}
+                  <td
+                    style={{
+                      width: effectiveColWidths.solusi,
+                      minWidth: effectiveColWidths.solusi,
+                      maxWidth: effectiveColWidths.solusi,
+                    }}
+                    className="border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5 bg-[#FDF9EC]/35 dark:bg-indigo-950/10 align-top whitespace-pre-wrap break-words"
+                  >
                     {canEditMonthly ? (
                       <textarea
-                        rows={2}
+                        rows={estimateWrappedRows(entry.solusi, effectiveColWidths.solusi, 2)}
                         value={entry.solusi}
                         onChange={(e) =>
                           handleUpdateMonthlyEntry(item.id, { solusi: e.target.value })
                         }
                         placeholder="Rencana solusi..."
-                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] resize-y focus:outline-none focus:border-[#7A6A22]"
+                        className="w-full px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 text-[11px] leading-relaxed whitespace-pre-wrap break-words resize-y focus:outline-none focus:border-[#7A6A22]"
                       />
                     ) : (
-                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 whitespace-pre-wrap">
+                      <div className="px-1 py-0.5 text-[#5C4E0E] dark:text-slate-300 leading-relaxed whitespace-pre-wrap break-words">
                         {entry.solusi || '-'}
                       </div>
                     )}
