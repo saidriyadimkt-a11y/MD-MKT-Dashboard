@@ -25,6 +25,10 @@ import { getTodayISO, resolveActiveYearMonth } from '../../utils/currentDate';
 import { exportWorkbookXLSX } from '../../utils/promoMerchEngine';
 import { parseKpiExcelFile } from '../../utils/kpiExcelImport';
 import {
+  KpiExportUserSheetInput,
+  exportKpiWorkbookMultiUser,
+} from '../../utils/kpiExcelExport';
+import {
   KPI_MAX_ROWS,
   KPI_MAX_WEIGHT_PCT,
   KPI_MEASUREMENT_GROUPS,
@@ -938,37 +942,63 @@ export const KpiView: React.FC = () => {
     }
   };
 
-  // Export Excel (.xlsx)
-  const handleExportExcel = () => {
-    const rows = computedSummary.rows.map(({ index, item, entry, axc, acvPct }) => ({
-      No: index + 1,
-      'Program Kerja': item.programKerja,
-      Target: formatTargetDisplay(item.targetValue, item.targetUnit, item.targetDisplay),
-      'Tolok Ukur (5)': item.tolokUkur.s5,
-      'Tolok Ukur (4)': item.tolokUkur.s4,
-      'Tolok Ukur (3)': item.tolokUkur.s3,
-      'Tolok Ukur (2)': item.tolokUkur.s2,
-      'Tolok Ukur (1)': item.tolokUkur.s1,
-      'Deskripsi / Batasan KPI': item.deskripsi,
-      'Sumber Data Telusur': item.sumberData,
-      'Formula Penghitungan Pencapaian': item.formula,
-      'BOBOT (A) %': item.bobotPct,
-      [`Tolok Ukur (${periodLabel})`]: entry.tolokUkurScore ?? '-',
-      [`A x C (${periodLabel})`]: Number(axc.toFixed(3)),
-      [`Total Pencapaian (${periodLabel})`]: formatAchievementDisplay(
-        entry.totalPencapaian,
-        item.targetUnit
-      ),
-      [`Acv% (${periodLabel})`]: acvPct !== null ? `${acvPct.toFixed(1)}%` : '-',
-      Kendala: entry.kendala,
-      Solusi: entry.solusi,
-    }));
+  // Export Excel (.xlsx) — format Form KPI resmi (sama persis file upload), 1 file = 1 sheet per user
+  const handleExportExcel = async () => {
+    const entries: KpiExportUserSheetInput[] = [];
+    const seenKeys = new Set<string>();
 
-    void exportWorkbookXLSX(
-      `KPI_${activeEmployeeMeta.username}_${periodKey}.xlsx`,
-      [{ name: `KPI ${periodLabel}`, rows }]
+    if (canViewAllEmployees) {
+      // Include every user with KPI rows in selectedYear (1 sheet per user)
+      for (let i = 0; i < employeeOptions.length; i++) {
+        const emp = employeeOptions[i];
+        const k = makeKpiSheetKey(emp.key, selectedYear);
+        const sh = kpiStore.sheets[k];
+        if (sh && sh.items.length > 0) {
+          seenKeys.add(emp.key);
+          entries.push({
+            sheet: sh,
+            employeeName: emp.fullName,
+            employeeUsername: emp.username,
+            employeeJobTitle: emp.jobTitle,
+            employeeRoleLabel: emp.roleLabel,
+          });
+        }
+      }
+      // Always include the currently active employee's sheet if not already added
+      if (!seenKeys.has(activeEmployeeMeta.key)) {
+        entries.unshift({
+          sheet: activeSheet,
+          employeeName: activeEmployeeMeta.fullName,
+          employeeUsername: activeEmployeeMeta.username,
+          employeeJobTitle: activeEmployeeMeta.jobTitle,
+          employeeRoleLabel: activeEmployeeMeta.roleLabel,
+        });
+      }
+    } else {
+      // Non-Manager/Admin: strictly export own KPI sheet only
+      entries.push({
+        sheet: activeSheet,
+        employeeName: activeEmployeeMeta.fullName,
+        employeeUsername: activeEmployeeMeta.username,
+        employeeJobTitle: activeEmployeeMeta.jobTitle,
+        employeeRoleLabel: activeEmployeeMeta.roleLabel,
+      });
+    }
+
+    const fileName =
+      entries.length > 1
+        ? `KPI_Form_${periodKey}_${entries.length}_User.xlsx`
+        : `KPI_${activeEmployeeMeta.username}_${periodKey}.xlsx`;
+
+    const sheetCount = await exportKpiWorkbookMultiUser({
+      entries,
+      periodKey,
+      fileName,
+    });
+    pushToast(
+      `Berhasil export ${sheetCount} sheet KPI (${periodLabel}) dalam 1 file Excel format Form KPI.`,
+      'success'
     );
-    pushToast(`KPI ${activeEmployeeMeta.fullName} (${periodLabel}) berhasil diekspor ke Excel.`, 'success');
   };
 
   const approvalBadge = APPROVAL_BADGE_META[activeSheet.approvalStatus];
