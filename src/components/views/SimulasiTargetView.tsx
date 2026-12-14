@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
-import { canUserImportData } from '../../utils/permissionUtils';
+import { canUserEditData, canUserImportData } from '../../utils/permissionUtils';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import {
   SingleCalendarRangePicker,
@@ -204,6 +204,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
   } = useRetailStore();
   const canExport = currentUser?.permissions.canExport ?? false;
   const canImport = canUserImportData(currentUser?.permissions);
+  const canEdit = canUserEditData(currentUser?.permissions);
 
   const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
@@ -2087,18 +2088,20 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
               );
             })()}
 
-            <button
-              type="button"
-              onClick={() => setIsEditMode((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
-                isEditMode
-                  ? 'bg-amber-100 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300'
-                  : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200'
-              }`}
-            >
-              <Edit3 className="w-3.5 h-3.5" />
-              ✎ Edit / Revisi Target
-            </button>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => setIsEditMode((v) => !v)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
+                  isEditMode
+                    ? 'bg-amber-100 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300'
+                    : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200'
+                }`}
+              >
+                <Edit3 className="w-3.5 h-3.5" />
+                ✎ Edit / Revisi Target
+              </button>
+            )}
 
             <select
               value=""
@@ -2120,29 +2123,33 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
               ))}
             </select>
 
-            <button
-              type="button"
-              onClick={handleSaveTarget}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
-            >
-              <Save className="w-3.5 h-3.5" />
-              Simpan Target
-            </button>
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSaveTarget}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  Simpan Target
+                </button>
 
-            <button
-              type="button"
-              onClick={openPostModal}
-              disabled={isPosting || !hasAnyTargetItems}
-              title={
-                hasAnyTargetItems
-                  ? `Posting data target periode ${formatPeriodLabel(periodKey)} ke seluruh Report Sales & Master Target`
-                  : 'Generate atau Import Manual target terlebih dahulu sebelum Posting'
-              }
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition-colors"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {data.postedAtISO ? 'Posting Ulang Target' : 'Posting Target'}
-            </button>
+                <button
+                  type="button"
+                  onClick={openPostModal}
+                  disabled={isPosting || !hasAnyTargetItems}
+                  title={
+                    hasAnyTargetItems
+                      ? `Posting data target periode ${formatPeriodLabel(periodKey)} ke seluruh Report Sales & Master Target`
+                      : 'Generate atau Import Manual target terlebih dahulu sebelum Posting'
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {data.postedAtISO ? 'Posting Ulang Target' : 'Posting Target'}
+                </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -2952,7 +2959,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             <tbody>
               {pagedItems.map((d) => {
                 const handleUpdateTargetQty = (qty: number) => {
-                  if (activeStoreTab === 'all-store' || d.isPromoLocked) return;
+                  if (!canEdit || activeStoreTab === 'all-store' || d.isPromoLocked) return;
                   setServerDimSummaries(null);
                   setData((prev) => ({
                     ...prev,
@@ -3025,14 +3032,16 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                       {d.historyQty.toLocaleString('id-ID')}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
-                      {isEditMode && activeStoreTab !== 'all-store' && !d.isPromoLocked ? (
+                      {canEdit && activeStoreTab !== 'all-store' && !d.isPromoLocked ? (
                         <input
                           type="number"
+                          min={0}
                           value={d.targetQty}
                           onChange={(e) =>
-                            handleUpdateTargetQty(Math.max(0, Number(e.target.value)))
+                            handleUpdateTargetQty(Math.max(0, Math.round(Number(e.target.value) || 0)))
                           }
-                          className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1 py-0.5"
+                          title="Edit manual Target Qty (khusus user dengan akses Edit Data)"
+                          className="w-20 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#C9BE98] dark:border-amber-600/70 focus:border-[#7A6A22] dark:focus:border-[#F9A602] rounded px-1.5 py-0.5 text-[#5C4E0E] dark:text-white focus:outline-none"
                         />
                       ) : (
                         <span className="inline-flex items-center gap-1">

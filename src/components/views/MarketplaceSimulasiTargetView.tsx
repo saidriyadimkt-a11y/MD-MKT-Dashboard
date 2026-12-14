@@ -1009,6 +1009,7 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
         : 'All MP';
 
   const canInlineEdit = canEdit && isEditMode && activePlatform !== 'all-mp';
+  const canDirectEditTargetQty = canEdit && activePlatform !== 'all-mp';
 
   return (
     <div className="space-y-3.5">
@@ -1840,14 +1841,15 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
                           {fmtNumAlways(row.qtyM1)}
                         </td>
 
-                        {/* 13. Target Qty */}
+                        {/* 13. Target Qty (editable manual khusus user dengan akses Edit Data di Master User) */}
                         <td className="px-2 py-1.5 text-right font-mono-num font-bold text-[#5E5CE6] dark:text-indigo-300 bg-indigo-50/20 dark:bg-indigo-950/15">
-                          {canInlineEdit ? (
+                          {canDirectEditTargetQty ? (
                             <input
                               type="number"
                               min={0}
                               value={row.targetQty || ''}
                               onChange={(e) => handleFieldEdit(row.id, 'targetQty', e.target.value)}
+                              title="Edit manual Target Qty (khusus user dengan akses Edit Data)"
                               className="w-16 h-6 px-1.5 text-right rounded-md border border-[#5E5CE6] bg-white dark:bg-slate-900 font-mono-num text-[11px] font-bold text-[#5E5CE6] dark:text-indigo-200 focus:outline-none"
                             />
                           ) : (

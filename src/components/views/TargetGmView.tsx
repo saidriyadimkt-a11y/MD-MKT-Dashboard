@@ -980,6 +980,105 @@ export const TargetGmView: React.FC = () => {
   };
 
   const handleExportExcel = () => {
+    // 1. Subcategory sheet: setiap Subcategory otomatis terisi Target GM% dari aturan spesifik atau mengikuti tier di atasnya
+    //    (Subcategory -> Category -> Subdept -> Dept -> Target Umum)
+    const subcatBucket = new Map<
+      string,
+      {
+        dept: string;
+        subdept: string;
+        category: string;
+        subcategory: string;
+        skuCount: number;
+      }
+    >();
+    filteredItems.forEach((it) => {
+      const key = `${it.dept}||${it.subdept}||${it.category}||${it.subcategory}`;
+      const existing = subcatBucket.get(key);
+      if (existing) {
+        existing.skuCount += 1;
+      } else {
+        subcatBucket.set(key, {
+          dept: it.dept,
+          subdept: it.subdept,
+          category: it.category,
+          subcategory: it.subcategory,
+          skuCount: 1,
+        });
+      }
+    });
+
+    const subcategoryRows = Array.from(subcatBucket.values())
+      .sort(
+        (a, b) =>
+          a.dept.localeCompare(b.dept) ||
+          a.subdept.localeCompare(b.subdept) ||
+          a.category.localeCompare(b.category) ||
+          a.subcategory.localeCompare(b.subcategory)
+      )
+      .map((sc) => {
+        const directSubcat = getDirectRule('subcategory', sc.subcategory);
+        const directCat = getDirectRule('category', sc.category);
+        const directSubdept = getDirectRule('subdept', sc.subdept);
+        const directDept = getDirectRule('dept', sc.dept);
+
+        let effectiveGmPct = targetGmTotalPct;
+        let sumber = 'Target Umum';
+        let status = 'Ikut Tier Atas (Target Umum)';
+
+        if (directSubcat) {
+          effectiveGmPct = directSubcat.targetGmPct;
+          sumber = `Subcategory: ${sc.subcategory}`;
+          status = 'Spesifik Subcategory';
+        } else if (directCat) {
+          effectiveGmPct = directCat.targetGmPct;
+          sumber = `Category: ${sc.category}`;
+          status = 'Ikut Tier Atas (Category)';
+        } else if (directSubdept) {
+          effectiveGmPct = directSubdept.targetGmPct;
+          sumber = `Subdept: ${sc.subdept}`;
+          status = 'Ikut Tier Atas (Subdept)';
+        } else if (directDept) {
+          effectiveGmPct = directDept.targetGmPct;
+          sumber = `Dept: ${sc.dept}`;
+          status = 'Ikut Tier Atas (Dept)';
+        }
+
+        return {
+          Level: 'Subcategory',
+          Dept: sc.dept,
+          Subdept: sc.subdept,
+          Category: sc.category,
+          Subcategory: sc.subcategory,
+          'Jumlah SKU': sc.skuCount,
+          'Target GM%': Number(effectiveGmPct.toFixed(2)),
+          'Status Target': status,
+          'Sumber Target': sumber,
+        };
+      });
+
+    // 2. Detail Item sheet: setiap Item otomatis terisi Target GM% (Item -> Subcategory -> Category -> Subdept -> Dept -> Product Role -> Target Umum)
+    const itemRows = filteredItems.map((it) => ({
+      Dept: it.dept,
+      Subdept: it.subdept,
+      Category: it.category,
+      Subcategory: it.subcategory,
+      'Item Code': it.itemCode,
+      'Item Name': it.itemName,
+      Tag: it.tagProduct,
+      'Product Role': it.productRole,
+      HPP: Math.round(it.hpp),
+      'H.Jual Act': Math.round(it.actualHargaJual),
+      'GM% Act': Number(it.actualGmPct.toFixed(2)),
+      'Target GM%': Number(it.targetGmPct.toFixed(2)),
+      'Status Target': it.hasDirectItemRule
+        ? 'Spesifik Item'
+        : `Ikut Tier Atas (${it.sumberTarget})`,
+      'Sumber Target': it.sumberTarget,
+      'Est. HJ.Suggest': it.suggestedHarga,
+    }));
+
+    // 3. Explicit custom rules sheet (format import ulang)
     const customRulesRows = rules
       .filter((r) => ['dept', 'subdept', 'category', 'subcategory', 'itemCode'].includes(r.level))
       .map((r) => ({
@@ -997,26 +1096,10 @@ export const TargetGmView: React.FC = () => {
         'Target GM%': r.targetGmPct,
       }));
 
-    const itemRows = filteredItems.map((it) => ({
-      Dept: it.dept,
-      Subdept: it.subdept,
-      Category: it.category,
-      Subcategory: it.subcategory,
-      'Item Code': it.itemCode,
-      'Item Name': it.itemName,
-      Tag: it.tagProduct,
-      'Product Role': it.productRole,
-      HPP: Math.round(it.hpp),
-      'H.Jual Act': Math.round(it.actualHargaJual),
-      'GM% Act': Number(it.actualGmPct.toFixed(2)),
-      'Target GM%': it.targetGmPct,
-      'Sumber Target': it.sumberTarget,
-      'Est. HJ.Suggest': it.suggestedHarga,
-    }));
-
     void exportWorkbookXLSX('Master_Target_GM.xlsx', [
-      { name: 'Aturan Target GM%', rows: customRulesRows },
+      { name: 'Target GM% Subcategory', rows: subcategoryRows },
       { name: 'Detail Item Target GM%', rows: itemRows },
+      { name: 'Aturan Target GM%', rows: customRulesRows },
     ]);
   };
 
