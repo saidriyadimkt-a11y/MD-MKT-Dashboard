@@ -12,6 +12,14 @@ import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import {
+  MASTER_TARGET_UPDATED_EVENT,
+  MasterTargetStoreData,
+  MonthCode,
+  getCalendarDaysInMonth,
+  hydrateMasterTargetFromApi,
+  readMasterTargetStore,
+} from '../../utils/masterTargetStorage';
+import {
   exportToCSV,
   formatDateID,
   formatIDR,
@@ -75,6 +83,98 @@ function shiftMonthDateISO(baseISO: string, deltaMonths: number): string {
 
 function shiftYearDateISO(baseISO: string, deltaYears: number): string {
   return shiftMonthDateISO(baseISO, deltaYears * 12);
+}
+
+function normalizeStoreMatchKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(outlet|cabang|toko|store)\s+/i, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+/**
+ * Resolve SPD, STD, APC target for a branch over [startISO..endISO] directly from
+ * Merchandising > Target & Pricing > Master Target (store channel).
+ * Returns null if Master Target has no budget data for this branch & period.
+ */
+function lookupMasterTargetSpdStdApcForRange(
+  storeData: MasterTargetStoreData,
+  branch: { id: string; code?: string; name: string },
+  startISO: string,
+  endISO: string
+): { targetSpd: number; targetStd: number; targetApc: number } | null {
+  if (!startISO || !endISO || startISO > endISO) return null;
+  const startY = Number(startISO.slice(0, 4));
+  const startM = Number(startISO.slice(5, 7));
+  const endY = Number(endISO.slice(0, 4));
+  const endM = Number(endISO.slice(5, 7));
+  if (!startY || !startM || !endY || !endM) return null;
+
+  const targetNameNorm = normalizeStoreMatchKey(branch.name);
+  const targetCodeNorm = normalizeStoreMatchKey(branch.code ?? '');
+
+  let sumNs = 0;
+  let sumStruk = 0;
+  let sumJhk = 0;
+  let matchedAny = false;
+
+  let curY = startY;
+  let curM = startM;
+  let guard = 0;
+  while ((curY < endY || (curY === endY && curM <= endM)) && guard < 120) {
+    guard++;
+    const yearData = storeData.years?.[String(curY)];
+    const monthCode = String(curM).padStart(2, '0') as MonthCode;
+    const daysInMo = getCalendarDaysInMonth(curY, curM) || 30;
+    const monthStartISO = `${curY}-${monthCode}-01`;
+    const monthEndISO = `${curY}-${monthCode}-${String(daysInMo).padStart(2, '0')}`;
+    const effStart = startISO > monthStartISO ? startISO : monthStartISO;
+    const effEnd = endISO < monthEndISO ? endISO : monthEndISO;
+    const startDay = Number(effStart.slice(8, 10)) || 1;
+    const endDay = Number(effEnd.slice(8, 10)) || daysInMo;
+    const overlapDays = Math.max(0, endDay - startDay + 1);
+    const weightFrac = overlapDays / daysInMo;
+
+    if (yearData?.branches && overlapDays > 0) {
+      let cell = yearData.branches[branch.id]?.[monthCode];
+      if (!cell) {
+        const keys = Object.keys(yearData.branches);
+        for (let i = 0; i < keys.length; i++) {
+          const kNorm = normalizeStoreMatchKey(keys[i]);
+          if (kNorm && (kNorm === targetNameNorm || (targetCodeNorm && kNorm === targetCodeNorm))) {
+            cell = yearData.branches[keys[i]]?.[monthCode];
+            if (cell) break;
+          }
+        }
+      }
+      if (cell && (cell.ns > 0 || cell.struk > 0)) {
+        const storeCnt = Number.isFinite(cell.storeCount) && cell.storeCount > 0 ? cell.storeCount : 1;
+        const hk = Number.isFinite(cell.hk) && cell.hk > 0 ? cell.hk : daysInMo;
+        const jhk = storeCnt * hk;
+        sumNs += Math.max(0, Number(cell.ns) || 0) * weightFrac;
+        sumStruk += Math.max(0, Number(cell.struk) || 0) * weightFrac;
+        sumJhk += jhk * weightFrac;
+        matchedAny = true;
+      }
+    }
+
+    curM += 1;
+    if (curM > 12) {
+      curM = 1;
+      curY += 1;
+    }
+  }
+
+  if (!matchedAny || sumJhk <= 0) return null;
+  const targetSpd = sumNs / sumJhk;
+  const targetStd = sumStruk / sumJhk;
+  const targetApc = sumStruk > 0 ? sumNs / sumStruk : 0;
+  return {
+    targetSpd: Number.isFinite(targetSpd) ? targetSpd : 0,
+    targetStd: Number.isFinite(targetStd) ? targetStd : 0,
+    targetApc: Number.isFinite(targetApc) ? targetApc : 0,
+  };
 }
 
 type DailyTreeLevel = 'year' | 'quarter' | 'month' | 'week' | 'date' | 'store';
@@ -209,9 +309,30 @@ export const ReportSpdStdApcView: React.FC = () => {
     currentUser,
     refreshVersion,
     resolveItemHierarchy,
-    setActiveMenu,
+    selectNavNode,
     pushToast,
   } = useRetailStore();
+
+  // Live Master Target (Merchandising > Target & Pricing > Master Target — Store channel)
+  const [masterTargetStore, setMasterTargetStore] = useState<MasterTargetStoreData>(() =>
+    readMasterTargetStore('store')
+  );
+  useEffect(() => {
+    let active = true;
+    const syncMasterTarget = () => {
+      if (active) setMasterTargetStore(readMasterTargetStore('store'));
+    };
+    void hydrateMasterTargetFromApi('store').then(() => {
+      if (active) setMasterTargetStore(readMasterTargetStore('store'));
+    });
+    window.addEventListener(MASTER_TARGET_UPDATED_EVENT, syncMasterTarget);
+    window.addEventListener('mdmkt:cross-module-sync', syncMasterTarget);
+    return () => {
+      active = false;
+      window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, syncMasterTarget);
+      window.removeEventListener('mdmkt:cross-module-sync', syncMasterTarget);
+    };
+  }, [refreshVersion]);
 
   const reportBranches = useMemo(
     () => accessibleBranches.filter((b) => !isExcludedUubBranch(b)),
@@ -684,10 +805,16 @@ export const ReportSpdStdApcView: React.FC = () => {
         }
       }
 
-      // Resolve Branch Targets with period-aware monthlyTargets priority + safe cross-metric fallbacks
+      // Resolve Branch Targets: Priority 1 from Merchandising > Target & Pricing > Master Target (exact period & store)
+      const masterTargetHit = lookupMasterTargetSpdStdApcForRange(
+        masterTargetStore,
+        branch,
+        startISO,
+        endISO
+      );
       const target = targetByBranchId.get(branch.id);
       let resolvedMonthlySpd: number | null = null;
-      if (target?.monthlyTargets) {
+      if (!masterTargetHit && target?.monthlyTargets) {
         if (!isFullYear && monthNum >= 1 && monthNum <= 12) {
           const mKey = `${yearNum}-${String(monthNum).padStart(2, '0')}`;
           const mt = target.monthlyTargets[mKey];
@@ -711,15 +838,19 @@ export const ReportSpdStdApcView: React.FC = () => {
           }
         }
       }
-      const targetSpd = resolvedMonthlySpd ?? target?.dailySpdTarget ?? 3000000;
-      const targetApc =
-        target?.apcTarget && target.apcTarget > 0
+      const targetSpd = masterTargetHit
+        ? masterTargetHit.targetSpd
+        : (resolvedMonthlySpd ?? target?.dailySpdTarget ?? 3000000);
+      const targetApc = masterTargetHit
+        ? masterTargetHit.targetApc
+        : target?.apcTarget && target.apcTarget > 0
           ? target.apcTarget
           : target?.dailyStdTarget && target.dailyStdTarget > 0
             ? targetSpd / target.dailyStdTarget
             : 200000;
-      const targetStd =
-        resolvedMonthlySpd !== null && targetApc > 0
+      const targetStd = masterTargetHit
+        ? masterTargetHit.targetStd
+        : resolvedMonthlySpd !== null && targetApc > 0
           ? targetSpd / targetApc
           : target?.dailyStdTarget && target.dailyStdTarget > 0
             ? target.dailyStdTarget
@@ -826,6 +957,7 @@ export const ReportSpdStdApcView: React.FC = () => {
     filters.selectedBranchId,
     reportBranches,
     targets,
+    masterTargetStore,
     dailyPerfRecords,
     transactions,
     isTransactionsPartial,
@@ -837,7 +969,27 @@ export const ReportSpdStdApcView: React.FC = () => {
   ]);
 
   const sortedBranches = useMemo(() => {
-    const copy = branchPerformance.filter((item) => !isExcludedUubBranch(item.branch));
+    const startISO = dateBounds.startISO || '2026-12-01';
+    const endISO = dateBounds.endISO || startISO;
+    const copy = branchPerformance
+      .filter((item) => !isExcludedUubBranch(item.branch))
+      .map((item) => {
+        const mt = lookupMasterTargetSpdStdApcForRange(
+          masterTargetStore,
+          item.branch,
+          startISO,
+          endISO
+        );
+        if (!mt) return item;
+        const nextAchievementPct = mt.targetSpd > 0 ? (item.spd / mt.targetSpd) * 100 : 0;
+        return {
+          ...item,
+          targetSpd: mt.targetSpd,
+          targetStd: mt.targetStd,
+          targetApc: mt.targetApc,
+          achievementPct: nextAchievementPct,
+        };
+      });
     copy.sort((a, b) => {
       if (sortBy === 'spd') return b.spd - a.spd;
       if (sortBy === 'std') return b.std - a.std;
@@ -845,7 +997,7 @@ export const ReportSpdStdApcView: React.FC = () => {
       return b.achievementPct - a.achievementPct;
     });
     return copy;
-  }, [branchPerformance, sortBy]);
+  }, [branchPerformance, masterTargetStore, dateBounds.startISO, dateBounds.endISO, sortBy]);
 
   const periodHeaders = useMemo(() => {
     const endISO = dateBounds.endISO || '2026-11-20';
@@ -883,9 +1035,20 @@ export const ReportSpdStdApcView: React.FC = () => {
     );
     const scopeBranchIds = new Set(scopedBranches.map((b) => b.id));
     const branchNameById = new Map(reportBranches.map((b) => [b.id, b.name]));
+    const branchById = new Map(reportBranches.map((b) => [b.id, b]));
     const targetByBranchId = new Map(targets.map((t) => [t.branchId, t]));
 
     const resolveBranchTarget = (branchId: string, dateISO?: string) => {
+      const br = branchById.get(branchId);
+      if (br && dateISO && dateISO.length >= 10) {
+        const mt = lookupMasterTargetSpdStdApcForRange(
+          masterTargetStore,
+          br,
+          dateISO,
+          dateISO
+        );
+        if (mt) return mt;
+      }
       const t = targetByBranchId.get(branchId);
       let monthlySpd: number | null = null;
       if (dateISO && dateISO.length >= 7 && t?.monthlyTargets) {
@@ -1480,6 +1643,7 @@ export const ReportSpdStdApcView: React.FC = () => {
     reportBranches,
     filters.selectedBranchId,
     targets,
+    masterTargetStore,
     dailyPerfRecords,
     transactions,
     isTransactionsPartial,
@@ -1525,8 +1689,6 @@ export const ReportSpdStdApcView: React.FC = () => {
     walk(dailyTreeRoots);
     return out;
   }, [dailyTreeRoots, expandedDailyKeys]);
-
-  const overallAch = kpiSummary.spdAchPct;
 
   const calcPctGrowth = (act: number, base?: number): number | null =>
     base !== undefined && base > 0 ? ((act - base) / base) * 100 : null;
@@ -1650,6 +1812,23 @@ export const ReportSpdStdApcView: React.FC = () => {
     };
   }, [sortedBranches]);
 
+  const effectiveKpiTargetSpd =
+    outletMatrixSummary && outletMatrixSummary.spd.trgt > 0
+      ? outletMatrixSummary.spd.trgt
+      : kpiSummary.targetSpd;
+  const effectiveKpiTargetStd =
+    outletMatrixSummary && outletMatrixSummary.std.trgt > 0
+      ? outletMatrixSummary.std.trgt
+      : 0;
+  const effectiveKpiTargetApc =
+    outletMatrixSummary && outletMatrixSummary.apc.trgt > 0
+      ? outletMatrixSummary.apc.trgt
+      : kpiSummary.targetApc;
+  const overallAch =
+    effectiveKpiTargetSpd > 0
+      ? (kpiSummary.spd / effectiveKpiTargetSpd) * 100
+      : kpiSummary.spdAchPct;
+
   const handleExportCSV = () => {
     const headers = [
       'Kode Toko',
@@ -1748,7 +1927,7 @@ export const ReportSpdStdApcView: React.FC = () => {
           {canEditTarget && (
             <button
               type="button"
-              onClick={() => setActiveMenu('master')}
+              onClick={() => selectNavNode('merchandising', 'tgt-master-target-store')}
               className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-medium transition-colors"
             >
               Import / Ubah Target
@@ -1792,7 +1971,7 @@ export const ReportSpdStdApcView: React.FC = () => {
             {formatIDR(kpiSummary.spd)}
           </div>
           <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
-            <div>Target: {formatIDR(kpiSummary.targetSpd)}</div>
+            <div>Target: {formatIDR(effectiveKpiTargetSpd)}</div>
             <div className="flex items-center gap-3">
               <span>LM : {kpiSummary.lmSpd > 0 ? formatIDR(kpiSummary.lmSpd) : '-'}</span>
               {kpiSummary.spdGrowthLmPct !== null && renderGrowth(kpiSummary.spdGrowthLmPct)}
@@ -1814,7 +1993,11 @@ export const ReportSpdStdApcView: React.FC = () => {
             <span className="text-sm font-normal text-slate-400">struk/hr/toko</span>
           </div>
           <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
-            <div>Total {kpiSummary.totalTransactions.toLocaleString('id-ID')} struk</div>
+            <div>
+              {effectiveKpiTargetStd > 0
+                ? `Target: ${effectiveKpiTargetStd.toFixed(1)} · Total ${kpiSummary.totalTransactions.toLocaleString('id-ID')} struk`
+                : `Total ${kpiSummary.totalTransactions.toLocaleString('id-ID')} struk`}
+            </div>
             <div className="flex items-center gap-3">
               <span>LM : {kpiSummary.lmStd > 0 ? kpiSummary.lmStd.toFixed(1) : '-'}</span>
               {kpiSummary.stdGrowthLmPct !== null && renderGrowth(kpiSummary.stdGrowthLmPct)}
@@ -1835,7 +2018,7 @@ export const ReportSpdStdApcView: React.FC = () => {
             {formatIDR(kpiSummary.apc)}
           </div>
           <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
-            <div>Target: {formatIDR(kpiSummary.targetApc)}</div>
+            <div>Target: {formatIDR(effectiveKpiTargetApc)}</div>
             <div className="flex items-center gap-3">
               <span>LM : {kpiSummary.lmApc > 0 ? formatIDR(kpiSummary.lmApc) : '-'}</span>
               {kpiSummary.apcGrowthLmPct !== null && renderGrowth(kpiSummary.apcGrowthLmPct)}

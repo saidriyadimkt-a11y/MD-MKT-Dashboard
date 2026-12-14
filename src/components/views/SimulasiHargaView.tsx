@@ -4,20 +4,17 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ArrowUpRight,
   CheckCircle2,
   ChevronDown,
   Download,
   Filter,
   Lock,
   Percent,
-  Plus,
   RotateCcw,
   Save,
   Search,
-  Settings2,
-  Trash2,
-  Upload,
-  X,
+  Target,
   Zap,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
@@ -36,15 +33,12 @@ import {
   SimulasiHargaRow,
   SimulasiHargaRowDerived,
   TargetGmRule,
-  TargetGmRuleLevel,
-  buildDefaultRoleGmRules,
   buildDefaultSimulasiHargaData,
   buildLatestMasterStockMap,
   combineSameAndNewStoreItems,
   computeSimulasiHargaRowDerived,
   computeTargetItemDerived,
   exportWorkbookXLSX,
-  extractRuleItemCode,
   formatPeriodKey,
   formatPeriodLabel,
   getPostedPromoItemsMap,
@@ -53,12 +47,10 @@ import {
   loadHargaPeriodData,
   loadMasterTargetGmConfigAsync,
   loadTargetPeriodData,
-  parseExcelObjects,
-  parseFlexibleNumber,
   readMasterTargetGmConfig,
   resolveLatestMasterHarga,
+  resolveRuleGmPctForPeriod,
   saveHargaPeriodData,
-  writeMasterTargetGmConfig,
 } from '../../utils/promoMerchEngine';
 import {
   computeWeightedGmPct,
@@ -78,15 +70,13 @@ import {
   TagProductRule,
   buildMasterTagItemIndex,
   normalizeTagCode,
-  readGroupGmBudgets,
   readTagProductRules,
   resolveRoleCategoryGroup,
 } from '../../utils/tagProductRules';
 import { formatCompactIDR, formatIDR, formatPercent } from '../../utils/formatters';
 import { ModuleTablePagination } from '../common/ModuleTablePagination';
 import { WholesaleSchemeModal } from '../common/WholesaleSchemeModal';
-import { SimulasiHargaTargetGmSection } from './SimulasiHargaTargetGmSection';
-import { canUserEditData, canUserImportData } from '../../utils/permissionUtils';
+import { canUserEditData } from '../../utils/permissionUtils';
 import {
   MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
   MasterWholesalePriceStore,
@@ -107,16 +97,6 @@ import {
 } from '../../utils/wholesalePricing';
 
 const ALL_ROLE_GROUPS: string[] = [...ROLE_CATEGORY_GROUPS, 'LAINNYA'];
-
-const RULE_LEVEL_OPTIONS: Array<{ value: TargetGmRuleLevel; label: string }> = [
-  { value: 'itemCode', label: '1. Item Code / Item Name' },
-  { value: 'subcategory', label: '2. Subcategory' },
-  { value: 'category', label: '3. Category' },
-  { value: 'subdept', label: '4. Sub Dept.' },
-  { value: 'dept', label: '5. Department' },
-  { value: 'tagProduct', label: '6. Tag Product' },
-  { value: 'productRole', label: '7. Product Role' },
-];
 
 type DetailColKey =
   | 'itemCode'
@@ -188,47 +168,6 @@ interface ComputedHargaEntry {
 }
 
 type DetailBarFilterDim = 'dept' | 'subdept' | 'category' | 'subcategory' | 'tag' | 'role' | 'item';
-
-function pickExcelCellFlexible(raw: Record<string, unknown>, candidates: string[]): unknown {
-  const keys = Object.keys(raw);
-  for (let c = 0; c < candidates.length; c++) {
-    const target = candidates[c].toLowerCase();
-    for (let k = 0; k < keys.length; k++) {
-      if (keys[k].trim().toLowerCase() === target) {
-        const val = raw[keys[k]];
-        if (val !== undefined && val !== null && String(val).trim() !== '') return val;
-      }
-    }
-  }
-  for (let c = 0; c < candidates.length; c++) {
-    const target = candidates[c].toLowerCase();
-    for (let k = 0; k < keys.length; k++) {
-      if (keys[k].trim().toLowerCase().includes(target)) {
-        const val = raw[keys[k]];
-        if (val !== undefined && val !== null && String(val).trim() !== '') return val;
-      }
-    }
-  }
-  return undefined;
-}
-
-/**
- * Parse Target GM% cell from Excel:
- * - "32.5%" or "32,5%" -> 32.5
- * - 32.5 -> 32.5
- * - 0.325 (Excel percentage-formatted number strictly between 0 and 1) -> 32.5
- */
-function parseTargetGmPctCell(rawVal: unknown): number | null {
-  if (rawVal === undefined || rawVal === null) return null;
-  const str = String(rawVal).trim();
-  if (!str) return null;
-  const hasPctSymbol = str.includes('%');
-  const parsed = parseFlexibleNumber(str.replace(/%/g, '').trim());
-  if (!Number.isFinite(parsed) || parsed <= 0) return null;
-  const normalized = !hasPctSymbol && parsed > 0 && parsed < 1 ? parsed * 100 : parsed;
-  const clamped = Math.max(1, Math.min(95, Math.round(normalized * 100) / 100));
-  return clamped;
-}
 
 function formatIntegerDots(val: number): string {
   const rounded = Math.max(0, Math.round(Number(val) || 0));
@@ -330,26 +269,6 @@ function getColumnFilterLabel(entry: ComputedHargaEntry, col: DetailColKey): str
   }
 }
 
-const LEGACY_NON_MASTER_ROLES = new Set([
-  'traffic driver',
-  'margin builder',
-  'core assortment',
-  'seasonal',
-]);
-
-function normalizeRulesWithMasterRoles(rules: TargetGmRule[]): TargetGmRule[] {
-  const hasCanonicalRoleRule = rules.some(
-    (r) =>
-      r.level === 'productRole' &&
-      ALL_ROLE_GROUPS.includes(r.value.trim().toUpperCase())
-  );
-  if (hasCanonicalRoleRule) return rules;
-  const nonLegacy = rules.filter(
-    (r) => !(r.level === 'productRole' && LEGACY_NON_MASTER_ROLES.has(r.value.trim().toLowerCase()))
-  );
-  return [...buildDefaultRoleGmRules(), ...nonLegacy];
-}
-
 interface FormattedPriceInputProps {
   value: number;
   onChangeValue: (val: number) => void;
@@ -427,9 +346,9 @@ export const SimulasiHargaView: React.FC = () => {
     dateBounds,
     isTransactionsPartial,
     ensureTransactionRangesLoaded,
+    selectNavNode,
     pushToast,
   } = useRetailStore();
-  const canImport = canUserImportData(currentUser?.permissions);
   const canEdit = canUserEditData(currentUser?.permissions);
   const canExport = currentUser?.permissions.canExport ?? false;
 
@@ -470,32 +389,38 @@ export const SimulasiHargaView: React.FC = () => {
   );
   const [isDirty, setIsDirty] = useState(false);
 
-  // Persistent Master Target GM% ref so Refresh NEVER deletes/resets user's Target GM% rules
-  const masterGmRef = useRef<{
+  // Single Source of Truth: Master Target GM% from menu Target GM% (including Target Umum)
+  const [masterTargetGm, setMasterTargetGm] = useState<{
     targetGmTotalPct: number;
     rules: TargetGmRule[];
-    hasPersistedConfig: boolean;
-  }>({
-    targetGmTotalPct: data.targetGmTotalPct,
-    rules: data.rules,
-    hasPersistedConfig: Boolean(readMasterTargetGmConfig()),
+  }>(() => {
+    const cfg = readMasterTargetGmConfig();
+    return {
+      targetGmTotalPct: cfg?.targetGmTotalPct ?? data.targetGmTotalPct ?? 30,
+      rules: cfg ? cfg.rules : data.rules,
+    };
   });
+  const masterTargetGmRef = useRef(masterTargetGm);
+  masterTargetGmRef.current = masterTargetGm;
 
-  // Hydrate persisted Master Target GM% from IndexedDB / PostgreSQL on mount & live sync from Target > Target GM%
+  // Hydrate persisted Master Target GM% from menu Target GM% (IndexedDB / PostgreSQL) on mount & live updates
   useEffect(() => {
     let active = true;
     const applyGmConfig = (cfg: MasterTargetGmConfig | null | undefined) => {
-      if (!active || !cfg || !Array.isArray(cfg.rules) || cfg.rules.length === 0) return;
-      const normalized = normalizeRulesWithMasterRoles(cfg.rules);
-      masterGmRef.current = {
-        targetGmTotalPct: cfg.targetGmTotalPct,
-        rules: normalized,
-        hasPersistedConfig: true,
+      if (!active || !cfg || !Array.isArray(cfg.rules)) return;
+      const next = {
+        targetGmTotalPct:
+          typeof cfg.targetGmTotalPct === 'number' && Number.isFinite(cfg.targetGmTotalPct)
+            ? cfg.targetGmTotalPct
+            : 30,
+        rules: cfg.rules,
       };
+      masterTargetGmRef.current = next;
+      setMasterTargetGm(next);
       setData((prev) => ({
         ...prev,
-        targetGmTotalPct: cfg.targetGmTotalPct,
-        rules: normalized,
+        targetGmTotalPct: next.targetGmTotalPct,
+        rules: next.rules,
       }));
     };
     void loadMasterTargetGmConfigAsync().then(applyGmConfig);
@@ -569,11 +494,7 @@ export const SimulasiHargaView: React.FC = () => {
     role: useRef<HTMLButtonElement | null>(null),
     item: useRef<HTMLButtonElement | null>(null),
   };
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const tableContainerRef = useRef<HTMLDivElement | null>(null);
-
-  // Master Target GM% Modal
-  const [showTargetGmModal, setShowTargetGmModal] = useState(false);
 
   // Master Harga Grosir (Toko Grosir) & Wholesale Pricing Schemes (Shared with Target Simulation & Product View)
   const [wholesaleConfig, setWholesaleConfig] = useState<WholesalePricingConfig>(() =>
@@ -616,34 +537,6 @@ export const SimulasiHargaView: React.FC = () => {
       window.removeEventListener(WHOLESALE_CONFIG_UPDATED_EVENT, onWholesaleConfigUpdated);
     };
   }, []);
-  const [draftTargetTotal, setDraftTargetTotal] = useState(30);
-  const [draftRoleTargets, setDraftRoleTargets] = useState<Record<string, number>>(() => {
-    const b = readGroupGmBudgets();
-    return {
-      'IMAGE BUILDER': b['IMAGE BUILDER'],
-      'CASH PROFIT': b['CASH PROFIT'],
-      DESTINATION: b.DESTINATION,
-      COMPLEMENTARY: b.COMPLEMENTARY,
-      LAINNYA: b.LAINNYA,
-    };
-  });
-  const [draftExtraRules, setDraftExtraRules] = useState<TargetGmRule[]>([]);
-  const [newRuleLevel, setNewRuleLevel] = useState<TargetGmRuleLevel>('subcategory');
-  const [newRuleValue, setNewRuleValue] = useState('');
-  const [newRuleGmPct, setNewRuleGmPct] = useState(34);
-  const [itemPickerOpen, setItemPickerOpen] = useState(false);
-  const itemPickerRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!itemPickerOpen) return;
-    const onDown = (ev: MouseEvent) => {
-      if (itemPickerRef.current && !itemPickerRef.current.contains(ev.target as Node)) {
-        setItemPickerOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDown);
-    return () => document.removeEventListener('mousedown', onDown);
-  }, [itemPickerOpen]);
 
   // Close column filter dropdown on outside click or Escape
   useEffect(() => {
@@ -705,49 +598,39 @@ export const SimulasiHargaView: React.FC = () => {
       setStoreTargetMap(nextStoreTargets);
       setHasStoreTargetPeriod(hasStoreTargets);
 
-      // Always preserve Master Target GM% rules (never wipe on refresh or workspace reload)
-      const resolvePreservedMasterGm = (
+      // Always pull latest Master Target GM% from menu Target GM% (single source of truth)
+      const resolveLiveMasterGm = (
         fallbackTotal: number,
         fallbackRules: TargetGmRule[]
       ): { targetGmTotalPct: number; rules: TargetGmRule[] } => {
-        if (options?.preserveMasterGm && masterGmRef.current.rules.length > 0) {
-          return {
-            targetGmTotalPct: masterGmRef.current.targetGmTotalPct,
-            rules: normalizeRulesWithMasterRoles(masterGmRef.current.rules),
+        if (persistedGm && Array.isArray(persistedGm.rules)) {
+          const next = {
+            targetGmTotalPct:
+              typeof persistedGm.targetGmTotalPct === 'number' &&
+              Number.isFinite(persistedGm.targetGmTotalPct)
+                ? persistedGm.targetGmTotalPct
+                : 30,
+            rules: persistedGm.rules,
           };
+          masterTargetGmRef.current = next;
+          setMasterTargetGm(next);
+          return next;
         }
-        if (masterGmRef.current.hasPersistedConfig && masterGmRef.current.rules.length > 0) {
-          return {
-            targetGmTotalPct: masterGmRef.current.targetGmTotalPct,
-            rules: normalizeRulesWithMasterRoles(masterGmRef.current.rules),
-          };
+        const cur = masterTargetGmRef.current;
+        if (cur && Array.isArray(cur.rules)) {
+          return cur;
         }
-        if (persistedGm && persistedGm.rules.length > 0) {
-          const normalized = normalizeRulesWithMasterRoles(persistedGm.rules);
-          masterGmRef.current = {
-            targetGmTotalPct: persistedGm.targetGmTotalPct,
-            rules: normalized,
-            hasPersistedConfig: true,
-          };
-          return {
-            targetGmTotalPct: persistedGm.targetGmTotalPct,
-            rules: normalized,
-          };
-        }
-        const normalizedFallback = normalizeRulesWithMasterRoles(fallbackRules);
-        masterGmRef.current = {
+        const fallback = {
           targetGmTotalPct: fallbackTotal,
-          rules: normalizedFallback,
-          hasPersistedConfig: false,
+          rules: fallbackRules,
         };
-        return {
-          targetGmTotalPct: fallbackTotal,
-          rules: normalizedFallback,
-        };
+        masterTargetGmRef.current = fallback;
+        setMasterTargetGm(fallback);
+        return fallback;
       };
 
       if (saved) {
-        const gmCfg = resolvePreservedMasterGm(saved.targetGmTotalPct, saved.rules);
+        const gmCfg = resolveLiveMasterGm(saved.targetGmTotalPct, saved.rules);
         setData({
           ...saved,
           targetGmTotalPct: gmCfg.targetGmTotalPct,
@@ -764,7 +647,7 @@ export const SimulasiHargaView: React.FC = () => {
           branches,
           dailyStockSnapshots
         );
-        const gmCfg = resolvePreservedMasterGm(built.targetGmTotalPct, built.rules);
+        const gmCfg = resolveLiveMasterGm(built.targetGmTotalPct, built.rules);
         setData({
           ...built,
           targetGmTotalPct: gmCfg.targetGmTotalPct,
@@ -800,15 +683,7 @@ export const SimulasiHargaView: React.FC = () => {
 
   const updateData = useCallback(
     (updater: (prev: SimulasiHargaPeriodData) => SimulasiHargaPeriodData) => {
-      setData((prev) => {
-        const next = updater(prev);
-        masterGmRef.current = {
-          targetGmTotalPct: next.targetGmTotalPct,
-          rules: next.rules,
-          hasPersistedConfig: masterGmRef.current.hasPersistedConfig,
-        };
-        return next;
-      });
+      setData((prev) => updater(prev));
       setIsDirty(true);
     },
     []
@@ -1139,13 +1014,13 @@ export const SimulasiHargaView: React.FC = () => {
     [liveRows, masterWholesaleLookup]
   );
 
-  // Derived rows across full dataset (including Master H.Jual Grs & 6 Harga per Range from Wholesale Engine)
+  // Derived rows across full dataset (Target GM% strictly from menu Target GM% via 7-level hierarchy)
   const computedRows = useMemo<ComputedHargaEntry[]>(() => {
     return liveRows.map((row) => {
       const derived = computeSimulasiHargaRowDerived(
         row,
-        data.targetGmTotalPct,
-        data.rules,
+        masterTargetGm.targetGmTotalPct,
+        masterTargetGm.rules,
         periodKey
       );
       const actualHGrs = lookupMasterWholesalePrice(row.itemCode, masterWholesaleLookup);
@@ -1175,8 +1050,8 @@ export const SimulasiHargaView: React.FC = () => {
     });
   }, [
     liveRows,
-    data.targetGmTotalPct,
-    data.rules,
+    masterTargetGm.targetGmTotalPct,
+    masterTargetGm.rules,
     periodKey,
     masterWholesaleLookup,
     wholesaleConfig,
@@ -1478,11 +1353,14 @@ export const SimulasiHargaView: React.FC = () => {
       .map((r) => {
         const actGmPct = computeWeightedGmPct(r.actGp, r.actDpp);
         const recGmPct = computeWeightedGmPct(r.recGp, r.recDpp);
-        const roleRule = data.rules.find(
+        const roleRule = masterTargetGm.rules.find(
           (x) =>
             x.level === 'productRole' && x.value.trim().toLowerCase() === r.role.toLowerCase()
         );
-        const targetGm = roleRule ? roleRule.targetGmPct : data.targetGmTotalPct;
+        const resolvedRoleGm = roleRule
+          ? resolveRuleGmPctForPeriod(roleRule, periodKey)?.pct
+          : undefined;
+        const targetGm = resolvedRoleGm ?? masterTargetGm.targetGmTotalPct;
         const actGap = targetGm > 0 ? actGmPct - targetGm : 0;
         const recGap = targetGm > 0 ? recGmPct - targetGm : 0;
         const actStatus =
@@ -1500,7 +1378,7 @@ export const SimulasiHargaView: React.FC = () => {
           recStatus,
         };
       });
-  }, [filteredRows, data.rules, data.targetGmTotalPct]);
+  }, [filteredRows, masterTargetGm.rules, masterTargetGm.targetGmTotalPct, periodKey]);
 
   const roleSummaryTotals = useMemo(() => {
     let itemCount = 0;
@@ -1521,7 +1399,7 @@ export const SimulasiHargaView: React.FC = () => {
     });
     const actGmPct = computeWeightedGmPct(actGp, actDpp);
     const recGmPct = computeWeightedGmPct(recGp, recDpp);
-    const targetGm = data.targetGmTotalPct;
+    const targetGm = masterTargetGm.targetGmTotalPct;
     const actGap = targetGm > 0 ? actGmPct - targetGm : 0;
     const recGap = targetGm > 0 ? recGmPct - targetGm : 0;
     return {
@@ -1540,89 +1418,26 @@ export const SimulasiHargaView: React.FC = () => {
       actStatus: actGmPct >= targetGm - 0.05 ? 'Achieve' : 'Under Target',
       recStatus: recGmPct >= targetGm - 0.05 ? 'Achieve' : 'Under Target',
     };
-  }, [roleSummaryRows, data.targetGmTotalPct]);
+  }, [roleSummaryRows, masterTargetGm.targetGmTotalPct]);
 
-  // Item Code -> Item Name lookup for displaying "Item Code — Item Name" in Master Target GM% rules
-  const itemNameByCode = useMemo(() => {
-    const map = new Map<string, string>();
-    for (let i = 0; i < liveRows.length; i++) {
-      const r = liveRows[i];
-      const exact = normalizeItemCodeExact(r.itemCode) || r.itemCode.trim().toLowerCase();
-      const loose = normalizeItemCodeLoose(r.itemCode);
-      if (exact && r.itemName) map.set(exact, r.itemName);
-      if (loose && r.itemName && !map.has(loose)) map.set(loose, r.itemName);
-    }
-    for (let i = 0; i < products.length; i++) {
-      const p = products[i];
-      const exact = normalizeItemCodeExact(p.itemCode) || p.itemCode.trim().toLowerCase();
-      const loose = normalizeItemCodeLoose(p.itemCode);
-      if (exact && p.name && !map.has(exact)) map.set(exact, p.name);
-      if (loose && p.name && !map.has(loose)) map.set(loose, p.name);
-    }
-    return map;
-  }, [liveRows, products]);
-
-  const resolveRuleDisplayValue = useCallback(
-    (rule: TargetGmRule): { primary: string; secondary?: string } => {
-      if (rule.level !== 'itemCode') return { primary: rule.value };
-      const code = extractRuleItemCode(rule.value);
-      const exact = normalizeItemCodeExact(code) || code.trim().toLowerCase();
-      const loose = normalizeItemCodeLoose(code);
-      const name = itemNameByCode.get(exact) ?? (loose ? itemNameByCode.get(loose) : undefined);
-      return name ? { primary: code, secondary: name } : { primary: rule.value };
-    },
-    [itemNameByCode]
-  );
-
-  // Searchable Item Code + Item Name list for Master Target GM% > Aturan Khusus Dimensi Tambahan
-  const itemRuleOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{ itemCode: string; itemName: string; searchText: string }> = [];
-    for (let i = 0; i < liveRows.length; i++) {
-      const r = liveRows[i];
-      const key = normalizeItemCodeExact(r.itemCode) || r.itemCode.trim().toLowerCase();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      list.push({
-        itemCode: r.itemCode,
-        itemName: r.itemName || r.itemCode,
-        searchText: `${r.itemCode} ${r.itemName}`.toLowerCase(),
-      });
-    }
-    list.sort((a, b) => a.itemCode.localeCompare(b.itemCode, 'id-ID'));
-    return list;
-  }, [liveRows]);
-
-  const filteredItemRuleOptions = useMemo(() => {
-    if (newRuleLevel !== 'itemCode') return [];
-    const q = newRuleValue.trim().toLowerCase();
-    if (!q) return itemRuleOptions.slice(0, 60);
-    return itemRuleOptions.filter((opt) => opt.searchText.includes(q)).slice(0, 60);
-  }, [newRuleLevel, newRuleValue, itemRuleOptions]);
-
-  // Suggestions for extra dimension rules inside Master Target GM% modal
-  const ruleValueSuggestions = useMemo(() => {
-    const set = new Set<string>();
-    if (newRuleLevel === 'productRole') {
-      ALL_ROLE_GROUPS.forEach((r) => set.add(r));
-    } else if (newRuleLevel === 'tagProduct') {
-      liveTagRules.forEach((r) => {
-        if (r.tag.trim()) set.add(r.tag.trim().toUpperCase());
-      });
-    } else if (newRuleLevel !== 'itemCode') {
-      liveRows.forEach((row) => {
-        const val = row[newRuleLevel];
-        if (val && val !== '-') set.add(val);
-      });
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b, 'id-ID'));
-  }, [newRuleLevel, liveRows, liveTagRules]);
-
-  // Core Action: Generate Harga Jual based on Target GM% per Role & latest Masters (Active Product, latest HPP/Harga Jual/Stok, All Store Target)
+  // Core Action: Generate Harga Jual strictly from latest menu Target GM% (7-level hierarchy + Target Umum)
   const runGenerateHargaJual = useCallback(
-    (overrideRules?: TargetGmRule[], overrideTotalPct?: number, persistImmediately = false) => {
-      const activeRules = overrideRules ?? data.rules;
-      const activeTotalPct = overrideTotalPct ?? data.targetGmTotalPct;
+    async (persistImmediately = false) => {
+      const latestGm = (await loadMasterTargetGmConfigAsync()) ?? readMasterTargetGmConfig();
+      const activeTotalPct =
+        latestGm &&
+        typeof latestGm.targetGmTotalPct === 'number' &&
+        Number.isFinite(latestGm.targetGmTotalPct)
+          ? latestGm.targetGmTotalPct
+          : masterTargetGmRef.current.targetGmTotalPct;
+      const activeRules =
+        latestGm && Array.isArray(latestGm.rules)
+          ? latestGm.rules
+          : masterTargetGmRef.current.rules;
+
+      const nextMasterGm = { targetGmTotalPct: activeTotalPct, rules: activeRules };
+      masterTargetGmRef.current = nextMasterGm;
+      setMasterTargetGm(nextMasterGm);
 
       let totalRecDpp = 0;
       let totalRecGp = 0;
@@ -1655,44 +1470,29 @@ export const SimulasiHargaView: React.FC = () => {
         targetPlanningSyncCount: storeTargetMap.size || data.targetPlanningSyncCount,
       };
 
-      writeMasterTargetGmConfig({ targetGmTotalPct: activeTotalPct, rules: activeRules });
-      masterGmRef.current = {
-        targetGmTotalPct: activeTotalPct,
-        rules: activeRules,
-        hasPersistedConfig: true,
-      };
-
       updateData(() => nextPayload);
 
       if (persistImmediately) {
-        void saveHargaPeriodData(nextPayload).then(() => {
-          setSavedPeriods(listSavedHargaPeriods());
-          setIsDirty(false);
-        });
+        await saveHargaPeriodData(nextPayload);
+        setSavedPeriods(listSavedHargaPeriods());
+        setIsDirty(false);
       }
 
       const overallRecGm = computeWeightedGmPct(totalRecGp, totalRecDpp);
       pushToast(
-        `Generate Harga Jual selesai untuk ${generatedRows.length.toLocaleString('id-ID')} item aktif sesuai Master terbaru & Target GM% (GM% Rekomendasi: ${formatPercent(overallRecGm, false, 2)}).`,
+        `Generate Harga Jual selesai untuk ${generatedRows.length.toLocaleString('id-ID')} item aktif sesuai menu Target GM% (Target Umum ${activeTotalPct}% · GM% Rekomendasi: ${formatPercent(overallRecGm, false, 2)}).`,
         'success'
       );
     },
-    [data, liveRows, postedPromoMap.size, storeTargetMap.size, updateData, pushToast]
+    [data, liveRows, periodKey, postedPromoMap.size, storeTargetMap.size, updateData, pushToast]
   );
 
   const handleSave = async () => {
     const payload: SimulasiHargaPeriodData = {
       ...data,
+      targetGmTotalPct: masterTargetGm.targetGmTotalPct,
+      rules: masterTargetGm.rules,
       rows: liveRows,
-    };
-    writeMasterTargetGmConfig({
-      targetGmTotalPct: payload.targetGmTotalPct,
-      rules: payload.rules,
-    });
-    masterGmRef.current = {
-      targetGmTotalPct: payload.targetGmTotalPct,
-      rules: payload.rules,
-      hasPersistedConfig: true,
     };
     await saveHargaPeriodData(payload);
     setData(payload);
@@ -1702,7 +1502,7 @@ export const SimulasiHargaView: React.FC = () => {
   };
 
   const handleResetRecommendations = () => {
-    runGenerateHargaJual();
+    void runGenerateHargaJual();
   };
 
   const handleResetFilters = () => {
@@ -1720,279 +1520,6 @@ export const SimulasiHargaView: React.FC = () => {
     setFilterSearch('');
     setSortCol(null);
     setPage(1);
-  };
-
-  const handleDownloadTargetGmTemplate = () => {
-    const samples = computedRows.slice(0, 5);
-    const templateRows =
-      samples.length > 0
-        ? samples.map(({ row, derived }) => ({
-            'Item Code': row.itemCode,
-            'Item Name': row.itemName,
-            'Target GM%': Number(derived.targetGmPct.toFixed(1)),
-          }))
-        : [
-            { 'Item Code': '1006178', 'Item Name': 'ZAM-ZAM 5 L', 'Target GM%': 30 },
-            { 'Item Code': '2405142', 'Item Name': 'ZAM-ZAM MINI', 'Target GM%': 32.5 },
-          ];
-    void exportWorkbookXLSX('Template_Upload_Target_GM_Simulasi_Harga.xlsx', [
-      {
-        name: 'Target GM per Item',
-        rows: templateRows,
-      },
-      {
-        name: 'Panduan',
-        rows: [
-          {
-            Kolom: 'Item Code',
-            Wajib: 'Ya',
-            Keterangan: 'Kode Item / SKU produk aktif.',
-          },
-          {
-            Kolom: 'Item Name',
-            Wajib: 'Opsional',
-            Keterangan: 'Nama produk (hanya sebagai referensi visual).',
-          },
-          {
-            Kolom: 'Target GM%',
-            Wajib: 'Ya',
-            Keterangan:
-              'Target Gross Margin (%) per item, misal 32.5 atau 32.5% (format % Excel otomatis terbaca). Aplikasi otomatis menghitung Harga Jual Rekomendasi berdasarkan HPP, Diskon Promo, PPN 11%, dan Target GM% yang di-upload.',
-          },
-        ],
-      },
-    ]);
-  };
-
-  const handleUploadExcel = async (file: File) => {
-    try {
-      const rawRows = await parseExcelObjects(file);
-      if (rawRows.length === 0) {
-        pushToast('File Excel kosong.', 'warning');
-        return;
-      }
-
-      const existingMap = new Map<string, SimulasiHargaRow>();
-      const looseToExactKey = new Map<string, string>();
-      liveRows.forEach((r) => {
-        const exact = normalizeItemCodeExact(r.itemCode) || r.itemCode.trim().toLowerCase();
-        const loose = normalizeItemCodeLoose(r.itemCode);
-        existingMap.set(exact, { ...r });
-        if (loose && !looseToExactKey.has(loose)) looseToExactKey.set(loose, exact);
-      });
-
-      // Track uploaded per-item Target GM% rules so Rec Harga Jual is auto-calculated
-      const uploadedTargetGmByExact = new Map<string, { itemCode: string; targetGmPct: number }>();
-      const autoRecKeys = new Set<string>();
-      let updatedCount = 0;
-      let addedCount = 0;
-      let targetGmCount = 0;
-
-      rawRows.forEach((raw) => {
-        const itemCode = String(
-          pickExcelCellFlexible(raw, ['Item Code', 'SKU', 'Kode Item', 'Kode']) ?? ''
-        ).trim();
-        if (!itemCode) return;
-        const exactKey = normalizeItemCodeExact(itemCode) || itemCode.toLowerCase();
-        const looseKey = normalizeItemCodeLoose(itemCode);
-        const resolvedKey =
-          existingMap.has(exactKey)
-            ? exactKey
-            : (looseKey && looseToExactKey.get(looseKey)) || exactKey;
-
-        const netSalesVal = parseFlexibleNumber(pickExcelCellFlexible(raw, ['Net Sales', 'NS']));
-        const salesQtyVal = parseFlexibleNumber(pickExcelCellFlexible(raw, ['Sales Qty', 'Qty']));
-        const salesV2Price =
-          netSalesVal > 0 && salesQtyVal > 0 ? Math.round(netSalesVal / salesQtyVal) : 0;
-
-        const actualHarga =
-          parseFlexibleNumber(
-            pickExcelCellFlexible(raw, ['Actual Harga Jual', 'Harga Jual', 'Price'])
-          ) || salesV2Price;
-        const hpp = parseFlexibleNumber(pickExcelCellFlexible(raw, ['HPP', 'H. Beli', 'H Beli']));
-        const discRp = parseFlexibleNumber(
-          pickExcelCellFlexible(raw, ['Actual Diskon Rp', 'Diskon Rp', 'Diskon'])
-        );
-        const recHarga = parseFlexibleNumber(
-          pickExcelCellFlexible(raw, ['Harga Jual Rekomendasi', 'Rec Harga Jual'])
-        );
-        const targetQty = parseFlexibleNumber(
-          pickExcelCellFlexible(raw, ['Target Qty', 'Target QTY'])
-        );
-        const uploadedTargetGm = parseTargetGmPctCell(
-          pickExcelCellFlexible(raw, [
-            'Target GM%',
-            'Target GM %',
-            'Target GM',
-            'GM% Target',
-            'GM Target',
-            'Target Margin %',
-            'Target Margin',
-            'GM%',
-          ])
-        );
-
-        const cur = existingMap.get(resolvedKey);
-        if (cur) {
-          if (hpp > 0) cur.hpp = hpp;
-          if (actualHarga > 0) cur.actualHargaJual = actualHarga;
-          if (discRp > 0) cur.actualDiskonRp = discRp;
-          if (recHarga > 0) {
-            cur.recHargaJual = Math.round(recHarga);
-            cur.recPriceManualOverride = true;
-          }
-          if (uploadedTargetGm !== null) {
-            uploadedTargetGmByExact.set(resolvedKey, {
-              itemCode: cur.itemCode,
-              targetGmPct: uploadedTargetGm,
-            });
-            targetGmCount++;
-            if (!(recHarga > 0)) {
-              cur.recPriceManualOverride = false;
-              autoRecKeys.add(resolvedKey);
-            }
-          }
-          if (targetQty > 0 && !cur.isPromoLocked) cur.targetQty = targetQty;
-          updatedCount++;
-        } else {
-          const itemName = String(
-            pickExcelCellFlexible(raw, ['Item Name', 'Product Name', 'Nama Produk']) ?? itemCode
-          ).trim();
-          const masterTagHit = masterTagIndex.lookup(itemCode, itemCode, itemName);
-          const resolvedTag = normalizeTagCode(
-            masterTagHit?.tag || String(pickExcelCellFlexible(raw, ['Tag Product']) ?? '').trim(),
-            liveTagRules
-          );
-          const tag = resolvedTag || '-';
-          const role =
-            resolveRoleCategoryGroup(resolvedTag, liveTagRules) ||
-            masterTagHit?.roleGroup ||
-            'LAINNYA';
-
-          const base: SimulasiHargaRow = {
-            itemCode,
-            itemName,
-            tagProduct: tag,
-            productRole: role,
-            dept: String(pickExcelCellFlexible(raw, ['Department', 'Dept']) ?? 'FOOD').trim(),
-            subdept: String(pickExcelCellFlexible(raw, ['Sub Dept', 'Subdept']) ?? 'GENERAL').trim(),
-            category: String(pickExcelCellFlexible(raw, ['Category']) ?? 'GENERAL').trim(),
-            subcategory: String(pickExcelCellFlexible(raw, ['Subcategory']) ?? 'GENERAL').trim(),
-            hpp: hpp || Math.round((actualHarga || 10000) * 0.68),
-            actualHargaJual: actualHarga || 10000,
-            actualDiskonRp: discRp,
-            actualPromoRp: 0,
-            recHargaJual: Math.round(recHarga || actualHarga || 10000),
-            recDiskonRp: 0,
-            recPromoRp: 0,
-            recPriceManualOverride: recHarga > 0,
-            targetQty: targetQty || salesQtyVal || 10,
-            targetQtySource: 'baseline',
-            isPromoLocked: false,
-          };
-          existingMap.set(resolvedKey, base);
-          if (looseKey && !looseToExactKey.has(looseKey)) looseToExactKey.set(looseKey, resolvedKey);
-          if (uploadedTargetGm !== null) {
-            uploadedTargetGmByExact.set(resolvedKey, {
-              itemCode: base.itemCode,
-              targetGmPct: uploadedTargetGm,
-            });
-            targetGmCount++;
-            if (!(recHarga > 0)) {
-              autoRecKeys.add(resolvedKey);
-            }
-          }
-          addedCount++;
-        }
-      });
-
-      // Merge uploaded item-level Target GM% rules and auto-calculate Rec Harga Jual from HPP + Target GM%
-      let nextRules = data.rules;
-      if (uploadedTargetGmByExact.size > 0) {
-        const uploadedExactSet = new Set<string>();
-        const uploadedLooseSet = new Set<string>();
-        const newItemRules: TargetGmRule[] = [];
-        let ruleSeq = 0;
-
-        uploadedTargetGmByExact.forEach(({ itemCode: code, targetGmPct }) => {
-          const ex = normalizeItemCodeExact(code) || code.trim().toLowerCase();
-          const ls = normalizeItemCodeLoose(code);
-          if (ex) uploadedExactSet.add(ex);
-          if (ls) uploadedLooseSet.add(ls);
-          newItemRules.push({
-            id: `tgm-imp-${Date.now()}-${ruleSeq++}`,
-            level: 'itemCode',
-            value: code,
-            targetGmPct,
-          });
-        });
-
-        const keptRules = data.rules.filter((r) => {
-          if (r.level !== 'itemCode') return true;
-          const rc = extractRuleItemCode(r.value);
-          const rex = normalizeItemCodeExact(rc) || rc.trim().toLowerCase();
-          const rls = normalizeItemCodeLoose(rc);
-          if (rex && uploadedExactSet.has(rex)) return false;
-          if (rls && uploadedLooseSet.has(rls)) return false;
-          return true;
-        });
-
-        nextRules = [...newItemRules, ...keptRules];
-
-        // Auto-compute recommended selling price for all rows whose Target GM% was uploaded
-        autoRecKeys.forEach((k) => {
-          const row = existingMap.get(k);
-          if (!row) return;
-          const d = computeSimulasiHargaRowDerived(
-            row,
-            data.targetGmTotalPct,
-            nextRules,
-            periodKey
-          );
-          row.recHargaJual = d.suggestedRecHargaJual;
-          row.recPriceManualOverride = false;
-        });
-
-        writeMasterTargetGmConfig({
-          targetGmTotalPct: data.targetGmTotalPct,
-          rules: nextRules,
-        });
-        masterGmRef.current = {
-          targetGmTotalPct: data.targetGmTotalPct,
-          rules: nextRules,
-          hasPersistedConfig: true,
-        };
-      }
-
-      const nextRows = Array.from(existingMap.values());
-      const nextPayload: SimulasiHargaPeriodData = {
-        ...data,
-        rules: nextRules,
-        rows: nextRows,
-      };
-      updateData(() => nextPayload);
-
-      if (targetGmCount > 0) {
-        void saveHargaPeriodData(nextPayload).then(() => {
-          setSavedPeriods(listSavedHargaPeriods());
-          setIsDirty(false);
-        });
-        pushToast(
-          `Upload Target GM% selesai: ${targetGmCount} item diproses & Harga Jual Rekomendasi otomatis dihitung ulang berdasarkan Target GM% (${updatedCount} diperbarui, ${addedCount} baru).`,
-          'success'
-        );
-      } else {
-        pushToast(
-          `Upload selesai: ${updatedCount} item diperbarui, ${addedCount} item baru ditambahkan.`,
-          'success'
-        );
-      }
-    } catch (err) {
-      pushToast(
-        `Gagal membaca Excel: ${err instanceof Error ? err.message : 'Format salah'}`,
-        'warning'
-      );
-    }
   };
 
   const toggleSort = (col: DetailColKey) => {
@@ -2138,43 +1665,6 @@ export const SimulasiHargaView: React.FC = () => {
     );
   };
 
-  const openTargetGmModal = () => {
-    setDraftTargetTotal(data.targetGmTotalPct);
-    const budgets = readGroupGmBudgets();
-    const roleMap: Record<string, number> = {
-      'IMAGE BUILDER': budgets['IMAGE BUILDER'],
-      'CASH PROFIT': budgets['CASH PROFIT'],
-      DESTINATION: budgets.DESTINATION,
-      COMPLEMENTARY: budgets.COMPLEMENTARY,
-      LAINNYA: budgets.LAINNYA,
-    };
-    const extra: TargetGmRule[] = [];
-    data.rules.forEach((r) => {
-      const upperVal = r.value.trim().toUpperCase();
-      if (r.level === 'productRole' && ALL_ROLE_GROUPS.includes(upperVal)) {
-        roleMap[upperVal] = r.targetGmPct;
-      } else {
-        extra.push({ ...r });
-      }
-    });
-    setDraftRoleTargets(roleMap);
-    setDraftExtraRules(extra);
-    setNewRuleValue('');
-    setShowTargetGmModal(true);
-  };
-
-  const handleSaveTargetGmModal = () => {
-    const roleRules: TargetGmRule[] = ALL_ROLE_GROUPS.map((role, idx) => ({
-      id: `tgm-role-${idx + 1}`,
-      level: 'productRole',
-      value: role,
-      targetGmPct: Number(draftRoleTargets[role]) || draftTargetTotal,
-    }));
-    const mergedRules = [...draftExtraRules, ...roleRules];
-    setShowTargetGmModal(false);
-    runGenerateHargaJual(mergedRules, draftTargetTotal, true);
-  };
-
   const activeFilterCount = useMemo(
     () =>
       Object.values(multiFilters).reduce((sum, s) => sum + (s && s.size > 0 ? 1 : 0), 0) +
@@ -2224,6 +1714,13 @@ export const SimulasiHargaView: React.FC = () => {
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 Sync Target Store (All): {storeTargetMap.size || data.targetPlanningSyncCount} Item ·{' '}
                 {postedPromoMap.size || data.promoSyncCount} Promo
+              </span>
+              <span
+                title="Target GM% ditarik otomatis dari menu Target GM% dengan prioritas: Target Item > Subcategory > Category > Subdept > Department > Product Role > Target Umum"
+                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#DDD5B8]/60 dark:bg-amber-950/50 border border-[#C9BE98] dark:border-amber-800/70 text-[11px] font-semibold text-[#5C4E0E] dark:text-amber-300"
+              >
+                <Target className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602]" />
+                Sumber: Target GM% (Umum {masterTargetGm.targetGmTotalPct}%)
               </span>
               {isDirty && (
                 <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
@@ -2354,7 +1851,7 @@ export const SimulasiHargaView: React.FC = () => {
             {
               label: 'Jumlah Item & Total Qty',
               val: `${kpiTotals.itemCount.toLocaleString('id-ID')} Item`,
-              delta: `${kpiTotals.recTotalQty.toLocaleString('id-ID')} Unit · Target GM% ${data.targetGmTotalPct}%`,
+              delta: `${kpiTotals.recTotalQty.toLocaleString('id-ID')} Unit · Target Umum ${masterTargetGm.targetGmTotalPct}%`,
               pos: true,
             },
           ].map((k) => (
@@ -2395,16 +1892,18 @@ export const SimulasiHargaView: React.FC = () => {
             />
             <button
               type="button"
-              onClick={openTargetGmModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#C9BE98] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-100 text-xs font-semibold transition-colors"
+              onClick={() => selectNavNode('merchandising', 'tgt-target-gm')}
+              title="Buka menu Target GM% untuk mengatur Target Umum maupun aturan per Item / Subcategory / Category / Subdept / Department / Product Role"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#C9BE98] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-100 text-xs font-semibold transition-colors cursor-pointer"
             >
-              <Settings2 className="w-3.5 h-3.5" />
-              Master Target GM%
+              <Target className="w-3.5 h-3.5" />
+              <span>Buka Target GM%</span>
+              <ArrowUpRight className="w-3.5 h-3.5 opacity-75" />
             </button>
             <button
               type="button"
-              onClick={() => runGenerateHargaJual()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold shadow-xs transition-colors"
+              onClick={() => void runGenerateHargaJual()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold shadow-xs transition-colors cursor-pointer"
             >
               <Zap className="w-3.5 h-3.5" />
               Generate Harga Jual
@@ -2671,40 +2170,6 @@ export const SimulasiHargaView: React.FC = () => {
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            {canImport && (
-              <>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".xlsx,.xls,.csv"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) void handleUploadExcel(f);
-                    e.target.value = '';
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Upload Target GM% per item (otomatis hitung HJ.Suggest berdasarkan HPP & Target GM%)"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#5E5CE6] hover:bg-indigo-700 text-white text-xs font-bold shadow-2xs transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  Upload Target GM%
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadTargetGmTemplate}
-                  title="Unduh template Excel Upload Target GM% per item"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Template GM%
-                </button>
-              </>
-            )}
-
             <button
               type="button"
               onClick={() => setShowWholesaleModal(true)}
@@ -2758,6 +2223,7 @@ export const SimulasiHargaView: React.FC = () => {
                         'Target NS DPP': Math.round(derived.targetDppTotal),
                         'Target GP': Math.round(derived.targetGpTotal),
                         'Target GM%': derived.targetGmPct,
+                        'Sumber Target GM%': derived.sumberTarget,
                         'Sumber Qty/NS':
                           row.targetQtySource === 'target-planning'
                             ? 'Target Simulation > Store'
@@ -3184,6 +2650,7 @@ export const SimulasiHargaView: React.FC = () => {
                       />
                     </td>
                     <td
+                      title={`GM% Suggest: ${formatPercent(derived.recGmPct, false, 2)} · Acuan Target GM%: ${formatPercent(derived.targetGmPct, false, 1)} (${derived.sumberTarget})`}
                       className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold whitespace-nowrap ${
                         derived.recGmPct < derived.targetGmPct - 0.05
                           ? 'text-rose-600 dark:text-rose-400'
@@ -3315,10 +2782,15 @@ export const SimulasiHargaView: React.FC = () => {
                       {formatIDR(derived.targetGpTotal)}
                     </td>
                     <td
-                      title={`Sumber Target GM%: ${derived.sumberTarget}`}
-                      className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold whitespace-nowrap"
+                      title={`Target GM%: ${formatPercent(derived.targetGmPct, false, 1)} · Sumber: ${derived.sumberTarget}`}
+                      className="border-b border-[#E8E2CC] dark:border-slate-800 px-2 py-1 text-right font-mono-num whitespace-nowrap"
                     >
-                      {formatPercent(derived.targetGmPct, false, 1)}
+                      <div className="font-semibold text-[#5C4E0E] dark:text-slate-100">
+                        {formatPercent(derived.targetGmPct, false, 1)}
+                      </div>
+                      <div className="text-[9px] leading-tight font-sans font-medium text-[#7A6A22] dark:text-slate-400 truncate max-w-[96px] ml-auto">
+                        {derived.sumberTarget}
+                      </div>
                     </td>
                   </tr>
                 );
@@ -3350,389 +2822,6 @@ export const SimulasiHargaView: React.FC = () => {
           unitLabel="item"
         />
       </div>
-
-      {/* Tabel Target GM% per Tag / Dept / Subdept / Cat / Subcat / Item Name (Periode Per Bulan) */}
-      <SimulasiHargaTargetGmSection
-        liveRows={liveRows}
-        rules={data.rules}
-        targetGmTotalPct={data.targetGmTotalPct}
-        activeYear={selectedYear}
-        activeMonth={selectedMonth}
-        canEdit={canEdit}
-        canExport={canExport}
-        onChangeRulesLive={(nextRules) => {
-          const normalized = normalizeRulesWithMasterRoles(nextRules);
-          masterGmRef.current = {
-            targetGmTotalPct: data.targetGmTotalPct,
-            rules: normalized,
-            hasPersistedConfig: true,
-          };
-          setData((prev) => ({
-            ...prev,
-            rules: normalized,
-          }));
-          setIsDirty(true);
-        }}
-        onSaveRulesPersist={(nextRules) => {
-          const normalized = normalizeRulesWithMasterRoles(nextRules);
-          writeMasterTargetGmConfig({
-            targetGmTotalPct: data.targetGmTotalPct,
-            rules: normalized,
-          });
-          masterGmRef.current = {
-            targetGmTotalPct: data.targetGmTotalPct,
-            rules: normalized,
-            hasPersistedConfig: true,
-          };
-          const nextPayload: SimulasiHargaPeriodData = {
-            ...data,
-            rules: normalized,
-            rows: liveRows,
-          };
-          saveHargaPeriodData(nextPayload);
-          setData(nextPayload);
-          setSavedPeriods(listSavedHargaPeriods());
-          setIsDirty(false);
-          pushToast(
-            `Target GM% berhasil disimpan & diterapkan ke Simulasi Harga (${formatPeriodLabel(periodKey)})`,
-            'success'
-          );
-        }}
-      />
-
-      {/* Modal: Master Target GM% */}
-      {showTargetGmModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-2xl p-5 space-y-4 shadow-xl max-h-[88vh] overflow-y-auto">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
-                Master Target GM% per Product Role &amp; Hierarki
-              </h3>
-              <button type="button" onClick={() => setShowTargetGmModal(false)}>
-                <X className="w-4 h-4 text-[#7A6A22] dark:text-slate-400" />
-              </button>
-            </div>
-
-            {/* Dedicated Target GM% per Product Role section */}
-            <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-700 overflow-hidden">
-              <div className="px-3.5 py-2 bg-[#DDD5B8] dark:bg-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
-                <span className="text-xs font-bold text-[#5C4E0E] dark:text-white">
-                  Target GM% per Product Role (Master Tag Product)
-                </span>
-                <span className="text-[10px] font-medium text-[#7A6A22] dark:text-slate-300">
-                  Hanya untuk item yang tidak terdaftar di Aturan Khusus Dimensi Tambahan
-                </span>
-              </div>
-              <div className="p-3 bg-[#FDF9EC]/60 dark:bg-slate-900 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {ALL_ROLE_GROUPS.map((role) => (
-                  <div
-                    key={role}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700"
-                  >
-                    <span className="text-xs font-semibold text-[#5C4E0E] dark:text-slate-100">
-                      {role}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        step={0.5}
-                        min={1}
-                        max={90}
-                        value={draftRoleTargets[role] ?? draftTargetTotal}
-                        onChange={(e) =>
-                          setDraftRoleTargets((prev) => ({
-                            ...prev,
-                            [role]: Number(e.target.value),
-                          }))
-                        }
-                        className="w-16 px-2 py-1 rounded border border-[#E8E2CC] dark:border-slate-600 bg-[#FDF9EC] dark:bg-slate-900 text-right font-mono-num font-bold text-xs text-[#5C4E0E] dark:text-white"
-                      />
-                      <span className="text-xs font-semibold text-[#7A6A22] dark:text-slate-300">
-                        %
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Fallback default */}
-            <div className="p-3 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold text-[#5C4E0E] dark:text-white">
-                  Target GM% Total (Fallback Default)
-                </div>
-                <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                  Digunakan bila produk tidak memiliki aturan dimensi khusus maupun target Product
-                  Role.
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="number"
-                  step={0.5}
-                  value={draftTargetTotal}
-                  onChange={(e) => setDraftTargetTotal(Number(e.target.value))}
-                  className="w-20 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-600 bg-white dark:bg-slate-900 text-right font-mono-num font-bold text-xs"
-                />
-                <span className="text-xs font-semibold text-[#5C4E0E] dark:text-slate-200">%</span>
-              </div>
-            </div>
-
-            {/* Optional Custom Hierarchy Override Rules */}
-            <div className="space-y-2">
-              <div>
-                <div className="text-xs font-bold text-[#5C4E0E] dark:text-white">
-                  Aturan Khusus Dimensi Tambahan (Prioritas Utama)
-                </div>
-                <p className="text-[11px] text-[#7A6A22] dark:text-slate-400">
-                  Item yang terdaftar di tabel ini otomatis mengikuti Target GM% di sini dan
-                  mengabaikan Target GM% per Product Role.
-                </p>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end text-xs">
-                <div className="sm:col-span-4">
-                  <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                    Level Dimensi
-                  </label>
-                  <select
-                    value={newRuleLevel}
-                    onChange={(e) => {
-                      setNewRuleLevel(e.target.value as TargetGmRuleLevel);
-                      setNewRuleValue('');
-                      setItemPickerOpen(false);
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                  >
-                    {RULE_LEVEL_OPTIONS.filter((o) => o.value !== 'productRole').map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="sm:col-span-5 relative" ref={itemPickerRef}>
-                  <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                    {newRuleLevel === 'itemCode' ? 'Item Code / Item Name' : 'Nilai Dimensi'}
-                  </label>
-                  {newRuleLevel === 'itemCode' ? (
-                    <>
-                      <input
-                        type="text"
-                        value={newRuleValue}
-                        onFocus={() => setItemPickerOpen(true)}
-                        onChange={(e) => {
-                          setNewRuleValue(e.target.value);
-                          setItemPickerOpen(true);
-                        }}
-                        placeholder="Cari Item Code atau Item Name..."
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                      />
-                      {itemPickerOpen && (
-                        <div className="absolute left-0 right-0 top-full mt-1 z-50 max-h-56 overflow-y-auto rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl divide-y divide-slate-100 dark:divide-slate-800">
-                          {filteredItemRuleOptions.length > 0 ? (
-                            filteredItemRuleOptions.map((opt) => (
-                              <button
-                                key={opt.itemCode}
-                                type="button"
-                                onClick={() => {
-                                  setNewRuleValue(`${opt.itemCode} — ${opt.itemName}`);
-                                  setItemPickerOpen(false);
-                                }}
-                                className="w-full px-2.5 py-1.5 text-left hover:bg-[#FAF5E4] dark:hover:bg-slate-800 flex items-center gap-2 transition-colors"
-                              >
-                                <span className="font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300 shrink-0">
-                                  {opt.itemCode}
-                                </span>
-                                <span className="text-slate-400 shrink-0">—</span>
-                                <span className="truncate text-slate-700 dark:text-slate-200">
-                                  {opt.itemName}
-                                </span>
-                              </button>
-                            ))
-                          ) : (
-                            <div className="px-3 py-2 text-[11px] text-slate-400">
-                              Item tidak ditemukan
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      <input
-                        type="text"
-                        list="simulasi-harga-rule-suggestions"
-                        value={newRuleValue}
-                        onChange={(e) => setNewRuleValue(e.target.value)}
-                        placeholder="Pilih / ketik nilai dimensi..."
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                      />
-                      <datalist id="simulasi-harga-rule-suggestions">
-                        {ruleValueSuggestions.map((s) => (
-                          <option key={s} value={s} />
-                        ))}
-                      </datalist>
-                    </>
-                  )}
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                    GM%
-                  </label>
-                  <input
-                    type="number"
-                    step={0.5}
-                    value={newRuleGmPct}
-                    onChange={(e) => setNewRuleGmPct(Number(e.target.value))}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-right font-mono-num"
-                  />
-                </div>
-                <div className="sm:col-span-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const rawTrimmed = newRuleValue.trim();
-                      if (!rawTrimmed) return;
-                      const canonicalVal =
-                        newRuleLevel === 'itemCode'
-                          ? extractRuleItemCode(rawTrimmed)
-                          : rawTrimmed;
-                      if (!canonicalVal) return;
-                      const normVal = canonicalVal.replace(/\s+/g, ' ').toLowerCase();
-                      setDraftExtraRules((prev) => {
-                        const existingIdx = prev.findIndex((r) => {
-                          if (r.level !== newRuleLevel) return false;
-                          const existingCanon =
-                            r.level === 'itemCode' ? extractRuleItemCode(r.value) : r.value;
-                          return existingCanon.trim().replace(/\s+/g, ' ').toLowerCase() === normVal;
-                        });
-                        if (existingIdx >= 0) {
-                          return prev.map((r, i) =>
-                            i === existingIdx
-                              ? { ...r, value: canonicalVal, targetGmPct: newRuleGmPct }
-                              : r
-                          );
-                        }
-                        return [
-                          ...prev,
-                          {
-                            id: `tgm-${Date.now()}`,
-                            level: newRuleLevel,
-                            value: canonicalVal,
-                            targetGmPct: newRuleGmPct,
-                          },
-                        ];
-                      });
-                      setNewRuleValue('');
-                      setItemPickerOpen(false);
-                    }}
-                    className="w-full py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] text-[#5C4E0E] dark:text-white font-bold flex items-center justify-center"
-                  >
-                    <Plus className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="overflow-hidden rounded-xl border border-[#E8E2CC] dark:border-slate-800">
-                <table className="w-full text-xs">
-                  <thead className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200">
-                    <tr>
-                      <th className="px-3 py-2 text-left">Level Prioritas</th>
-                      <th className="px-3 py-2 text-left">Nilai</th>
-                      <th className="px-3 py-2 text-right">Target GM%</th>
-                      <th className="px-3 py-2 text-center">Hapus</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {draftExtraRules.map((rule) => {
-                      const disp = resolveRuleDisplayValue(rule);
-                      return (
-                      <tr
-                        key={rule.id}
-                        className="border-t border-[#E8E2CC] dark:border-slate-800"
-                      >
-                        <td className="px-3 py-2 whitespace-nowrap">
-                          {RULE_LEVEL_OPTIONS.find((o) => o.value === rule.level)?.label}
-                        </td>
-                        <td className="px-3 py-2">
-                          <span className={rule.level === 'itemCode' ? 'font-mono-num font-bold' : 'font-semibold'}>
-                            {disp.primary}
-                          </span>
-                          {disp.secondary && (
-                            <span className="text-[#7A6A22] dark:text-slate-300">
-                              {' '}— {disp.secondary}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono-num whitespace-nowrap">
-                          <input
-                            type="number"
-                            step={0.5}
-                            value={rule.targetGmPct}
-                            onChange={(e) =>
-                              setDraftExtraRules((prev) =>
-                                prev.map((r) =>
-                                  r.id === rule.id
-                                    ? { ...r, targetGmPct: Number(e.target.value) }
-                                    : r
-                                )
-                              )
-                            }
-                            className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5"
-                          />
-                          %
-                        </td>
-                        <td className="px-3 py-2 text-center">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDraftExtraRules((prev) => prev.filter((r) => r.id !== rule.id))
-                            }
-                            className="p-1 text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
-                      </tr>
-                      );
-                    })}
-                    {draftExtraRules.length === 0 && (
-                      <tr>
-                        <td
-                          colSpan={4}
-                          className="px-3 py-3 text-center text-[#7A6A22] dark:text-slate-400"
-                        >
-                          Belum ada aturan khusus dimensi tambahan. Semua item mengikuti Target GM%
-                          per Product Role di atas.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowTargetGmModal(false)}
-                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-xs font-medium"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveTargetGmModal}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                Simpan &amp; Generate Harga Jual
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Modal: Pengaturan Potongan Harga Grosir (Shared dengan Target Simulation & Product View) */}
       <WholesaleSchemeModal

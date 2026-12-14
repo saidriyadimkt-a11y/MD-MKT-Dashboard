@@ -1206,6 +1206,7 @@ export interface SimulasiHargaRowDerived {
   recGmPct: number;
   targetGmPct: number;
   sumberTarget: string;
+  matchedLevel: TargetGmRuleLevel | 'total';
   actualNs: number;
   actualDppTotal: number;
   actualHbeliTotal: number;
@@ -1366,13 +1367,14 @@ export function buildDefaultRoleGmRules(): TargetGmRule[] {
   ];
 }
 
+// Strict 7-level priority order from menu Target GM%:
+// 1. Target Item -> 2. Subcategory -> 3. Category -> 4. Subdept -> 5. Department -> 6. Product Role -> 7. Target Umum
 const RULE_PRIORITY: Array<{ level: TargetGmRuleLevel; label: string }> = [
-  { level: 'itemCode', label: 'Item Code / Item Name' },
+  { level: 'itemCode', label: 'Target Item' },
   { level: 'subcategory', label: 'Subcategory' },
   { level: 'category', label: 'Category' },
-  { level: 'subdept', label: 'Sub Dept.' },
+  { level: 'subdept', label: 'Subdept' },
   { level: 'dept', label: 'Department' },
-  { level: 'tagProduct', label: 'Tag Product' },
   { level: 'productRole', label: 'Product Role' },
 ];
 
@@ -1505,7 +1507,11 @@ export function resolveTargetGmForRow(
       };
     }
   }
-  return { targetGmPct: targetGmTotalPct, sumberTarget: 'Target GM% Total', matchedLevel: 'total' };
+  const safeDefaultPct =
+    typeof targetGmTotalPct === 'number' && Number.isFinite(targetGmTotalPct) && targetGmTotalPct > 0
+      ? targetGmTotalPct
+      : 0;
+  return { targetGmPct: safeDefaultPct, sumberTarget: 'Target Umum', matchedLevel: 'total' };
 }
 
 export function computeSimulasiHargaRowDerived(
@@ -1514,27 +1520,39 @@ export function computeSimulasiHargaRowDerived(
   rules: TargetGmRule[],
   periodKey?: string
 ): SimulasiHargaRowDerived {
-  const { targetGmPct, sumberTarget } = resolveTargetGmForRow(
+  const { targetGmPct, sumberTarget, matchedLevel } = resolveTargetGmForRow(
     row,
     targetGmTotalPct,
     rules,
     periodKey
   );
 
-  const safeHpp = Math.max(0, Number(row.hpp) || 0);
-  const safeActualPrice = Math.max(0, Number(row.actualHargaJual) || 0);
-  const safeActualDisc = Math.max(0, Number(row.actualDiskonRp) || 0);
+  const safeHpp = Number.isFinite(Number(row.hpp)) ? Math.max(0, Number(row.hpp)) : 0;
+  const safeActualPrice = Number.isFinite(Number(row.actualHargaJual))
+    ? Math.max(0, Number(row.actualHargaJual))
+    : 0;
+  const safeActualDisc = Number.isFinite(Number(row.actualDiskonRp))
+    ? Math.max(0, Number(row.actualDiskonRp))
+    : 0;
   const actualDiskonPct = safeActualPrice > 0 ? (safeActualDisc / safeActualPrice) * 100 : 0;
   const actualFixed = Math.max(0, safeActualPrice - safeActualDisc);
   const actualDppUnit = actualFixed / PPN_DIVISOR;
-  const actualGmPct = computeWeightedGmPct(actualDppUnit - safeHpp, actualDppUnit);
+  const rawActualGmPct =
+    actualDppUnit > 0 ? computeWeightedGmPct(actualDppUnit - safeHpp, actualDppUnit) : 0;
+  const actualGmPct = Number.isFinite(rawActualGmPct) ? rawActualGmPct : 0;
 
-  const safeRecDisc = Math.max(0, Number(row.recDiskonRp) || 0);
-  const clampedGmFrac = Math.min(0.95, Math.max(0.01, targetGmPct / 100));
-  const targetDppUnit = safeHpp / (1 - clampedGmFrac);
+  const safeRecDisc = Number.isFinite(Number(row.recDiskonRp))
+    ? Math.max(0, Number(row.recDiskonRp))
+    : 0;
+  const safeTargetGmPct =
+    typeof targetGmPct === 'number' && Number.isFinite(targetGmPct)
+      ? Math.min(95, Math.max(0, targetGmPct))
+      : 0;
+  const clampedGmFrac = Math.min(0.95, Math.max(0.01, safeTargetGmPct / 100));
+  const targetDppUnit = safeHpp > 0 ? safeHpp / (1 - clampedGmFrac) : 0;
   const targetFixedUnit = targetDppUnit * PPN_DIVISOR;
   const suggestedRecHargaJual =
-    safeHpp > 0
+    safeHpp > 0 && Number.isFinite(targetFixedUnit)
       ? ceilTo500(targetFixedUnit + safeRecDisc)
       : Math.max(0, Math.round(safeActualPrice));
 
@@ -1546,7 +1564,13 @@ export function computeSimulasiHargaRowDerived(
     effectiveRecHargaJual > 0 ? (safeRecDisc / effectiveRecHargaJual) * 100 : 0;
   const recFixed = Math.max(0, effectiveRecHargaJual - safeRecDisc);
   const recDppUnit = recFixed / PPN_DIVISOR;
-  const recGmPct = computeWeightedGmPct(recDppUnit - safeHpp, recDppUnit);
+  const rawRecGmPct =
+    recDppUnit > 0 && safeHpp > 0
+      ? computeWeightedGmPct(recDppUnit - safeHpp, recDppUnit)
+      : safeHpp === 0 && recDppUnit > 0
+        ? safeTargetGmPct
+        : 0;
+  const recGmPct = Number.isFinite(rawRecGmPct) ? rawRecGmPct : 0;
 
   const qty = Math.max(0, Number(row.targetQty) || 0);
   const hasStoreTargetDpp =
@@ -1603,8 +1627,9 @@ export function computeSimulasiHargaRowDerived(
     recFixed,
     recDppUnit,
     recGmPct,
-    targetGmPct,
+    targetGmPct: safeTargetGmPct,
     sumberTarget,
+    matchedLevel,
     actualNs,
     actualDppTotal,
     actualHbeliTotal,
@@ -1664,8 +1689,7 @@ export function buildDefaultSimulasiHargaData(
 
   const persistedGm = readMasterTargetGmConfig();
   const defaultTotalPct = persistedGm ? persistedGm.targetGmTotalPct : 30;
-  const defaultRules =
-    persistedGm && persistedGm.rules.length > 0 ? persistedGm.rules : buildDefaultRoleGmRules();
+  const defaultRules = persistedGm ? persistedGm.rules : buildDefaultRoleGmRules();
 
   const rows: SimulasiHargaRow[] = activeProducts.map((p) => {
     const codeKey = normalizeItemCodeExact(p.itemCode);
@@ -1710,7 +1734,7 @@ export function buildDefaultSimulasiHargaData(
       targetQtySource: 'baseline',
       isPromoLocked: false,
     };
-    const d = computeSimulasiHargaRowDerived(baseRow, defaultTotalPct, defaultRules);
+    const d = computeSimulasiHargaRowDerived(baseRow, defaultTotalPct, defaultRules, periodKey);
     return {
       ...baseRow,
       recHargaJual: d.suggestedRecHargaJual,
