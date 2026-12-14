@@ -33,6 +33,10 @@ export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, Modul
       title: 'Master',
       subtitle: 'Data Import & Monitoring, Catalog/Stock/Price, Customer & Calendar',
     },
+    kpi: {
+      title: 'KPI',
+      subtitle: 'Rencana Kinerja & Pencapaian Bulanan',
+    },
   },
   en: {
     marketing: {
@@ -58,6 +62,10 @@ export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, Modul
     master: {
       title: 'Master',
       subtitle: 'Data Import & Monitoring, Catalog/Stock/Price, Customer & Calendar',
+    },
+    kpi: {
+      title: 'KPI',
+      subtitle: 'Performance Plan & Monthly Achievement',
     },
   },
 };
@@ -131,6 +139,9 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'mst-social-media': 'Social Media',
     'mst-event-cs': 'Event & CS',
     'mst-kalender': 'Calendar',
+
+    // 7. KPI
+    'kpi-dashboard': 'Rencana Kinerja & Pencapaian',
   },
   en: {
     // 1. Marketing
@@ -200,6 +211,9 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'mst-social-media': 'Social Media',
     'mst-event-cs': 'Event & CS',
     'mst-kalender': 'Calendar',
+
+    // 7. KPI
+    'kpi-dashboard': 'KPI Plan & Achievement',
   },
 };
 

@@ -181,6 +181,11 @@ const MinorMpkmView = lazy(() =>
     default: m.MinorMpkmView,
   }))
 );
+const KpiView = lazy(() =>
+  import('./components/views/KpiView').then((m) => ({
+    default: m.KpiView,
+  }))
+);
 
 const WorkspaceSuspenseFallback: React.FC<{
   variant?: MasterSkeletonVariant;
@@ -448,6 +453,8 @@ const DashboardShell: React.FC = () => {
         const ch = activeNode?.targetChannel ?? 'store';
         return <SimulasiTargetView key={`simulasi-target-${ch}`} channel={ch} />;
       }
+      case 'kpi':
+        return <KpiView />;
       default:
         return <MenuUtamaView />;
     }

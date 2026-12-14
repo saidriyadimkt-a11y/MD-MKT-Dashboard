@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Download,
   Edit3,
+  Layers,
   Percent,
   Plus,
   Save,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Trash2,
   TrendingUp,
   Upload,
@@ -29,17 +32,25 @@ import {
   WholesalePricingConfig,
   WholesaleRuleLevel,
   WholesaleSpecialRule,
+  WholesaleTierConfigMap,
+  WholesaleTierKey,
   buildMasterWholesalePriceLookup,
   clampDiscountPct,
   clampMarkupPct,
   clampMinQty,
+  computeUnitGmPct,
+  createDefaultTierConfigMap,
+  createHybridPresetUnder100Over100,
+  detectTierConflict,
+  getEffectiveTierConfigsForRule,
+  inferRuleModeFromTierConfigs,
   lookupMasterWholesalePrice,
   roundToNearest500,
   saveWholesalePricingConfig,
   tierQualifiesForMinQty,
 } from '../../utils/wholesalePricing';
 
-export type WholesaleSchemeModalTab = 'range_discount' | 'above_wholesale';
+export type WholesaleSchemeModalTab = 'hybrid' | 'range_discount' | 'above_wholesale';
 
 export interface WholesaleSchemeModalProps {
   isOpen: boolean;
@@ -133,7 +144,10 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
     ...DEFAULT_WHOLESALE_STANDARD_DISCOUNTS,
   }));
   const [ruleMarkupPct, setRuleMarkupPct] = useState<number>(5);
-  const [ruleMinQty, setRuleMinQty] = useState<number>(6);
+  const [ruleMinQty, setRuleMinQty] = useState<number>(100);
+  const [ruleTierConfigs, setRuleTierConfigs] = useState<WholesaleTierConfigMap>(() =>
+    createHybridPresetUnder100Over100()
+  );
   const [targetSearch, setTargetSearch] = useState('');
   const [showTargetDropdown, setShowTargetDropdown] = useState(false);
 
@@ -150,7 +164,8 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
     setShowTargetDropdown(false);
     setRuleDiscounts({ ...DEFAULT_WHOLESALE_STANDARD_DISCOUNTS });
     setRuleMarkupPct(5);
-    setRuleMinQty(6);
+    setRuleMinQty(100);
+    setRuleTierConfigs(createHybridPresetUnder100Over100());
   };
 
   // Re-initialize draft when modal opens
@@ -158,7 +173,11 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
     if (!isOpen) return;
     setDraftConfig({
       standardDiscounts: { ...DEFAULT_WHOLESALE_STANDARD_DISCOUNTS },
-      specialRules: config.specialRules.map((r) => ({ ...r, discounts: { ...r.discounts } })),
+      specialRules: config.specialRules.map((r) => ({
+        ...r,
+        discounts: { ...r.discounts },
+        ...(r.tierConfigs ? { tierConfigs: { ...r.tierConfigs } } : {}),
+      })),
       updatedAtISO: config.updatedAtISO,
     });
     setModalTab(initialTab);
@@ -228,51 +247,160 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
     return list.slice(0, 120);
   }, [specialTargetOptions, targetSearch]);
 
-  const draftRangeDiscountRules = useMemo(() => {
+  const draftAllSortedRules = useMemo(() => {
     const prioIndex = (lvl: WholesaleRuleLevel) => WHOLESALE_RULE_PRIORITY.indexOf(lvl);
-    return draftConfig.specialRules
-      .filter((r) => r.mode !== 'markup_from_wholesale')
-      .sort((a, b) => {
-        const diff = prioIndex(a.level) - prioIndex(b.level);
-        if (diff !== 0) return diff;
-        return a.label.localeCompare(b.label);
-      });
+    return [...draftConfig.specialRules].sort((a, b) => {
+      const diff = prioIndex(a.level) - prioIndex(b.level);
+      if (diff !== 0) return diff;
+      return a.label.localeCompare(b.label);
+    });
   }, [draftConfig.specialRules]);
 
-  const draftMarkupRules = useMemo(() => {
-    const prioIndex = (lvl: WholesaleRuleLevel) => WHOLESALE_RULE_PRIORITY.indexOf(lvl);
-    return draftConfig.specialRules
-      .filter((r) => r.mode === 'markup_from_wholesale')
-      .sort((a, b) => {
-        const diff = prioIndex(a.level) - prioIndex(b.level);
-        if (diff !== 0) return diff;
-        return a.label.localeCompare(b.label);
-      });
-  }, [draftConfig.specialRules]);
-
-  const selectedItemSample = useMemo(() => {
-    if (ruleLevel !== 'item' || !ruleValue) return null;
-    const hit = specialTargetOptions.find((o) => o.value === ruleValue);
-    if (!hit) return null;
-    return {
-      masterGrs: hit.masterGrs ?? 0,
-      sellPrice: hit.sellPrice ?? 0,
-    };
-  }, [ruleLevel, ruleValue, specialTargetOptions]);
-
-  const markupPreviewRetail =
-    selectedItemSample && selectedItemSample.sellPrice > 0 ? selectedItemSample.sellPrice : 100_000;
-  const markupPreviewGrs =
-    selectedItemSample && selectedItemSample.masterGrs > 0 ? selectedItemSample.masterGrs : 80_000;
-  const markupPreviewResultPrice = roundToNearest500(
-    markupPreviewGrs * (1 + clampMarkupPct(ruleMarkupPct) / 100)
+  const draftHybridCount = useMemo(
+    () => draftConfig.specialRules.filter((r) => r.mode === 'hybrid').length,
+    [draftConfig.specialRules]
   );
+
+  const draftRangeDiscountRules = useMemo(
+    () => draftAllSortedRules.filter((r) => r.mode !== 'markup_from_wholesale' && r.mode !== 'hybrid'),
+    [draftAllSortedRules]
+  );
+
+  const draftMarkupRules = useMemo(
+    () => draftAllSortedRules.filter((r) => r.mode === 'markup_from_wholesale'),
+    [draftAllSortedRules]
+  );
+
+  // Build incoming tierConfigMap from whichever tab is currently active
+  const currentIncomingTierConfigs = useMemo<WholesaleTierConfigMap>(() => {
+    if (modalTab === 'hybrid') return ruleTierConfigs;
+    const out = {} as WholesaleTierConfigMap;
+    if (modalTab === 'above_wholesale') {
+      const mPct = clampMarkupPct(ruleMarkupPct);
+      const mQty = clampMinQty(ruleMinQty);
+      for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
+        const t = WHOLESALE_TIERS[i];
+        out[t.key] = tierQualifiesForMinQty(t, mQty)
+          ? { method: 'markup_from_wholesale', value: mPct }
+          : { method: 'discount_pct', value: 0 };
+      }
+      return out;
+    }
+    for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
+      const k = WHOLESALE_TIERS[i].key;
+      out[k] = { method: 'discount_pct', value: clampDiscountPct(ruleDiscounts[k]) };
+    }
+    return out;
+  }, [modalTab, ruleTierConfigs, ruleMarkupPct, ruleMinQty, ruleDiscounts]);
+
+  // Anti-conflict detection when target (level, value) already has a saved rule
+  const conflictAnalysis = useMemo(() => {
+    const cleanVal = ruleValue.trim().toLowerCase();
+    if (!cleanVal) return null;
+    const existing = draftConfig.specialRules.find(
+      (r) =>
+        r.id !== editingRuleId &&
+        r.level === ruleLevel &&
+        r.value.trim().toLowerCase() === cleanVal
+    );
+    if (!existing) return null;
+    const activeKeys: WholesaleTierKey[] =
+      modalTab === 'hybrid'
+        ? WHOLESALE_TIERS.map((t) => t.key)
+        : modalTab === 'above_wholesale'
+          ? WHOLESALE_TIERS.filter((t) => tierQualifiesForMinQty(t, ruleMinQty)).map((t) => t.key)
+          : WHOLESALE_TIERS.filter((t) => clampDiscountPct(ruleDiscounts[t.key]) > 0).map(
+              (t) => t.key
+            );
+    const analysis = detectTierConflict(existing, currentIncomingTierConfigs, activeKeys);
+    return {
+      existing,
+      ...analysis,
+    };
+  }, [
+    ruleValue,
+    ruleLevel,
+    editingRuleId,
+    draftConfig.specialRules,
+    modalTab,
+    ruleMinQty,
+    ruleDiscounts,
+    currentIncomingTierConfigs,
+  ]);
+
+  // Real sample SKU for Live Simulation Preview (Item selected, or first matching SKU in Dept/Subdept/Cat/Subcat)
+  const previewSample = useMemo(() => {
+    const cleanVal = ruleValue.trim().toLowerCase();
+    let sampleItem: WholesaleItemInput | undefined;
+    if (cleanVal) {
+      if (ruleLevel === 'item') {
+        sampleItem =
+          itemLookupByCode.get(normalizeItemCodeExact(ruleValue)) ??
+          itemLookupByCode.get(normalizeItemCodeLoose(ruleValue));
+      } else {
+        sampleItem =
+          items.find(
+            (it) =>
+              (it[ruleLevel] || '').trim().toLowerCase() === cleanVal &&
+              lookupMasterWholesalePrice(it.itemCode, masterWholesaleLookup) > 0 &&
+              it.sellPrice > 0
+          ) ??
+          items.find(
+            (it) => (it[ruleLevel] || '').trim().toLowerCase() === cleanVal && it.sellPrice > 0
+          );
+      }
+    }
+    const masterGrs = sampleItem
+      ? lookupMasterWholesalePrice(sampleItem.itemCode, masterWholesaleLookup)
+      : 0;
+    const sellPrice = sampleItem && sampleItem.sellPrice > 0 ? sampleItem.sellPrice : 100_000;
+    const hpp = sampleItem && sampleItem.hpp > 0 ? sampleItem.hpp : 65_000;
+    const effectiveGrs = masterGrs > 0 ? masterGrs : 80_000;
+    const isRealData = Boolean(sampleItem && sampleItem.sellPrice > 0);
+    return {
+      label: sampleItem ? `${sampleItem.itemCode} — ${sampleItem.itemName}` : 'Contoh Simulasi',
+      sellPrice,
+      hpp,
+      masterGrs: effectiveGrs,
+      hasRealGrs: masterGrs > 0,
+      isRealData,
+    };
+  }, [ruleLevel, ruleValue, itemLookupByCode, items, masterWholesaleLookup]);
+
+  // Live 6-tier simulation preview (Price rounded to nearest Rp 500 + GM%)
+  const liveTierPreview = useMemo(() => {
+    const effectiveTiers = conflictAnalysis
+      ? conflictAnalysis.mergedTiers
+      : currentIncomingTierConfigs;
+    return WHOLESALE_TIERS.map((tier) => {
+      const cfg = effectiveTiers[tier.key];
+      let price: number;
+      if (cfg.method === 'markup_from_wholesale') {
+        price = roundToNearest500(previewSample.masterGrs * (1 + clampMarkupPct(cfg.value) / 100));
+      } else {
+        const disc = clampDiscountPct(cfg.value);
+        const raw = previewSample.sellPrice * (1 - disc / 100);
+        price = disc > 0 ? roundToNearest500(raw) : Math.max(0, Math.round(raw));
+      }
+      const gmPct = computeUnitGmPct(price, previewSample.hpp);
+      return {
+        tier,
+        cfg,
+        price,
+        gmPct,
+      };
+    });
+  }, [conflictAnalysis, currentIncomingTierConfigs, previewSample]);
 
   if (!isOpen) return null;
 
   const switchModalTab = (nextTab: WholesaleSchemeModalTab) => {
     setModalTab(nextTab);
-    resetRuleForm();
+    if (!editingRuleId) {
+      if (nextTab === 'hybrid') {
+        setRuleTierConfigs(createHybridPresetUnder100Over100());
+      }
+    }
   };
 
   const handleSaveRuleToDraft = () => {
@@ -282,40 +410,82 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
       return;
     }
     const cleanLabel = ruleLabel.trim() || cleanVal;
-    const isMarkupTab = modalTab === 'above_wholesale';
+
+    // Smart Anti-Conflict Merge: if same target already exists (and not editing it directly),
+    // merge non-overlapping tiers into a unified Hybrid rule and update overlapping tiers cleanly.
+    const finalTiers: WholesaleTierConfigMap = conflictAnalysis
+      ? conflictAnalysis.mergedTiers
+      : currentIncomingTierConfigs;
+    const finalMode = inferRuleModeFromTierConfigs(finalTiers);
+
+    const syncedDiscounts: WholesaleDiscounts = {
+      t1_5: finalTiers.t1_5.method === 'discount_pct' ? finalTiers.t1_5.value : 0,
+      t6_20: finalTiers.t6_20.method === 'discount_pct' ? finalTiers.t6_20.value : 0,
+      t21_50: finalTiers.t21_50.method === 'discount_pct' ? finalTiers.t21_50.value : 0,
+      t51_99: finalTiers.t51_99.method === 'discount_pct' ? finalTiers.t51_99.value : 0,
+      t100_299: finalTiers.t100_299.method === 'discount_pct' ? finalTiers.t100_299.value : 0,
+      t300_plus: finalTiers.t300_plus.method === 'discount_pct' ? finalTiers.t300_plus.value : 0,
+    };
+    const firstMarkupTier = WHOLESALE_TIERS.find(
+      (t) => finalTiers[t.key].method === 'markup_from_wholesale'
+    );
 
     const nextRule: WholesaleSpecialRule = {
-      id: editingRuleId ?? `wrule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id:
+        editingRuleId ??
+        conflictAnalysis?.existing.id ??
+        `wrule-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       level: ruleLevel,
       value: cleanVal,
       label: cleanLabel,
-      mode: isMarkupTab ? 'markup_from_wholesale' : 'discount_pct',
-      discounts: isMarkupTab ? { ...DEFAULT_WHOLESALE_STANDARD_DISCOUNTS } : { ...ruleDiscounts },
-      ...(isMarkupTab
+      mode: finalMode,
+      discounts: syncedDiscounts,
+      tierConfigs: finalTiers,
+      ...(firstMarkupTier
         ? {
-            wholesaleMarkupPct: clampMarkupPct(ruleMarkupPct),
-            minQty: clampMinQty(ruleMinQty),
+            wholesaleMarkupPct: clampMarkupPct(finalTiers[firstMarkupTier.key].value),
+            minQty: firstMarkupTier.minQty,
           }
         : {}),
-      note: ruleNote.trim() || undefined,
+      note: ruleNote.trim() || conflictAnalysis?.existing.note || undefined,
     };
+
+    const hadConflictMerge = Boolean(conflictAnalysis);
+    const hadOverlap = Boolean(conflictAnalysis && conflictAnalysis.overlappingTiers.length > 0);
 
     setDraftConfig((prev) => {
       const normKey = `${nextRule.level}::${nextRule.value.toLowerCase()}`;
       const filtered = prev.specialRules.filter(
-        (r) => r.id !== editingRuleId && `${r.level}::${r.value.toLowerCase()}` !== normKey
+        (r) =>
+          r.id !== editingRuleId &&
+          r.id !== nextRule.id &&
+          `${r.level}::${r.value.toLowerCase()}` !== normKey
       );
       return {
         ...prev,
         specialRules: [nextRule, ...filtered],
       };
     });
+
+    if (hadConflictMerge) {
+      pushToast(
+        hadOverlap
+          ? `Aturan "${cleanLabel}" digabung & rentang beririsan diperbarui tanpa duplikasi.`
+          : `Aturan "${cleanLabel}" berhasil digabung menjadi Skema Hybrid tanpa bentrok.`,
+        'info'
+      );
+    }
     resetRuleForm();
   };
 
   const handleEditRule = (rule: WholesaleSpecialRule) => {
+    const tiers = getEffectiveTierConfigsForRule(rule);
     const targetTab: WholesaleSchemeModalTab =
-      rule.mode === 'markup_from_wholesale' ? 'above_wholesale' : 'range_discount';
+      rule.mode === 'hybrid'
+        ? 'hybrid'
+        : rule.mode === 'markup_from_wholesale'
+          ? 'above_wholesale'
+          : 'range_discount';
     setModalTab(targetTab);
     setEditingRuleId(rule.id);
     setRuleLevel(rule.level);
@@ -324,8 +494,9 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
     setRuleNote(rule.note ?? '');
     setTargetSearch(rule.label);
     setRuleDiscounts({ ...rule.discounts });
+    setRuleTierConfigs(tiers);
     setRuleMarkupPct(clampMarkupPct(rule.wholesaleMarkupPct ?? 5));
-    setRuleMinQty(clampMinQty(rule.minQty ?? 6));
+    setRuleMinQty(clampMinQty(rule.minQty ?? 100));
     setShowTargetDropdown(false);
   };
 
@@ -700,15 +871,37 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
         <div className="px-5 pt-3.5 pb-2 flex flex-wrap items-center gap-2 border-b border-[#E8E2CC]/70 dark:border-slate-800">
           <button
             type="button"
+            onClick={() => switchModalTab('hybrid')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+              modalTab === 'hybrid'
+                ? 'bg-[#5E5CE6] text-white shadow-xs'
+                : 'bg-[#FAF5E4] text-[#5C4E0E] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            Skema Hybrid (Per Range Qty)
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-num ${
+                modalTab === 'hybrid'
+                  ? 'bg-white/25 text-white'
+                  : 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {draftHybridCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => switchModalTab('range_discount')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
               modalTab === 'range_discount'
                 ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602] dark:text-slate-950 shadow-xs'
                 : 'bg-[#FAF5E4] text-[#5C4E0E] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
             }`}
           >
             <Percent className="w-3.5 h-3.5" />
-            1. Skema Potongan Harga per Range Belanja
+            Skema 1: Potongan Range (%)
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-num ${
                 modalTab === 'range_discount'
@@ -723,14 +916,14 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
           <button
             type="button"
             onClick={() => switchModalTab('above_wholesale')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
               modalTab === 'above_wholesale'
                 ? 'bg-emerald-700 text-white dark:bg-emerald-500 dark:text-slate-950 shadow-xs'
                 : 'bg-[#FAF5E4] text-[#5C4E0E] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700'
             }`}
           >
             <TrendingUp className="w-3.5 h-3.5" />
-            2. Skema Harga di Atas Harga Grosir (+XX% H.Grs)
+            Skema 2: Atas Grosir (+% H.Grs)
             <span
               className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-num ${
                 modalTab === 'above_wholesale'
@@ -830,22 +1023,43 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-[#5C4E0E] dark:text-white">
                 {editingRuleId
-                  ? modalTab === 'range_discount'
-                    ? 'Edit Aturan Potongan Harga per Range Belanja'
-                    : 'Edit Aturan Harga di Atas Harga Grosir (+XX% H.Grs)'
-                  : modalTab === 'range_discount'
-                    ? 'Tambah Aturan Potongan Harga per Range Belanja'
-                    : 'Tambah Aturan Harga di Atas Harga Grosir (+XX% H.Grs)'}
+                  ? 'Edit Aturan Harga Grosir'
+                  : modalTab === 'hybrid'
+                    ? 'Tambah Aturan Hybrid (Skema 1 & Skema 2 Berdampingan per Range)'
+                    : modalTab === 'range_discount'
+                      ? 'Tambah Aturan Potongan Harga per Range Belanja'
+                      : 'Tambah Aturan Harga di Atas Harga Grosir (+XX% H.Grs)'}
               </h4>
-              {editingRuleId && (
-                <button
-                  type="button"
-                  onClick={resetRuleForm}
-                  className="text-[11px] font-semibold text-rose-600 hover:underline"
-                >
-                  Batal Edit
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {modalTab === 'hybrid' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setRuleTierConfigs(createHybridPresetUnder100Over100())}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-indigo-950/70 dark:hover:bg-indigo-900/70 border border-[#C9BE98] dark:border-indigo-700 text-[11px] font-bold text-[#5C4E0E] dark:text-indigo-200 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      Preset &lt;100 Potongan &amp; &gt;100 (+5% Grs)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRuleTierConfigs(createDefaultTierConfigMap())}
+                      className="px-2 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 text-[10px] font-semibold text-[#7A6A22] dark:text-slate-400 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Reset 0%
+                    </button>
+                  </>
+                )}
+                {editingRuleId && (
+                  <button
+                    type="button"
+                    onClick={resetRuleForm}
+                    className="text-[11px] font-semibold text-rose-600 hover:underline cursor-pointer"
+                  >
+                    Batal Edit
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Level Selector Pills */}
@@ -978,7 +1192,93 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
             </div>
 
             {/* Tab-Specific Parameter Inputs */}
-            {modalTab === 'range_discount' ? (
+            {modalTab === 'hybrid' ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                {WHOLESALE_TIERS.map((tier) => {
+                  const cfg = ruleTierConfigs[tier.key];
+                  const isGrs = cfg.method === 'markup_from_wholesale';
+                  return (
+                    <div
+                      key={tier.key}
+                      className={`rounded-xl border p-2 space-y-1.5 transition-colors ${
+                        isGrs
+                          ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/50 dark:bg-emerald-950/25'
+                          : 'border-[#DDD5B8] dark:border-slate-700 bg-white dark:bg-slate-900'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-bold text-[#5C4E0E] dark:text-white">
+                          Qty {tier.label}
+                        </span>
+                      </div>
+                      <select
+                        value={cfg.method}
+                        onChange={(e) => {
+                          const nextMethod = e.target.value as
+                            | 'discount_pct'
+                            | 'markup_from_wholesale';
+                          setRuleTierConfigs((prev) => ({
+                            ...prev,
+                            [tier.key]: {
+                              method: nextMethod,
+                              value:
+                                nextMethod === 'markup_from_wholesale'
+                                  ? prev[tier.key].method === 'markup_from_wholesale'
+                                    ? prev[tier.key].value
+                                    : 5
+                                  : prev[tier.key].method === 'discount_pct'
+                                    ? prev[tier.key].value
+                                    : 0,
+                            },
+                          }));
+                        }}
+                        className={`w-full px-1.5 py-1 rounded-lg border text-[10px] font-bold cursor-pointer ${
+                          isGrs
+                            ? 'border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 text-emerald-800 dark:text-emerald-300'
+                            : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200'
+                        }`}
+                      >
+                        <option value="discount_pct">Potongan (-%)</option>
+                        <option value="markup_from_wholesale">Atas H.Grs (+%)</option>
+                      </select>
+                      <div className="relative">
+                        <span
+                          className={`absolute left-2 top-1/2 -translate-y-1/2 text-[11px] font-bold ${
+                            isGrs
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-[#5E5CE6] dark:text-indigo-400'
+                          }`}
+                        >
+                          {isGrs ? '+' : '-'}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={isGrs ? 500 : 99}
+                          step={0.5}
+                          value={cfg.value}
+                          onChange={(e) =>
+                            setRuleTierConfigs((prev) => ({
+                              ...prev,
+                              [tier.key]: {
+                                method: cfg.method,
+                                value: isGrs
+                                  ? clampMarkupPct(e.target.value)
+                                  : clampDiscountPct(e.target.value),
+                              },
+                            }))
+                          }
+                          className="w-full pl-5 pr-5 py-1 rounded-lg border border-[#DDD5B8] dark:border-slate-600 bg-white dark:bg-slate-900 text-right font-mono-num text-xs font-bold text-[#5C4E0E] dark:text-white"
+                        />
+                        <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-[#7A6A22] dark:text-slate-400">
+                          %
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : modalTab === 'range_discount' ? (
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
                 {WHOLESALE_TIERS.map((tier) => (
                   <div key={tier.key}>
@@ -1008,137 +1308,209 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
                 ))}
               </div>
             ) : (
-              <div className="space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-900 p-3 space-y-1">
-                    <label className="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
-                      Selisih / Tambahan di Atas H.Grs (%)
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                        +
-                      </span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={500}
-                        step={0.5}
-                        value={ruleMarkupPct}
-                        onChange={(e) => setRuleMarkupPct(clampMarkupPct(e.target.value))}
-                        className="w-full pl-6 pr-7 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-[#FDF9EC]/50 dark:bg-slate-800 text-right font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white"
-                      />
-                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-[#7A6A22] dark:text-slate-400">
-                        %
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-[#7A6A22] dark:text-slate-400">
-                      Rumus: <strong>H.Grs (Master) × (1 + {ruleMarkupPct}%)</strong> (dibulatkan ke kelipatan Rp 500 terdekat)
-                    </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-900 p-3 space-y-1">
+                  <label className="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                    Selisih / Tambahan di Atas H.Grs (%)
+                  </label>
+                  <div className="relative">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs font-bold text-emerald-700 dark:text-emerald-400">
+                      +
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      step={0.5}
+                      value={ruleMarkupPct}
+                      onChange={(e) => setRuleMarkupPct(clampMarkupPct(e.target.value))}
+                      className="w-full pl-6 pr-7 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-[#FDF9EC]/50 dark:bg-slate-800 text-right font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white"
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-[#7A6A22] dark:text-slate-400">
+                      %
+                    </span>
                   </div>
-
-                  <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-900 p-3 space-y-1">
-                    <label className="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
-                      Minimal Pembelian (Qty pcs)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min={1}
-                        max={100000}
-                        step={1}
-                        value={ruleMinQty}
-                        onChange={(e) => setRuleMinQty(clampMinQty(e.target.value))}
-                        className="w-full pl-3 pr-10 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-[#FDF9EC]/50 dark:bg-slate-800 text-right font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white"
-                      />
-                      <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-[#7A6A22] dark:text-slate-400">
-                        pcs
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-[#7A6A22] dark:text-slate-400">
-                      Range di bawah {ruleMinQty} pcs tetap harga H.Jual Retail normal (0% potongan).
-                    </p>
-                  </div>
+                  <p className="text-[10px] text-[#7A6A22] dark:text-slate-400">
+                    Rumus: <strong>H.Grs (UUB) × (1 + {ruleMarkupPct}%)</strong> (pembulatan kelipatan Rp 500 terdekat)
+                  </p>
                 </div>
 
-                {/* Live Preview for +XX% dari H.Grs */}
-                <div className="rounded-xl border border-emerald-200/80 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 p-3 space-y-1.5">
-                  <div className="text-[10px] font-bold text-emerald-900 dark:text-emerald-300">
-                    Simulasi Penerapan Range (
-                    {selectedItemSample && selectedItemSample.masterGrs > 0
-                      ? `Data Item Terpilih · H.Grs ${formatIDR(selectedItemSample.masterGrs)}`
-                      : 'Contoh H.Grs Rp 80.000 · H.Jual Rp 100.000'}
-                    )
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-white dark:bg-slate-900 p-3 space-y-1">
+                  <label className="block text-[11px] font-bold text-emerald-800 dark:text-emerald-300">
+                    Minimal Pembelian (Qty pcs)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={1}
+                      max={100000}
+                      step={1}
+                      value={ruleMinQty}
+                      onChange={(e) => setRuleMinQty(clampMinQty(e.target.value))}
+                      className="w-full pl-3 pr-10 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-[#FDF9EC]/50 dark:bg-slate-800 text-right font-mono-num text-sm font-bold text-[#5C4E0E] dark:text-white"
+                    />
+                    <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-xs font-semibold text-[#7A6A22] dark:text-slate-400">
+                      pcs
+                    </span>
                   </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 text-[10px] font-mono-num">
-                    {WHOLESALE_TIERS.map((tier) => {
-                      const qualifies = tierQualifiesForMinQty(tier, ruleMinQty);
-                      const samplePrice = qualifies ? markupPreviewResultPrice : markupPreviewRetail;
-                      return (
-                        <div
-                          key={tier.key}
-                          className={`rounded-lg px-2 py-1 border ${
-                            qualifies
-                              ? 'bg-emerald-100/80 dark:bg-emerald-950/70 border-emerald-300 dark:border-emerald-700 text-emerald-900 dark:text-emerald-200'
-                              : 'bg-white dark:bg-slate-900 border-[#E8E2CC] dark:border-slate-700 text-slate-600 dark:text-slate-400'
-                          }`}
-                        >
-                          <div className="font-semibold">
-                            {tier.label} {qualifies ? `(+${ruleMarkupPct}%)` : '(0%)'}
-                          </div>
-                          <div className="font-bold">{formatIDR(samplePrice)}</div>
-                        </div>
-                      );
-                    })}
-                  </div>
+                  <p className="text-[10px] text-[#7A6A22] dark:text-slate-400">
+                    Bila target sudah punya Skema 1 di bawah {ruleMinQty} pcs, keduanya otomatis digabung jadi Hybrid.
+                  </p>
                 </div>
               </div>
             )}
+
+            {/* Anti-Conflict Warning / Merge Notice */}
+            {conflictAnalysis && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] flex items-start gap-2 ${
+                  conflictAnalysis.overlappingTiers.length > 0
+                    ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200'
+                    : 'bg-indigo-50/70 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-900 dark:text-indigo-200'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                <div>
+                  {conflictAnalysis.overlappingTiers.length > 0 ? (
+                    <>
+                      <strong>Peringatan Irisan Rentang Qty:</strong> Target{' '}
+                      <strong>{conflictAnalysis.existing.label}</strong> sudah memiliki aturan pada
+                      range{' '}
+                      <strong className="font-mono-num">
+                        {conflictAnalysis.overlappingTiers
+                          .map((k) => WHOLESALE_TIERS.find((t) => t.key === k)?.label ?? k)
+                          .join(', ')}
+                      </strong>
+                      . Menyimpan akan <strong>memperbarui</strong> range yang beririsan dan tetap
+                      mempertahankan range lainnya (tanpa duplikasi).
+                    </>
+                  ) : (
+                    <>
+                      <strong>Gabung Otomatis ke Skema Hybrid:</strong> Target{' '}
+                      <strong>{conflictAnalysis.existing.label}</strong> sudah memiliki aturan di
+                      range lain. Menyimpan akan menggabungkan keduanya menjadi 1 aturan{' '}
+                      <strong>Hybrid</strong> tanpa bentrok.
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Live 6-Tier Simulation Preview (Price rounded Rp 500 + GM%) */}
+            <div className="rounded-xl border border-[#DDD5B8] dark:border-slate-700 bg-white/90 dark:bg-slate-900/80 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                <span className="font-bold text-[#5C4E0E] dark:text-white">
+                  Pratinjau Simulasi per Tier ({previewSample.label})
+                </span>
+                <span className="font-mono-num text-[#7A6A22] dark:text-slate-400">
+                  HPP {formatIDR(previewSample.hpp)} · H.Jual {formatIDR(previewSample.sellPrice)} ·
+                  H.Grs {formatIDR(previewSample.masterGrs)}
+                  {!previewSample.hasRealGrs ? ' (contoh)' : ''}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 text-[10px] font-mono-num">
+                {liveTierPreview.map(({ tier, cfg, price, gmPct }) => {
+                  const isGrs = cfg.method === 'markup_from_wholesale';
+                  const isThin = gmPct < 10;
+                  return (
+                    <div
+                      key={tier.key}
+                      className={`rounded-lg px-2 py-1.5 border ${
+                        isGrs
+                          ? 'bg-emerald-50/80 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700'
+                          : cfg.value > 0
+                            ? 'bg-indigo-50/60 dark:bg-indigo-950/30 border-indigo-200 dark:border-indigo-800'
+                            : 'bg-[#FDF9EC]/60 dark:bg-slate-800/60 border-[#E8E2CC] dark:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-[#5C4E0E] dark:text-slate-100">
+                          {tier.label}
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            isGrs
+                              ? 'text-emerald-700 dark:text-emerald-300'
+                              : cfg.value > 0
+                                ? 'text-[#5E5CE6] dark:text-indigo-300'
+                                : 'text-slate-400'
+                          }`}
+                        >
+                          {isGrs ? `+${cfg.value}% Grs` : `-${cfg.value}%`}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-xs font-bold text-[#5C4E0E] dark:text-white">
+                        {formatIDR(price)}
+                      </div>
+                      <div
+                        className={`text-[9px] font-semibold ${
+                          isThin
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-emerald-700 dark:text-emerald-400'
+                        }`}
+                      >
+                        GM {gmPct.toFixed(1)}%
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
 
             <div className="flex justify-end">
               <button
                 type="button"
                 onClick={handleSaveRuleToDraft}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-white dark:text-slate-950 text-xs font-bold transition-colors ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-white dark:text-slate-950 text-xs font-bold transition-colors cursor-pointer ${
                   modalTab === 'above_wholesale'
                     ? 'bg-emerald-700 hover:bg-emerald-800 dark:bg-emerald-500 dark:hover:bg-emerald-400'
-                    : 'bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500'
+                    : modalTab === 'hybrid'
+                      ? 'bg-[#5E5CE6] hover:bg-indigo-700 dark:text-white'
+                      : 'bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500'
                 }`}
               >
                 <Plus className="w-3.5 h-3.5" />
-                {editingRuleId ? 'Simpan Perubahan Aturan' : 'Tambah Aturan'}
+                {editingRuleId
+                  ? 'Simpan Perubahan Aturan'
+                  : conflictAnalysis
+                    ? 'Gabung / Perbarui Aturan'
+                    : 'Tambah Aturan'}
               </button>
             </div>
           </div>
 
-          {/* Separate Active Rules Table per Tab */}
-          {modalTab === 'range_discount' ? (
-            <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-x-auto">
-              <table className="w-full text-[11px]">
-                <thead className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold">
+          {/* Unified Saved Rules Table (All Rules with Clear Per-Tier Badges: -% vs +% Grs) */}
+          <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-x-auto">
+            <table className="w-full text-[11px]">
+              <thead className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold">
+                <tr>
+                  <th className="px-3 py-2 text-left whitespace-nowrap">Level</th>
+                  <th className="px-3 py-2 text-left">Target</th>
+                  <th className="px-2 py-2 text-center whitespace-nowrap">Skema</th>
+                  {WHOLESALE_TIERS.map((t) => (
+                    <th key={t.key} className="px-2 py-2 text-right whitespace-nowrap">
+                      {t.label}
+                    </th>
+                  ))}
+                  <th className="px-2.5 py-2 text-center whitespace-nowrap">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                {draftAllSortedRules.length === 0 ? (
                   <tr>
-                    <th className="px-3 py-2 text-left whitespace-nowrap">Level</th>
-                    <th className="px-3 py-2 text-left">Target</th>
-                    {WHOLESALE_TIERS.map((t) => (
-                      <th key={t.key} className="px-2 py-2 text-right whitespace-nowrap">
-                        {t.label}
-                      </th>
-                    ))}
-                    <th className="px-2.5 py-2 text-center whitespace-nowrap">Aksi</th>
+                    <td
+                      colSpan={10}
+                      className="py-6 text-center text-[#7A6A22] dark:text-slate-400"
+                    >
+                      Belum ada aturan harga grosir tersimpan. Gunakan form di atas atau klik{' '}
+                      <strong>Preset &lt;100 Potongan &amp; &gt;100 (+5% Grs)</strong>.
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {draftRangeDiscountRules.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={9}
-                        className="py-6 text-center text-[#7A6A22] dark:text-slate-400"
-                      >
-                        Belum ada aturan Skema Potongan Harga per Range Belanja. Tambah manual di
-                        atas atau klik <strong>Import Excel</strong>.
-                      </td>
-                    </tr>
-                  ) : (
-                    draftRangeDiscountRules.map((rule) => (
+                ) : (
+                  draftAllSortedRules.map((rule) => {
+                    const effTiers = getEffectiveTierConfigsForRule(rule);
+                    const effMode = inferRuleModeFromTierConfigs(effTiers);
+                    return (
                       <tr
                         key={rule.id}
                         className={`border-t border-[#E8E2CC] dark:border-slate-800 ${
@@ -1154,7 +1526,7 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
                             {WHOLESALE_RULE_LEVEL_LABELS[rule.level]}
                           </span>
                         </td>
-                        <td className="px-3 py-2 max-w-[230px]">
+                        <td className="px-3 py-2 max-w-[210px]">
                           <div
                             className="font-semibold text-[#5C4E0E] dark:text-white truncate"
                             title={rule.label}
@@ -1167,21 +1539,48 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
                             </div>
                           )}
                         </td>
-                        {WHOLESALE_TIERS.map((t) => (
-                          <td
-                            key={t.key}
-                            className="px-2 py-2 text-right font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-200 whitespace-nowrap"
+                        <td className="px-2 py-2 text-center whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[9px] font-bold border ${
+                              effMode === 'hybrid'
+                                ? 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/60 dark:text-indigo-300 dark:border-indigo-800'
+                                : effMode === 'markup_from_wholesale'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800'
+                                  : 'bg-[#FAF5E4] text-[#5C4E0E] border-[#DDD5B8] dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                            }`}
                           >
-                            -{rule.discounts[t.key]}%
-                          </td>
-                        ))}
+                            {effMode === 'hybrid'
+                              ? 'Hybrid'
+                              : effMode === 'markup_from_wholesale'
+                                ? 'Atas Grs'
+                                : 'Pot. Range'}
+                          </span>
+                        </td>
+                        {WHOLESALE_TIERS.map((t) => {
+                          const tc = effTiers[t.key];
+                          const isGrs = tc.method === 'markup_from_wholesale';
+                          return (
+                            <td
+                              key={t.key}
+                              className={`px-2 py-2 text-right font-mono-num whitespace-nowrap ${
+                                isGrs
+                                  ? 'font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50/35 dark:bg-emerald-950/20'
+                                  : tc.value > 0
+                                    ? 'font-semibold text-[#5E5CE6] dark:text-indigo-300'
+                                    : 'text-slate-400 dark:text-slate-500'
+                              }`}
+                            >
+                              {isGrs ? `+${tc.value}% Grs` : `-${tc.value}%`}
+                            </td>
+                          );
+                        })}
                         <td className="px-2.5 py-2 text-center whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               title="Edit aturan"
                               onClick={() => handleEditRule(rule)}
-                              className="p-1 rounded-md text-[#7A6A22] hover:bg-[#FAF5E4] dark:text-slate-300 dark:hover:bg-slate-800"
+                              className="p-1 rounded-md text-[#7A6A22] hover:bg-[#FAF5E4] dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
@@ -1189,128 +1588,19 @@ export const WholesaleSchemeModal: React.FC<WholesaleSchemeModalProps> = ({
                               type="button"
                               title="Hapus aturan"
                               onClick={() => handleDeleteRule(rule.id)}
-                              className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                              className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-x-auto">
-              <table className="w-full text-[11px]">
-                <thead className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold">
-                  <tr>
-                    <th className="px-3 py-2 text-left whitespace-nowrap">Level</th>
-                    <th className="px-3 py-2 text-left">Target</th>
-                    <th className="px-2.5 py-2 text-right whitespace-nowrap">Tambahan (%)</th>
-                    <th className="px-2.5 py-2 text-right whitespace-nowrap">Min Qty</th>
-                    {WHOLESALE_TIERS.map((t) => (
-                      <th key={t.key} className="px-2 py-2 text-right whitespace-nowrap">
-                        {t.label}
-                      </th>
-                    ))}
-                    <th className="px-2.5 py-2 text-center whitespace-nowrap">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {draftMarkupRules.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={11}
-                        className="py-6 text-center text-[#7A6A22] dark:text-slate-400"
-                      >
-                        Belum ada aturan Skema Harga di Atas Harga Grosir. Tambahkan di form atas
-                        untuk mengatur harga jual = H.Grs Master + XX% mulai minimal qty tertentu.
-                      </td>
-                    </tr>
-                  ) : (
-                    draftMarkupRules.map((rule) => {
-                      const mPct = clampMarkupPct(rule.wholesaleMarkupPct ?? 0);
-                      const mQty = clampMinQty(rule.minQty ?? 1);
-                      return (
-                        <tr
-                          key={rule.id}
-                          className={`border-t border-[#E8E2CC] dark:border-slate-800 ${
-                            editingRuleId === rule.id
-                              ? 'bg-emerald-50/50 dark:bg-emerald-950/30'
-                              : 'hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
-                          }`}
-                        >
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-full border text-[10px] font-bold ${LEVEL_BADGE_STYLES[rule.level]}`}
-                            >
-                              {WHOLESALE_RULE_LEVEL_LABELS[rule.level]}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 max-w-[200px]">
-                            <div
-                              className="font-semibold text-[#5C4E0E] dark:text-white truncate"
-                              title={rule.label}
-                            >
-                              {rule.label}
-                            </div>
-                            {rule.note && (
-                              <div className="text-[10px] text-[#7A6A22] dark:text-slate-400 truncate">
-                                {rule.note}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-2.5 py-2 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                            +{mPct}%
-                          </td>
-                          <td className="px-2.5 py-2 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white whitespace-nowrap">
-                            ≥ {mQty.toLocaleString('id-ID')} pcs
-                          </td>
-                          {WHOLESALE_TIERS.map((t) => {
-                            const qualifies = tierQualifiesForMinQty(t, mQty);
-                            return (
-                              <td
-                                key={t.key}
-                                className={`px-2 py-2 text-right font-mono-num whitespace-nowrap ${
-                                  qualifies
-                                    ? 'font-bold text-emerald-700 dark:text-emerald-400'
-                                    : 'text-slate-400 dark:text-slate-500'
-                                }`}
-                              >
-                                {qualifies ? `+${mPct}%` : '0%'}
-                              </td>
-                            );
-                          })}
-                          <td className="px-2.5 py-2 text-center whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                title="Edit aturan"
-                                onClick={() => handleEditRule(rule)}
-                                className="p-1 rounded-md text-[#7A6A22] hover:bg-[#FAF5E4] dark:text-slate-300 dark:hover:bg-slate-800"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                title="Hapus aturan"
-                                onClick={() => handleDeleteRule(rule.id)}
-                                className="p-1 rounded-md text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/40"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          )}
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
 
         {/* Modal Footer */}

@@ -44,6 +44,7 @@ import {
   Layers,
   Presentation,
   Gauge,
+  Award,
 } from 'lucide-react';
 import { ImportKind, MenuKey } from '../types/retail';
 
@@ -53,7 +54,8 @@ export type MainModuleId =
   | 'customer-service'
   | 'marketplace'
   | 'analytic-report'
-  | 'master';
+  | 'master'
+  | 'kpi';
 
 export type MasterScope = 'sales' | 'stok' | 'product' | 'all';
 
@@ -600,6 +602,23 @@ export const ERP_MODULES: ErpModuleConfig[] = [
       },
     ],
   },
+
+  // 7. KPI (Standalone Performance Management Module)
+  {
+    id: 'kpi',
+    title: 'KPI',
+    subtitle: 'Rencana Kinerja & Pencapaian Bulanan',
+    icon: Award,
+    nodes: [
+      {
+        id: 'kpi-dashboard',
+        label: 'Rencana Kinerja & Pencapaian',
+        icon: Award,
+        section: 'KPI',
+        targetMenu: 'kpi',
+      },
+    ],
+  },
 ];
 
 export const ERP_MODULE_MAP: Record<MainModuleId, ErpModuleConfig> = {
@@ -609,6 +628,7 @@ export const ERP_MODULE_MAP: Record<MainModuleId, ErpModuleConfig> = {
   marketplace: ERP_MODULES[3],
   'analytic-report': ERP_MODULES[4],
   master: ERP_MODULES[5],
+  kpi: ERP_MODULES[6],
 };
 
 export function findNavNodeById(moduleId: MainModuleId, nodeId: string | null): ErpNavNode | null {
@@ -906,10 +926,17 @@ export function getEffectiveAllowedNavSet(permissions?: {
         }
       }
     }
+    if (out.size > 0 && validSelectableIds.has('kpi-dashboard')) {
+      out.add('kpi-dashboard');
+    }
     return out;
   }
 
-  return new Set(deriveAllowedNavIdsFromMenus(allowedMenus));
+  const derived = new Set(deriveAllowedNavIdsFromMenus(allowedMenus));
+  if (derived.size > 0 && validSelectableIds.has('kpi-dashboard')) {
+    derived.add('kpi-dashboard');
+  }
+  return derived;
 }
 
 export function isNavNodeAllowed(

@@ -838,20 +838,25 @@ export const WholesalePriceSection: React.FC<WholesalePriceSectionProps> = ({
                     const t = row.tiers[tierDef.key];
                     const isThinMargin = row.hpp > 0 && t.gmPct < 10;
                     const isFromGrs = t.source === 'markup_from_wholesale';
+                    const isMissingGrs = Boolean(t.missingMasterWholesale);
                     return (
                       <td
                         key={tierDef.key}
                         title={
                           isFromGrs
                             ? `Range ${t.label}: H.Grs (${formatIDR(row.masterWholesalePrice)}) + ${t.wholesaleMarkupPct}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
-                            : `Range ${t.label}: Diskon ${t.discountPct}% · Harga ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                            : isMissingGrs
+                              ? `Range ${t.label}: Skema +${t.wholesaleMarkupPct ?? 0}% di atas H.Grs aktif, namun Master H.Jual Grosir item ini belum diimport`
+                              : `Range ${t.label}: Diskon ${t.discountPct}% · Harga ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
                         }
                         className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 text-right font-mono-num whitespace-nowrap ${
                           isFromGrs
                             ? 'bg-emerald-50/45 dark:bg-emerald-950/20'
-                            : t.discountPct > 0
-                              ? 'bg-indigo-50/30 dark:bg-indigo-950/15'
-                              : ''
+                            : isMissingGrs
+                              ? 'bg-amber-50/45 dark:bg-amber-950/20'
+                              : t.discountPct > 0
+                                ? 'bg-indigo-50/30 dark:bg-indigo-950/15'
+                                : ''
                         }`}
                       >
                         <div className="font-semibold text-[#5C4E0E] dark:text-slate-100">
@@ -859,10 +864,12 @@ export const WholesalePriceSection: React.FC<WholesalePriceSectionProps> = ({
                         </div>
                         <div
                           className={`text-[9px] leading-tight ${
-                            isThinMargin
-                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                              : isFromGrs
-                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                            isMissingGrs
+                              ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                              : isThinMargin
+                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                : isFromGrs
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
                                 : t.discountPct > 0
                                   ? 'text-[#5E5CE6] dark:text-indigo-300 font-semibold'
                                   : 'text-[#7A6A22]/75 dark:text-slate-400'
@@ -870,7 +877,9 @@ export const WholesalePriceSection: React.FC<WholesalePriceSectionProps> = ({
                         >
                           {isFromGrs
                             ? `+${t.wholesaleMarkupPct}% Grs · GM ${t.gmPct.toFixed(1)}%`
-                            : `-${t.discountPct}% · GM ${t.gmPct.toFixed(1)}%`}
+                            : isMissingGrs
+                              ? `+${t.wholesaleMarkupPct ?? 0}% Grs (No H.Grs)`
+                              : `-${t.discountPct}% · GM ${t.gmPct.toFixed(1)}%`}
                         </div>
                       </td>
                     );

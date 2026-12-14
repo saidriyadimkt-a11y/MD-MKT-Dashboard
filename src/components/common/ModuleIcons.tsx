@@ -139,6 +139,31 @@ export const ModuleLauncherIcon: React.FC<{
         </svg>
       );
 
+    case 'kpi':
+      return (
+        <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">
+          <ellipse cx="44" cy="73" rx="27" ry="5" fill="#3B2314" opacity="0.14" />
+          {/* Clipboard / Scorecard */}
+          <rect x="20" y="18" width="42" height="50" rx="6" fill="#5C4E0E" />
+          <rect x="24" y="24" width="34" height="40" rx="3.5" fill="#FDF9EC" />
+          <rect x="33" y="14" width="16" height="8" rx="3" fill="#D4A017" />
+          {/* KPI Bars & Checklines */}
+          <rect x="29" y="33" width="14" height="3.5" rx="1.75" fill="#B8860B" />
+          <rect x="29" y="42" width="18" height="3.5" rx="1.75" fill="#D4A017" />
+          <rect x="29" y="51" width="12" height="3.5" rx="1.75" fill="#9A7B4F" />
+          {/* Gold Medal / Achievement Badge */}
+          <circle cx="62" cy="52" r="13" fill="#F9A602" />
+          <circle cx="62" cy="52" r="9.5" fill="#FDE68A" />
+          <path
+            d="M57.8 52.2L60.8 55.2L66.6 49.2"
+            stroke="#5C4E0E"
+            strokeWidth="2.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+
     case 'analytic-report':
       return (
         <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">

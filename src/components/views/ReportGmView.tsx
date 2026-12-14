@@ -1212,6 +1212,21 @@ export const ReportGmView: React.FC = () => {
     setVisibleChildLimit({});
   };
 
+  const handleExpandAllGroups = () => {
+    const ids = new Set<string>();
+    const collect = (nodes: GmTreeNode[], maxDepth: number, depth = 0) => {
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (n.children.length > 0 && depth < maxDepth) {
+          ids.add(n.id);
+          collect(n.children, maxDepth, depth + 1);
+        }
+      }
+    };
+    collect(model.nodes, 3);
+    setExpandedNodeIds(ids);
+  };
+
   const handleLoadMoreGroupChildren = (parentId: string) => {
     setVisibleChildLimit((prev) => ({
       ...prev,
@@ -1608,6 +1623,13 @@ export const ReportGmView: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleExpandAllGroups}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-700 transition-colors whitespace-nowrap"
+            >
+              Expand All
+            </button>
             <button
               type="button"
               onClick={handleCollapseAllGroups}

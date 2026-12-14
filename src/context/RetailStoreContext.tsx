@@ -5116,6 +5116,110 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     });
   };
 
+  // Sync in-app menu navigation with Browser History (Back/Forward arrows in top-left of browser)
+  // so clicking the browser Back button returns to the previous dashboard menu instead of leaving the app.
+  const navHistoryInitRef = useRef(false);
+  const isPopStateNavRef = useRef(false);
+  const lastNavHistoryKeyRef = useRef('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const navKey = `${activeModule ?? ''}::${activeNavId ?? ''}::${activeMenu}`;
+    const buildHash = (mod: MainModuleId | null, navId: string | null, menu: MenuKey): string => {
+      if (menu === 'seting') return '#/seting';
+      if (!mod && menu === 'menu-utama') return '#/menu-utama';
+      if (mod && navId) return `#/${mod}/${navId}`;
+      if (mod) return `#/${mod}`;
+      return `#/${menu}`;
+    };
+    const statePayload = {
+      __mdmktNav: true as const,
+      activeModule,
+      activeNavId,
+      activeMenu,
+    };
+    const targetHash = buildHash(activeModule, activeNavId, activeMenu);
+
+    if (!navHistoryInitRef.current) {
+      navHistoryInitRef.current = true;
+      lastNavHistoryKeyRef.current = navKey;
+      try {
+        window.history.replaceState(statePayload, '', targetHash);
+      } catch {
+        // ignore restricted history environments
+      }
+      return;
+    }
+
+    if (isPopStateNavRef.current) {
+      isPopStateNavRef.current = false;
+      lastNavHistoryKeyRef.current = navKey;
+      return;
+    }
+
+    if (navKey === lastNavHistoryKeyRef.current) return;
+    lastNavHistoryKeyRef.current = navKey;
+    try {
+      window.history.pushState(statePayload, '', targetHash);
+    } catch {
+      // ignore restricted history environments
+    }
+  }, [activeModule, activeNavId, activeMenu]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = (event: PopStateEvent) => {
+      const st = event.state as {
+        __mdmktNav?: boolean;
+        activeModule?: MainModuleId | null;
+        activeNavId?: string | null;
+        activeMenu?: MenuKey;
+      } | null;
+
+      if (st && st.__mdmktNav) {
+        const nextMod = st.activeModule ?? null;
+        const nextNav = st.activeNavId ?? null;
+        const nextMenu = st.activeMenu ?? 'menu-utama';
+        isPopStateNavRef.current = true;
+        lastNavHistoryKeyRef.current = `${nextMod ?? ''}::${nextNav ?? ''}::${nextMenu}`;
+        setPendingNavTarget({ moduleId: nextMod, nodeId: nextNav, menuKey: nextMenu });
+        startNavTransition(() => {
+          setActiveModule(nextMod);
+          setActiveNavId(nextNav);
+          if (nextMod && nextNav) {
+            const node = findNavNodeById(nextMod, nextNav);
+            if (node?.targetMenu === 'master' && node.masterTab) {
+              setMasterShortcut({
+                tab: node.masterTab,
+                scope: node.masterScope ?? 'all',
+                importKind: node.importKind,
+                nonce: Date.now(),
+              });
+            }
+          }
+          setActiveMenuRaw(nextMenu);
+        });
+        return;
+      }
+
+      // Fallback if user hits Back onto a non-tagged hash entry inside the app
+      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (!hash || hash === 'menu-utama') {
+        isPopStateNavRef.current = true;
+        lastNavHistoryKeyRef.current = '::::menu-utama';
+        setPendingNavTarget({ moduleId: null, nodeId: null, menuKey: 'menu-utama' });
+        startNavTransition(() => {
+          setActiveModule(null);
+          setActiveNavId(null);
+          setActiveMenuRaw('menu-utama');
+        });
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   // Keep latest dataset refs for Auto-Backup execution without stale closures
   const latestBackupDatasetsRef = useRef<{
     allData: RetailBackupDatasets;

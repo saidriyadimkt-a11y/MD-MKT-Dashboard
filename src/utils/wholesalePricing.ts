@@ -28,8 +28,17 @@ export type WholesaleRuleLevel = 'dept' | 'subdept' | 'category' | 'subcategory'
 /**
  * - 'discount_pct': potongan % per 6 range qty dari H.Jual Retail
  * - 'markup_from_wholesale': harga jual di atas Harga Grosir Master (+XX%) untuk qty >= minQty
+ * - 'hybrid': kombinasi per range qty (mis. < 100 potongan % dari Retail, >= 100 +XX% di atas H.Grs Master)
  */
-export type WholesaleSpecialRuleMode = 'discount_pct' | 'markup_from_wholesale';
+export type WholesaleSpecialRuleMode = 'discount_pct' | 'markup_from_wholesale' | 'hybrid';
+
+export interface WholesaleTierRuleConfig {
+  method: 'discount_pct' | 'markup_from_wholesale';
+  /** Discount % (0..99) when method === 'discount_pct', or Markup +% (0..500) when method === 'markup_from_wholesale' */
+  value: number;
+}
+
+export type WholesaleTierConfigMap = Record<WholesaleTierKey, WholesaleTierRuleConfig>;
 
 export const WHOLESALE_RULE_LEVEL_LABELS: Record<WholesaleRuleLevel, string> = {
   dept: 'Dept',
@@ -63,6 +72,8 @@ export interface WholesaleSpecialRule {
   wholesaleMarkupPct?: number;
   /** Minimal pembelian (pcs) agar harga di atas Harga Grosir Master berlaku */
   minQty?: number;
+  /** Konfigurasi eksplisit per tier (1-5 s.d. >300) untuk mode 'hybrid' (atau hasil penggabungan Skema 1 + Skema 2) */
+  tierConfigs?: Partial<WholesaleTierConfigMap>;
   note?: string;
 }
 
@@ -157,6 +168,137 @@ export function sanitizeWholesaleDiscounts(
   };
 }
 
+export function createDefaultTierConfigMap(): WholesaleTierConfigMap {
+  return {
+    t1_5: { method: 'discount_pct', value: 0 },
+    t6_20: { method: 'discount_pct', value: 0 },
+    t21_50: { method: 'discount_pct', value: 0 },
+    t51_99: { method: 'discount_pct', value: 0 },
+    t100_299: { method: 'discount_pct', value: 0 },
+    t300_plus: { method: 'discount_pct', value: 0 },
+  };
+}
+
+export function createHybridPresetUnder100Over100(
+  under100Discounts: Partial<Record<'t1_5' | 't6_20' | 't21_50' | 't51_99', number>> = {
+    t1_5: 0,
+    t6_20: 2,
+    t21_50: 4,
+    t51_99: 6,
+  },
+  over100MarkupPct = 5
+): WholesaleTierConfigMap {
+  const safeMarkup = clampMarkupPct(over100MarkupPct);
+  return {
+    t1_5: { method: 'discount_pct', value: clampDiscountPct(under100Discounts.t1_5 ?? 0) },
+    t6_20: { method: 'discount_pct', value: clampDiscountPct(under100Discounts.t6_20 ?? 2) },
+    t21_50: { method: 'discount_pct', value: clampDiscountPct(under100Discounts.t21_50 ?? 4) },
+    t51_99: { method: 'discount_pct', value: clampDiscountPct(under100Discounts.t51_99 ?? 6) },
+    t100_299: { method: 'markup_from_wholesale', value: safeMarkup },
+    t300_plus: { method: 'markup_from_wholesale', value: safeMarkup },
+  };
+}
+
+export function sanitizeTierConfigMap(
+  raw?: Partial<WholesaleTierConfigMap> | null,
+  fallbackDiscounts?: Partial<WholesaleDiscounts> | null
+): WholesaleTierConfigMap {
+  const fb = sanitizeWholesaleDiscounts(fallbackDiscounts);
+  const out = {} as WholesaleTierConfigMap;
+  for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
+    const k = WHOLESALE_TIERS[i].key;
+    const cell = raw?.[k];
+    if (cell && cell.method === 'markup_from_wholesale') {
+      out[k] = { method: 'markup_from_wholesale', value: clampMarkupPct(cell.value) };
+    } else if (cell && cell.method === 'discount_pct') {
+      out[k] = { method: 'discount_pct', value: clampDiscountPct(cell.value) };
+    } else {
+      out[k] = { method: 'discount_pct', value: fb[k] };
+    }
+  }
+  return out;
+}
+
+/** Resolve effective per-tier method & value for any rule (supports discount_pct, markup_from_wholesale, and hybrid). */
+export function getEffectiveTierConfigsForRule(rule: WholesaleSpecialRule): WholesaleTierConfigMap {
+  if (rule.mode === 'hybrid' || (rule.tierConfigs && Object.keys(rule.tierConfigs).length > 0)) {
+    return sanitizeTierConfigMap(rule.tierConfigs, rule.discounts);
+  }
+  if (rule.mode === 'markup_from_wholesale') {
+    const markupPct = clampMarkupPct(rule.wholesaleMarkupPct ?? 0);
+    const minQty = clampMinQty(rule.minQty ?? 1);
+    const out = {} as WholesaleTierConfigMap;
+    for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
+      const def = WHOLESALE_TIERS[i];
+      if (tierQualifiesForMinQty(def, minQty)) {
+        out[def.key] = { method: 'markup_from_wholesale', value: markupPct };
+      } else {
+        out[def.key] = { method: 'discount_pct', value: clampDiscountPct(rule.discounts?.[def.key] ?? 0) };
+      }
+    }
+    return out;
+  }
+  return sanitizeTierConfigMap(undefined, rule.discounts);
+}
+
+/** Infer canonical mode ('discount_pct' | 'markup_from_wholesale' | 'hybrid') from a tier config map. */
+export function inferRuleModeFromTierConfigs(
+  tierConfigs: WholesaleTierConfigMap
+): WholesaleSpecialRuleMode {
+  let hasMarkup = false;
+  let hasActiveDiscount = false;
+  for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
+    const cfg = tierConfigs[WHOLESALE_TIERS[i].key];
+    if (cfg.method === 'markup_from_wholesale') hasMarkup = true;
+    else if (cfg.value > 0) hasActiveDiscount = true;
+  }
+  if (hasMarkup && hasActiveDiscount) return 'hybrid';
+  if (hasMarkup) return 'markup_from_wholesale';
+  return 'discount_pct';
+}
+
+/** Inspect whether an incoming tier config overlaps with an existing rule on the same target. */
+export function detectTierConflict(
+  existingRule: WholesaleSpecialRule,
+  incomingTiers: WholesaleTierConfigMap,
+  incomingActiveKeys?: WholesaleTierKey[]
+): {
+  overlappingTiers: WholesaleTierKey[];
+  mergedTiers: WholesaleTierConfigMap;
+  mergedMode: WholesaleSpecialRuleMode;
+} {
+  const existingTiers = getEffectiveTierConfigsForRule(existingRule);
+  const activeSet = new Set<WholesaleTierKey>(
+    incomingActiveKeys ??
+      WHOLESALE_TIERS.filter((t) => {
+        const c = incomingTiers[t.key];
+        return c.method === 'markup_from_wholesale' || c.value > 0;
+      }).map((t) => t.key)
+  );
+
+  const overlappingTiers: WholesaleTierKey[] = [];
+  const mergedTiers = {} as WholesaleTierConfigMap;
+
+  for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
+    const k = WHOLESALE_TIERS[i].key;
+    const ex = existingTiers[k];
+    const inc = incomingTiers[k];
+    const exActive = ex.method === 'markup_from_wholesale' || ex.value > 0;
+    const incActive = activeSet.has(k);
+
+    if (exActive && incActive) {
+      overlappingTiers.push(k);
+    }
+    mergedTiers[k] = incActive ? { ...inc } : { ...ex };
+  }
+
+  return {
+    overlappingTiers,
+    mergedTiers,
+    mergedMode: inferRuleModeFromTierConfigs(mergedTiers),
+  };
+}
+
 export function sanitizeWholesaleConfig(
   raw?: Partial<WholesalePricingConfig> | null
 ): WholesalePricingConfig {
@@ -174,18 +316,28 @@ export function sanitizeWholesaleConfig(
         )
         .map((r, idx) => {
           const mode: WholesaleSpecialRuleMode =
-            r.mode === 'markup_from_wholesale' ? 'markup_from_wholesale' : 'discount_pct';
+            r.mode === 'hybrid'
+              ? 'hybrid'
+              : r.mode === 'markup_from_wholesale'
+                ? 'markup_from_wholesale'
+                : 'discount_pct';
+          const cleanDiscounts = sanitizeWholesaleDiscounts(r.discounts);
+          const hasExplicitTiers = Boolean(r.tierConfigs && Object.keys(r.tierConfigs).length > 0);
+          const cleanTierConfigs = hasExplicitTiers
+            ? sanitizeTierConfigMap(r.tierConfigs, cleanDiscounts)
+            : undefined;
           return {
             id: String(r.id || `wrule-${Date.now()}-${idx}`),
             level: r.level,
             value: String(r.value || '').trim(),
             label: String(r.label || r.value || '').trim(),
             mode,
-            discounts: sanitizeWholesaleDiscounts(r.discounts),
-            ...(mode === 'markup_from_wholesale'
+            discounts: cleanDiscounts,
+            ...(cleanTierConfigs ? { tierConfigs: cleanTierConfigs } : {}),
+            ...(mode === 'markup_from_wholesale' || mode === 'hybrid'
               ? {
                   wholesaleMarkupPct: clampMarkupPct(r.wholesaleMarkupPct ?? 5),
-                  minQty: clampMinQty(r.minQty ?? 6),
+                  minQty: clampMinQty(r.minQty ?? 100),
                 }
               : {}),
             note: r.note ? String(r.note).trim() : undefined,
@@ -312,6 +464,8 @@ export interface WholesaleTierComputed {
   source: 'discount_pct' | 'markup_from_wholesale';
   discountPct: number;
   wholesaleMarkupPct?: number;
+  /** True jika tier memakai skema di atas H.Grs namun Master H.Jual Grosir item masih 0 / belum diimport */
+  missingMasterWholesale?: boolean;
   price: number;
   gmPct: number;
 }
@@ -374,8 +528,49 @@ export function buildWholesaleRuleLookupIndex(
   return idx;
 }
 
+function isUnassignedHierarchy(val?: string | null): boolean {
+  const s = (val || '').trim().toLowerCase();
+  return !s || s === '-' || s === 'lainnya' || s === 'other' || s === 'others' || s === 'unknown';
+}
+
+function tokenizeNameForRuleFallback(text: string): string[] {
+  return text
+    .toLowerCase()
+    .replace(/(\d+)\s*(kg|gr|g|ml|l|ltr|pcs|btl|box|dus)\b/gi, '$1 $2')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function matchRuleByNameTokens(
+  itemName: string,
+  map: Map<string, WholesaleSpecialRule>
+): WholesaleSpecialRule | null {
+  if (!itemName || map.size === 0) return null;
+  const itemTokens = new Set(tokenizeNameForRuleFallback(itemName));
+  if (itemTokens.size < 2) return null;
+
+  let bestRule: WholesaleSpecialRule | null = null;
+  let bestScore = 0;
+
+  for (const [normKey, rule] of map.entries()) {
+    const ruleTokens = tokenizeNameForRuleFallback(normKey);
+    if (ruleTokens.length < 2) continue;
+    // Ignore optional packaging filler words like "dus"/"box"/"reguler" only if at least 2 core tokens still match
+    const allMatch = ruleTokens.every((t) => itemTokens.has(t));
+    if (allMatch && ruleTokens.length > bestScore) {
+      bestScore = ruleTokens.length;
+      bestRule = rule;
+    }
+  }
+  return bestRule;
+}
+
 export function resolveWholesaleRuleForItem(
-  item: Pick<WholesaleItemInput, 'itemCode' | 'dept' | 'subdept' | 'category' | 'subcategory'>,
+  item: Pick<WholesaleItemInput, 'itemCode' | 'dept' | 'subdept' | 'category' | 'subcategory'> & {
+    itemName?: string;
+  },
   index: WholesaleRuleLookupIndex
 ): WholesaleSpecialRule | null {
   const exact = normalizeItemCodeExact(item.itemCode);
@@ -408,6 +603,17 @@ export function resolveWholesaleRuleForItem(
     const hit = index.dept.get(deptKey);
     if (hit) return hit;
   }
+
+  // Safe fallback ONLY for items whose Master Product hierarchy is unassigned ("LAINNYA"/empty):
+  // match Subcategory/Category rule tokens against itemName so items imported without hierarchy still connect.
+  if (item.itemName && isUnassignedHierarchy(item.subcategory)) {
+    const subcatFallback = matchRuleByNameTokens(item.itemName, index.subcategory);
+    if (subcatFallback) return subcatFallback;
+    if (isUnassignedHierarchy(item.category)) {
+      const catFallback = matchRuleByNameTokens(item.itemName, index.category);
+      if (catFallback) return catFallback;
+    }
+  }
   return null;
 }
 
@@ -423,24 +629,24 @@ export function computeWholesaleRow(
   const masterWholesaleGmPct = safeMasterGrs > 0 ? computeUnitGmPct(safeMasterGrs, safeHpp) : 0;
 
   const matchedRule = resolveWholesaleRuleForItem(item, ruleIndex);
-  const isMarkupRule = matchedRule?.mode === 'markup_from_wholesale';
-  const missingMasterWholesaleForRule = Boolean(isMarkupRule && safeMasterGrs <= 0);
-  const markupPct = isMarkupRule ? clampMarkupPct(matchedRule?.wholesaleMarkupPct ?? 0) : 0;
-  const minQty = isMarkupRule ? clampMinQty(matchedRule?.minQty ?? 1) : 1;
+  const effectiveTierConfigs = matchedRule
+    ? getEffectiveTierConfigsForRule(matchedRule)
+    : createDefaultTierConfigMap();
 
-  // Default potongan harga grosir = 0% (tanpa potongan standar) kecuali terkena aturan khusus
-  const fallbackDiscounts =
-    matchedRule && !isMarkupRule ? matchedRule.discounts : DEFAULT_WHOLESALE_STANDARD_DISCOUNTS;
+  const hasAnyMarkupTier = WHOLESALE_TIERS.some(
+    (t) => effectiveTierConfigs[t.key].method === 'markup_from_wholesale'
+  );
+  const missingMasterWholesaleForRule = Boolean(matchedRule && hasAnyMarkupTier && safeMasterGrs <= 0);
 
   const tiers = {} as Record<WholesaleTierKey, WholesaleTierComputed>;
   let sumTierPrices = 0;
 
   for (let i = 0; i < WHOLESALE_TIERS.length; i++) {
     const def = WHOLESALE_TIERS[i];
-    const applyMarkupFromGrs =
-      isMarkupRule && safeMasterGrs > 0 && tierQualifiesForMinQty(def, minQty);
+    const tierCfg = effectiveTierConfigs[def.key];
 
-    if (applyMarkupFromGrs) {
+    if (tierCfg.method === 'markup_from_wholesale' && safeMasterGrs > 0) {
+      const markupPct = clampMarkupPct(tierCfg.value);
       const tierPrice = roundToNearest500(safeMasterGrs * (1 + markupPct / 100));
       const effectiveDiscPct =
         safePrice > 0 ? Math.round(((safePrice - tierPrice) / safePrice) * 1000) / 10 : 0;
@@ -454,8 +660,23 @@ export function computeWholesaleRow(
         price: tierPrice,
         gmPct: computeUnitGmPct(tierPrice, safeHpp),
       };
+    } else if (tierCfg.method === 'markup_from_wholesale') {
+      // Skema +XX% di atas H.Grs aktif, namun Master H.Jual Grosir item masih 0/kosong -> fallback ke Harga Fix (0%) dengan penanda jelas
+      const markupPct = clampMarkupPct(tierCfg.value);
+      const tierPrice = Math.max(0, Math.round(safePrice));
+      sumTierPrices += tierPrice;
+      tiers[def.key] = {
+        key: def.key,
+        label: def.label,
+        source: 'discount_pct',
+        discountPct: 0,
+        wholesaleMarkupPct: markupPct,
+        missingMasterWholesale: true,
+        price: tierPrice,
+        gmPct: computeUnitGmPct(tierPrice, safeHpp),
+      };
     } else {
-      const discountPct = clampDiscountPct(fallbackDiscounts[def.key]);
+      const discountPct = clampDiscountPct(tierCfg.value);
       const rawTierPrice = safePrice * (1 - discountPct / 100);
       const tierPrice =
         discountPct > 0 ? roundToNearest500(rawTierPrice) : Math.max(0, Math.round(rawTierPrice));

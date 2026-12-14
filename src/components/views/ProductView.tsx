@@ -15,6 +15,7 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { useMasterCache } from '../../context/MasterCacheContext';
 import { normalizeItemCodeLoose } from '../../utils/gmMetrics';
+import { canonicalizeSiteName, isUsahaUtamaBersaudaraAlias } from '../../utils/branchFilter';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import type { Product } from '../../types/retail';
 import { formatIDR } from '../../utils/formatters';
@@ -705,9 +706,11 @@ export const ProductView: React.FC = () => {
     const masterGrsPrice = wholesaleComputed?.masterWholesalePrice ?? 0;
     const gmGrosirPct = wholesaleComputed?.gmGrosirPct ?? null;
     const skemaGrosirLabel = wholesaleComputed?.matchedRule
-      ? wholesaleComputed.matchedRule.mode === 'markup_from_wholesale'
-        ? `Di Atas H.Grs (+${wholesaleComputed.matchedRule.wholesaleMarkupPct ?? 0}% · Min ≥${wholesaleComputed.matchedRule.minQty ?? 1} pcs)`
-        : `Potongan Range (${WHOLESALE_RULE_LEVEL_LABELS[wholesaleComputed.matchedRule.level]}: ${wholesaleComputed.matchedRule.label})`
+      ? wholesaleComputed.matchedRule.mode === 'hybrid'
+        ? `Skema Hybrid (${WHOLESALE_RULE_LEVEL_LABELS[wholesaleComputed.matchedRule.level]}: ${wholesaleComputed.matchedRule.label})`
+        : wholesaleComputed.matchedRule.mode === 'markup_from_wholesale'
+          ? `Di Atas H.Grs (+${wholesaleComputed.matchedRule.wholesaleMarkupPct ?? 0}% · Min ≥${wholesaleComputed.matchedRule.minQty ?? 1} pcs)`
+          : `Potongan Range (${WHOLESALE_RULE_LEVEL_LABELS[wholesaleComputed.matchedRule.level]}: ${wholesaleComputed.matchedRule.label})`
       : 'Tanpa Potongan (0%)';
 
     return [
@@ -1179,7 +1182,9 @@ export const ProductView: React.FC = () => {
                     const subLabel =
                       tierInfo?.source === 'markup_from_wholesale'
                         ? `+${tierInfo.wholesaleMarkupPct ?? 0}% Grs`
-                        : `-${tierInfo?.discountPct ?? wholesaleConfig.standardDiscounts[tier.key]}%`;
+                        : tierInfo?.missingMasterWholesale
+                          ? `+${tierInfo.wholesaleMarkupPct ?? 0}% Grs (No H.Grs)`
+                          : `-${tierInfo?.discountPct ?? wholesaleConfig.standardDiscounts[tier.key]}%`;
                     return (
                       <th
                         key={tier.key}
@@ -1222,6 +1227,18 @@ export const ProductView: React.FC = () => {
                         ? 'bg-slate-50 dark:bg-slate-900/70'
                         : 'bg-white dark:bg-[#151C2C]';
                     const masterGrsPrice = wholesaleComputed?.masterWholesalePrice ?? 0;
+                    const isUubDcRow =
+                      row.category === 'Warehouse' ||
+                      isUsahaUtamaBersaudaraAlias(row.branchName) ||
+                      canonicalizeSiteName(row.branchName).toUpperCase() === 'UUB';
+                    const uubGrsGmPct =
+                      isUubDcRow && masterGrsPrice > 0
+                        ? computeMarginPct(
+                            effectivePrices.hargaBeli,
+                            masterGrsPrice,
+                            resolved.ppnStatus
+                          )
+                        : null;
                     return (
                       <tr
                         key={row.branchId}
@@ -1308,8 +1325,41 @@ export const ProductView: React.FC = () => {
                           )}
                         </td>
 
-                        {/* Harga Jual per Range Belanja (1-5 .. >300) */}
+                        {/* Harga Jual per Range Belanja (1-5 .. >300) — Khusus site UUB (DC) mengambil Harga Jual Grosir dari Master > Pricing > H.Jual Grosir */}
                         {WHOLESALE_TIERS.map((tier) => {
+                          if (isUubDcRow) {
+                            return (
+                              <td
+                                key={tier.key}
+                                title={
+                                  masterGrsPrice > 0
+                                    ? `Site UUB (DC) — Range ${tier.label}: Menggunakan Harga Jual Grosir (${formatIDR(masterGrsPrice)}) dari Master > Pricing > H.Jual Grosir · GM ${uubGrsGmPct !== null ? fmtPct(uubGrsGmPct) : '-'}`
+                                    : 'Site UUB (DC) — Harga Jual Grosir belum diimport di Master > Pricing > H.Jual Grosir'
+                                }
+                                className={`px-2.5 py-2 border-b border-r border-slate-100 dark:border-slate-800/80 text-right font-mono-num whitespace-nowrap ${
+                                  masterGrsPrice > 0
+                                    ? 'bg-[#FAF5E4]/60 dark:bg-amber-950/20 text-[#5C4E0E] dark:text-amber-300'
+                                    : `${zebraBg} text-slate-400`
+                                }`}
+                              >
+                                {masterGrsPrice > 0 ? (
+                                  <div className="flex flex-col items-end leading-tight">
+                                    <span className="font-semibold">{formatIDR(masterGrsPrice)}</span>
+                                    <span
+                                      className={`text-[9px] font-mono-num font-semibold mt-0.5 ${getMarginColorClass(
+                                        uubGrsGmPct
+                                      )}`}
+                                    >
+                                      GM {fmtPct(uubGrsGmPct)}
+                                    </span>
+                                  </div>
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
+                            );
+                          }
+
                           const t = wholesaleComputed?.tiers[tier.key];
                           const isFromGrs = t?.source === 'markup_from_wholesale';
                           const tierGmPct =

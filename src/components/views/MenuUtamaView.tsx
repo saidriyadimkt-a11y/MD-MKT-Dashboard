@@ -25,9 +25,9 @@ export const MenuUtamaView: React.FC = () => {
 
   return (
     <div className="relative flex-1 min-h-[calc(100vh-52px)] w-full overflow-hidden flex flex-col justify-center bg-[#FAF6EF] dark:bg-[#0B1021]">
-      {/* Ultra-Clean Centered 6-Module Floating Launcher (2x3 Balanced Grid) */}
+      {/* Ultra-Clean Centered Floating Launcher */}
       <div className="relative z-10 w-full max-w-4xl mx-auto px-6 py-12 sm:py-16">
-        <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-8 gap-y-10 sm:gap-x-12 sm:gap-y-12 place-items-center">
+        <div className="flex flex-wrap justify-center gap-x-8 gap-y-10 sm:gap-x-12 sm:gap-y-12">
           {accessibleModules.map((mod) => {
             const modText = tModule(mod.id);
             const isOpening =

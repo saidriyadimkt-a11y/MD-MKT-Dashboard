@@ -26,6 +26,7 @@ export type MenuKey =
   | 'master-target'
   | 'master-tag-product'
   | 'master-kalender'
+  | 'kpi'
   | 'seting';
 
 export type CalendarComparisonMode = 'masehi' | 'hijriyah';

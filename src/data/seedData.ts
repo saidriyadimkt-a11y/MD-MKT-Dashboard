@@ -672,6 +672,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
   'master-target': 'Master Target',
   'master-tag-product': 'Master Tag Product',
   'master-kalender': 'Master Kalender Pembanding',
+  kpi: 'KPI',
   seting: 'Seting',
 };
 
@@ -702,6 +703,7 @@ export const ALL_MENU_OPTIONS: Array<{ key: MenuKey; label: string; group: strin
   { key: 'master-target', label: 'Master Target', group: 'Master' },
   { key: 'master-tag-product', label: 'Master Tag Product', group: 'Master' },
   { key: 'master-kalender', label: 'Master Kalender Pembanding', group: 'Pengelolaan' },
+  { key: 'kpi', label: 'KPI (Rencana Kinerja & Pencapaian)', group: 'KPI' },
   { key: 'seting', label: 'Seting', group: 'Pengelolaan' },
 ];
 
@@ -740,6 +742,7 @@ export const ROLE_PRESETS: Record<
         'master-target',
         'master-tag-product',
         'master-kalender',
+        'kpi',
         'seting',
       ],
       allowedBranchIds: [],
@@ -781,6 +784,7 @@ export const ROLE_PRESETS: Record<
         'master-target',
         'master-tag-product',
         'master-kalender',
+        'kpi',
       ],
       allowedBranchIds: [],
       canExport: true,
@@ -814,6 +818,7 @@ export const ROLE_PRESETS: Record<
         'simulasi-promo',
         'monitoring-upload',
         'master-kalender',
+        'kpi',
       ],
       allowedBranchIds: ['br-ngl'],
       canExport: true,
@@ -843,6 +848,7 @@ export const ROLE_PRESETS: Record<
         'report-monthly-pptx',
         'report-member',
         'report-promo',
+        'kpi',
       ],
       allowedBranchIds: [],
       canExport: false,

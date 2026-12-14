@@ -2592,7 +2592,25 @@ export const SimulasiHargaView: React.FC = () => {
                     className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/60"
                   >
                     <td className="sticky left-0 z-10 min-w-[96px] max-w-[110px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300 whitespace-nowrap">
-                      {row.itemCode}
+                      <div>{row.itemCode}</div>
+                      {wholesale.matchedRule && (
+                        <span
+                          title={`Skema Grosir Aktif (${wholesale.matchedRule.mode === 'hybrid' ? 'Hybrid' : wholesale.matchedRule.mode === 'markup_from_wholesale' ? 'Atas H.Grs' : 'Potongan Range'} · ${WHOLESALE_RULE_LEVEL_LABELS[wholesale.matchedRule.level]}: ${wholesale.matchedRule.label})`}
+                          className={`inline-block mt-0.5 px-1.5 py-0 rounded text-[9px] font-sans font-bold border ${
+                            wholesale.matchedRule.mode === 'hybrid'
+                              ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700'
+                              : wholesale.matchedRule.mode === 'markup_from_wholesale'
+                                ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700'
+                                : 'bg-indigo-50 dark:bg-indigo-950/60 text-[#5E5CE6] dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                          }`}
+                        >
+                          {wholesale.matchedRule.mode === 'hybrid'
+                            ? 'Hybrid'
+                            : wholesale.matchedRule.mode === 'markup_from_wholesale'
+                              ? '+% Grs'
+                              : 'Range'}
+                        </span>
+                      )}
                     </td>
                     <td
                       className="sticky left-[96px] z-10 min-w-[230px] max-w-[280px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-1.5 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
@@ -2719,20 +2737,25 @@ export const SimulasiHargaView: React.FC = () => {
                       const t = wholesale.tiers[tierDef.key];
                       const isThinMargin = row.hpp > 0 && t.gmPct < 10;
                       const isFromGrs = t.source === 'markup_from_wholesale';
+                      const isMissingGrs = Boolean(t.missingMasterWholesale);
                       return (
                         <td
                           key={tierDef.key}
                           title={
                             isFromGrs
                               ? `Range ${t.label}: H.Jual Grs (${formatIDR(wholesale.masterWholesalePrice)}) + ${t.wholesaleMarkupPct}% = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
-                              : `Range ${t.label}: Diskon ${t.discountPct}% dari Harga Fix (${formatIDR(wholesale.sellPrice)}) = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
+                              : isMissingGrs
+                                ? `Range ${t.label}: Skema +${t.wholesaleMarkupPct ?? 0}% di atas H.Grs aktif, namun Master H.Jual Grosir item ini belum diimport (Master Data > Pricing > H.Jual Grosir)`
+                                : `Range ${t.label}: Diskon ${t.discountPct}% dari Harga Fix (${formatIDR(wholesale.sellPrice)}) = ${formatIDR(t.price)} · GM ${t.gmPct.toFixed(1)}%`
                           }
                           className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap ${
                             isFromGrs
                               ? 'bg-emerald-50/45 dark:bg-emerald-950/20'
-                              : t.discountPct > 0
-                                ? 'bg-indigo-50/30 dark:bg-indigo-950/15'
-                                : ''
+                              : isMissingGrs
+                                ? 'bg-amber-50/45 dark:bg-amber-950/20'
+                                : t.discountPct > 0
+                                  ? 'bg-indigo-50/30 dark:bg-indigo-950/15'
+                                  : ''
                           }`}
                         >
                           <div className="font-semibold text-[#5C4E0E] dark:text-slate-100">
@@ -2740,18 +2763,22 @@ export const SimulasiHargaView: React.FC = () => {
                           </div>
                           <div
                             className={`text-[9px] leading-tight ${
-                              isThinMargin
-                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                                : isFromGrs
-                                  ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
-                                  : t.discountPct > 0
-                                    ? 'text-[#5E5CE6] dark:text-indigo-300 font-semibold'
-                                    : 'text-[#7A6A22]/75 dark:text-slate-400'
+                              isMissingGrs
+                                ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                                : isThinMargin
+                                  ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                  : isFromGrs
+                                    ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                    : t.discountPct > 0
+                                      ? 'text-[#5E5CE6] dark:text-indigo-300 font-semibold'
+                                      : 'text-[#7A6A22]/75 dark:text-slate-400'
                             }`}
                           >
                             {isFromGrs
                               ? `+${t.wholesaleMarkupPct}% Grs · GM ${t.gmPct.toFixed(1)}%`
-                              : `-${t.discountPct}% · GM ${t.gmPct.toFixed(1)}%`}
+                              : isMissingGrs
+                                ? `+${t.wholesaleMarkupPct ?? 0}% Grs (No H.Grs)`
+                                : `-${t.discountPct}% · GM ${t.gmPct.toFixed(1)}%`}
                           </div>
                         </td>
                       );
@@ -2826,7 +2853,7 @@ export const SimulasiHargaView: React.FC = () => {
       {/* Modal: Pengaturan Potongan Harga Grosir (Shared dengan Target Simulation & Product View) */}
       <WholesaleSchemeModal
         isOpen={showWholesaleModal}
-        initialTab="above_wholesale"
+        initialTab="hybrid"
         config={wholesaleConfig}
         items={wholesaleModalItems}
         masterWholesaleLookup={masterWholesaleLookup}
