@@ -40,6 +40,7 @@ import {
   UserRole,
 } from '../../types/retail';
 import {
+  canUserManageChatbotApi,
   canUserProductViewPriceSim,
   resolveUserAccessMode,
 } from '../../utils/permissionUtils';
@@ -67,6 +68,7 @@ const DEFAULT_NEW_PERMISSIONS: UserPermissions = {
   canClearData: false,
   canManageUsers: false,
   canProductViewPriceSim: false,
+  canManageChatbotApi: false,
 };
 
 function applyAccessModeToPermissions(
@@ -99,7 +101,8 @@ function toggleFeaturePermission(
     | 'canEditMaster'
     | 'canClearData'
     | 'canManageUsers'
-    | 'canProductViewPriceSim',
+    | 'canProductViewPriceSim'
+    | 'canManageChatbotApi',
   checked: boolean
 ): UserPermissions {
   const next: UserPermissions = { ...prev, [key]: checked };
@@ -1520,6 +1523,11 @@ export const SetingView: React.FC = () => {
                       label: 'Tombol Simulasi Harga (Product View)',
                       isWrite: false,
                     },
+                    {
+                      key: 'canManageChatbotApi' as const,
+                      label: 'Koneksi & API Chatbot CS (Webhook & Token)',
+                      isWrite: false,
+                    },
                   ]
                 ).map((perm) => {
                   const lockedByViewOnly =
@@ -1527,7 +1535,9 @@ export const SetingView: React.FC = () => {
                   const isChecked =
                     perm.key === 'canProductViewPriceSim'
                       ? canUserProductViewPriceSim(formPermissions)
-                      : Boolean(formPermissions[perm.key]);
+                      : perm.key === 'canManageChatbotApi'
+                        ? canUserManageChatbotApi(formPermissions, formRole)
+                        : Boolean(formPermissions[perm.key]);
                   return (
                     <label
                       key={perm.key}
@@ -1817,6 +1827,11 @@ export const SetingView: React.FC = () => {
                       label: 'Tombol Simulasi Harga (Product View)',
                       isWrite: false,
                     },
+                    {
+                      key: 'canManageChatbotApi' as const,
+                      label: 'Koneksi & API Chatbot CS (Webhook & Token)',
+                      isWrite: false,
+                    },
                   ]
                 ).map((perm) => {
                   const lockedByViewOnly =
@@ -1824,7 +1839,9 @@ export const SetingView: React.FC = () => {
                   const isChecked =
                     perm.key === 'canProductViewPriceSim'
                       ? canUserProductViewPriceSim(rolePermissionsInput)
-                      : Boolean(rolePermissionsInput[perm.key]);
+                      : perm.key === 'canManageChatbotApi'
+                        ? canUserManageChatbotApi(rolePermissionsInput, editingRole?.id)
+                        : Boolean(rolePermissionsInput[perm.key]);
                   return (
                     <label
                       key={perm.key}

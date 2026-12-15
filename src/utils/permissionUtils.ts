@@ -64,3 +64,19 @@ export function canUserProductViewPriceSim(
   }
   return Boolean(permissions.canManageUsers || permissions.canEditMaster);
 }
+
+/**
+ * Hak akses melihat & mengelola panel Koneksi & API (Webhook URL, Phone Number ID, API Token)
+ * di Customer Service > Setting.
+ * Default: hanya aktif untuk super_admin atau user dengan izin Kelola User, sehingga Admin CS tidak melihatnya
+ * kecuali diaktifkan secara eksplisit di Seting Hak Akses User.
+ */
+export function canUserManageChatbotApi(
+  permissions?: Partial<UserPermissions> | null,
+  role?: string | null
+): boolean {
+  if (permissions && typeof permissions.canManageChatbotApi === 'boolean') {
+    return permissions.canManageChatbotApi;
+  }
+  return Boolean(role === 'super_admin' || permissions?.canManageUsers);
+}

@@ -194,6 +194,8 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
     typeof p.canProductViewPriceSim === 'boolean'
       ? p.canProductViewPriceSim
       : canManageUsers || canEditMaster;
+  const canManageChatbotApi =
+    typeof p.canManageChatbotApi === 'boolean' ? p.canManageChatbotApi : canManageUsers;
   const hasAnyWrite = canImport || canEditMaster || canClearData || canManageUsers;
   const accessMode = explicitViewOnly || !hasAnyWrite ? 'view_only' : 'edit';
   return {
@@ -211,6 +213,7 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
     canClearData,
     canManageUsers,
     canProductViewPriceSim,
+    canManageChatbotApi,
   };
 }
 

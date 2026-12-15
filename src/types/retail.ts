@@ -278,6 +278,8 @@ export interface UserPermissions {
   canManageUsers: boolean;
   /** Hak akses membuka tombol & panel Simulasi Harga di menu Merchandising > Inventory & Stock > Product View */
   canProductViewPriceSim?: boolean;
+  /** Hak akses melihat & mengubah panel Koneksi & AI (Webhook, Phone Number ID, API Token) di Customer Service > Setting */
+  canManageChatbotApi?: boolean;
 }
 
 export interface RoleTemplate {

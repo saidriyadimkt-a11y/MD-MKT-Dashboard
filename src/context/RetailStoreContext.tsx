@@ -884,6 +884,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       typeof safe.canProductViewPriceSim === 'boolean'
         ? safe.canProductViewPriceSim
         : canManageUsers || canEditMaster;
+    const canManageChatbotApi =
+      typeof safe.canManageChatbotApi === 'boolean' ? safe.canManageChatbotApi : canManageUsers;
     const accessMode = resolveUserAccessMode({
       accessMode: safe.accessMode,
       canImport,
@@ -902,6 +904,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       canClearData,
       canManageUsers,
       canProductViewPriceSim,
+      canManageChatbotApi,
     };
   };
 

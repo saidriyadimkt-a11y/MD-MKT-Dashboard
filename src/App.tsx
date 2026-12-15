@@ -460,8 +460,16 @@ const DashboardShell: React.FC = () => {
     }
   };
 
+  const isFullBleedChat = Boolean(
+    activeModule && activeNode && !activeNode.targetMenu && activeNode.chatbotChannel
+  );
+
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF6EF] dark:bg-[#0B1021] text-slate-900 dark:text-slate-100">
+    <div
+      className={`${
+        isFullBleedChat ? 'h-screen overflow-hidden' : 'min-h-screen'
+      } flex flex-col bg-[#FAF6EF] dark:bg-[#0B1021] text-slate-900 dark:text-slate-100`}
+    >
       <TopBar
         onToggleSidebar={handleToggleSidebar}
         sidebarVisible={desktopSidebarOpen}
@@ -473,13 +481,19 @@ const DashboardShell: React.FC = () => {
           {renderActiveView()}
         </main>
       ) : (
-        <div className="flex-1 flex min-w-0">
+        <div className={`flex-1 flex min-w-0 ${isFullBleedChat ? 'min-h-0 overflow-hidden' : ''}`}>
           <Sidebar
             desktopOpen={desktopSidebarOpen}
             mobileOpen={mobileMenuOpen}
             onCloseMobile={() => setMobileMenuOpen(false)}
           />
-          <main className="erp-workspace flex-1 min-w-0 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto print-full bg-[#FAF6EF] dark:bg-[#0B1021]">
+          <main
+            className={
+              isFullBleedChat
+                ? 'erp-workspace flex-1 min-w-0 min-h-0 flex flex-col p-0 w-full print-full bg-[#FAF6EF] dark:bg-[#0B1021] overflow-hidden'
+                : 'erp-workspace flex-1 min-w-0 p-4 sm:p-6 lg:p-7 max-w-[1440px] w-full mx-auto print-full bg-[#FAF6EF] dark:bg-[#0B1021]'
+            }
+          >
             <Suspense
               fallback={
                 <WorkspaceSuspenseFallback variant={suspenseVariant} label={suspenseLabel} />
