@@ -609,7 +609,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                         rowSpan={2}
                         onClick={() => onSort('label')}
                         title={`Urutkan ${activeColTitle}`}
-                        className="py-2.5 px-3 text-center sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap min-w-[230px] hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
+                        className="py-2.5 px-3 text-center sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap w-[260px] min-w-[260px] max-w-[260px] hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
                       >
                         <div className="inline-flex items-center justify-center gap-1.5 uppercase">
                           <span>{activeColTitle}</span>
@@ -633,7 +633,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                         rowSpan={2}
                         onClick={() => onSort('contNs')}
                         title="Urutkan berdasarkan %Cont NS"
-                        className="py-2.5 px-2.5 text-center bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
+                        className="py-2.5 px-2.5 text-center sticky left-[260px] z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap w-[92px] min-w-[92px] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)] hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
                       >
                         <span className="inline-flex items-center justify-center gap-1">
                           %Cont NS
@@ -755,7 +755,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                           <td
                             title={row.label}
                             style={{ paddingLeft: `${12 + item.depth * 18}px` }}
-                            className={`py-2.5 pr-3 sticky left-0 z-10 border-b border-r border-slate-100 dark:border-slate-800 whitespace-nowrap max-w-[300px] transition-colors ${stickyBgClass} ${
+                            className={`py-2.5 pr-3 sticky left-0 z-10 border-b border-r border-slate-100 dark:border-slate-800 whitespace-nowrap w-[260px] min-w-[260px] max-w-[260px] transition-colors ${stickyBgClass} ${
                               isChild
                                 ? 'font-medium text-slate-700 dark:text-slate-200'
                                 : 'font-semibold text-slate-800 dark:text-slate-100'
@@ -798,7 +798,9 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                               </span>
                             </div>
                           </td>
-                          <td className="py-2.5 px-2.5 text-right border-b border-r border-slate-100 dark:border-slate-800">
+                          <td
+                            className={`py-2.5 px-2.5 text-right sticky left-[260px] z-10 w-[92px] min-w-[92px] whitespace-nowrap border-b border-r border-slate-100 dark:border-slate-800 transition-colors shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)] ${stickyBgClass}`}
+                          >
                             {renderPercentCell(row.contNs, 2)}
                           </td>
 
@@ -883,10 +885,10 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                   </tbody>
                   <tfoot className="sticky bottom-0 z-20">
                     <tr className="bg-slate-100 dark:bg-slate-800 font-bold text-slate-900 dark:text-white">
-                      <td className="py-3 px-3 sticky left-0 z-30 bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 whitespace-nowrap">
+                      <td className="py-3 px-3 sticky left-0 z-30 w-[260px] min-w-[260px] max-w-[260px] bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 whitespace-nowrap">
                         Grand Total
                       </td>
-                      <td className="py-3 px-2.5 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600">
+                      <td className="py-3 px-2.5 text-right sticky left-[260px] z-30 w-[92px] min-w-[92px] whitespace-nowrap bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                         {renderPercentCell(grandTotal.contNs, 2, true)}
                       </td>
 
