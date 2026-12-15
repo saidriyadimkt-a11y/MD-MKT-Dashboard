@@ -19,6 +19,17 @@ function Write-Step($num, $text) {
     Write-Host "============================================================" -ForegroundColor DarkCyan
 }
 
+function Get-OrderedGitHubAppDirs {
+    $ghDesktopRoot = Join-Path $env:LOCALAPPDATA 'GitHubDesktop'
+    if (-not (Test-Path $ghDesktopRoot)) { return @() }
+    return @(Get-ChildItem -Path $ghDesktopRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
+        Sort-Object {
+            $vStr = $_.Name -replace '^app-', ''
+            $v = $null
+            if ([version]::TryParse($vStr, [ref]$v)) { $v } else { [version]'0.0.0' }
+        } -Descending)
+}
+
 function Find-GitExe {
     $cmd = Get-Command git -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
@@ -31,37 +42,43 @@ function Find-GitExe {
         if (Test-Path $p) { return $p }
     }
 
-    $ghDesktopRoot = Join-Path $env:LOCALAPPDATA 'GitHubDesktop'
-    if (Test-Path $ghDesktopRoot) {
-        $found = Get-ChildItem -Path $ghDesktopRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending |
-            ForEach-Object { Join-Path $_.FullName 'resources\app\git\cmd\git.exe' } |
-            Where-Object { Test-Path $_ } |
-            Select-Object -First 1
-        if ($found) { return $found }
+    foreach ($dir in (Get-OrderedGitHubAppDirs)) {
+        $candidate = Join-Path $dir.FullName 'resources\app\git\cmd\git.exe'
+        if (Test-Path $candidate) { return $candidate }
     }
 
     return $null
 }
 
 function Open-GitHubDesktop {
-    $candidates = @(
-        (Join-Path $env:LOCALAPPDATA 'GitHubDesktop\GitHubDesktop.exe')
-    )
-    $ghDesktopRoot = Join-Path $env:LOCALAPPDATA 'GitHubDesktop'
-    if (Test-Path $ghDesktopRoot) {
-        $appExe = Get-ChildItem -Path $ghDesktopRoot -Directory -Filter 'app-*' -ErrorAction SilentlyContinue |
-            Sort-Object Name -Descending |
-            ForEach-Object { Join-Path $_.FullName 'GitHubDesktop.exe' } |
-            Where-Object { Test-Path $_ } |
-            Select-Object -First 1
-        if ($appExe) { $candidates += $appExe }
+    $candidates = @()
+
+    # Prioritize verified complete app-* installations (skip broken/partial Squirrel updates)
+    foreach ($dir in (Get-OrderedGitHubAppDirs)) {
+        $exePath = Join-Path $dir.FullName 'GitHubDesktop.exe'
+        $localesDir = Join-Path $dir.FullName 'locales'
+        $pakFile = Join-Path $dir.FullName 'chrome_100_percent.pak'
+        if ((Test-Path $exePath) -and (Test-Path $localesDir) -and (Test-Path $pakFile)) {
+            $candidates += $exePath
+        }
+    }
+
+    # Fallback to Squirrel root launcher only if no verified app-* folder was found
+    $rootStub = Join-Path $env:LOCALAPPDATA 'GitHubDesktop\GitHubDesktop.exe'
+    if (Test-Path $rootStub) {
+        $candidates += $rootStub
     }
 
     foreach ($exe in $candidates) {
-        if ($exe -and (Test-Path $exe)) {
-            Start-Process -FilePath $exe
-            return $true
+        try {
+            $proc = Start-Process -FilePath $exe -PassThru
+            Start-Sleep -Milliseconds 1500
+            $alive = Get-Process -Name 'GitHubDesktop' -ErrorAction SilentlyContinue
+            if ($alive -or ($proc -and -not $proc.HasExited)) {
+                return $true
+            }
+        } catch {
+            continue
         }
     }
     return $false
