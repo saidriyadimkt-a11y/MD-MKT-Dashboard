@@ -39,7 +39,10 @@ import {
   UserPermissions,
   UserRole,
 } from '../../types/retail';
-import { resolveUserAccessMode } from '../../utils/permissionUtils';
+import {
+  canUserProductViewPriceSim,
+  resolveUserAccessMode,
+} from '../../utils/permissionUtils';
 import {
   MenuPermissionTree,
   summarizeNavPermissions,
@@ -63,6 +66,7 @@ const DEFAULT_NEW_PERMISSIONS: UserPermissions = {
   canEditMaster: false,
   canClearData: false,
   canManageUsers: false,
+  canProductViewPriceSim: false,
 };
 
 function applyAccessModeToPermissions(
@@ -89,7 +93,13 @@ function applyAccessModeToPermissions(
 
 function toggleFeaturePermission(
   prev: UserPermissions,
-  key: 'canExport' | 'canImport' | 'canEditMaster' | 'canClearData' | 'canManageUsers',
+  key:
+    | 'canExport'
+    | 'canImport'
+    | 'canEditMaster'
+    | 'canClearData'
+    | 'canManageUsers'
+    | 'canProductViewPriceSim',
   checked: boolean
 ): UserPermissions {
   const next: UserPermissions = { ...prev, [key]: checked };
@@ -527,6 +537,7 @@ export const SetingView: React.FC = () => {
     if (p.canEditMaster) list.push('Edit');
     if (p.canClearData) list.push('Hapus Data');
     if (p.canManageUsers) list.push('Kelola User');
+    if (canUserProductViewPriceSim(p)) list.push('Simulasi Harga (PV)');
     return list.length > 0 ? list.join(' · ') : 'Hanya Lihat';
   };
 
@@ -1504,10 +1515,19 @@ export const SetingView: React.FC = () => {
                       label: 'Kelola Akun User & Master Role',
                       isWrite: true,
                     },
+                    {
+                      key: 'canProductViewPriceSim' as const,
+                      label: 'Tombol Simulasi Harga (Product View)',
+                      isWrite: false,
+                    },
                   ]
                 ).map((perm) => {
                   const lockedByViewOnly =
                     perm.isWrite && resolveUserAccessMode(formPermissions) === 'view_only';
+                  const isChecked =
+                    perm.key === 'canProductViewPriceSim'
+                      ? canUserProductViewPriceSim(formPermissions)
+                      : Boolean(formPermissions[perm.key]);
                   return (
                     <label
                       key={perm.key}
@@ -1520,7 +1540,7 @@ export const SetingView: React.FC = () => {
                       <input
                         type="checkbox"
                         disabled={lockedByViewOnly}
-                        checked={formPermissions[perm.key]}
+                        checked={isChecked}
                         onChange={(e) =>
                           setFormPermissions((prev) =>
                             toggleFeaturePermission(prev, perm.key, e.target.checked)
@@ -1792,10 +1812,19 @@ export const SetingView: React.FC = () => {
                       label: 'Kelola Akun User & Master Role',
                       isWrite: true,
                     },
+                    {
+                      key: 'canProductViewPriceSim' as const,
+                      label: 'Tombol Simulasi Harga (Product View)',
+                      isWrite: false,
+                    },
                   ]
                 ).map((perm) => {
                   const lockedByViewOnly =
                     perm.isWrite && resolveUserAccessMode(rolePermissionsInput) === 'view_only';
+                  const isChecked =
+                    perm.key === 'canProductViewPriceSim'
+                      ? canUserProductViewPriceSim(rolePermissionsInput)
+                      : Boolean(rolePermissionsInput[perm.key]);
                   return (
                     <label
                       key={perm.key}
@@ -1808,7 +1837,7 @@ export const SetingView: React.FC = () => {
                       <input
                         type="checkbox"
                         disabled={lockedByViewOnly}
-                        checked={rolePermissionsInput[perm.key]}
+                        checked={isChecked}
                         onChange={(e) =>
                           setRolePermissionsInput((prev) =>
                             toggleFeaturePermission(prev, perm.key, e.target.checked)

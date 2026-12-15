@@ -276,6 +276,8 @@ export interface UserPermissions {
   canEditMaster: boolean;
   canClearData: boolean;
   canManageUsers: boolean;
+  /** Hak akses membuka tombol & panel Simulasi Harga di menu Merchandising > Inventory & Stock > Product View */
+  canProductViewPriceSim?: boolean;
 }
 
 export interface RoleTemplate {

@@ -15,6 +15,7 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { useMasterCache } from '../../context/MasterCacheContext';
 import { normalizeItemCodeLoose } from '../../utils/gmMetrics';
+import { canUserProductViewPriceSim } from '../../utils/permissionUtils';
 import { canonicalizeSiteName, isUsahaUtamaBersaudaraAlias } from '../../utils/branchFilter';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import type { Product } from '../../types/retail';
@@ -214,10 +215,12 @@ export const ProductView: React.FC = () => {
     accessibleBranches: branches,
     dailyStockSnapshots,
     transactions,
+    currentUser,
     ensureFullProductDailyPrices,
     importMasterPrices,
     pushToast,
   } = useRetailStore();
+  const canUsePriceSim = canUserProductViewPriceSim(currentUser?.permissions);
   const { invalidateSubmenu } = useMasterCache();
 
   // Header Product Picker Dropdown State
@@ -812,26 +815,28 @@ export const ProductView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2.5">
           <TableRefreshButton size="sm" />
 
-          {/* Multi-Item Simulasi Harga Toggle Button */}
-          <button
-            type="button"
-            onClick={handleTogglePriceSim}
-            className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
-              priceSimOpen
-                ? 'bg-[#F9A602] border-[#F9A602] text-white shadow-sm'
-                : 'bg-white dark:bg-slate-900 border-[#F9A602] text-[#F9A602] dark:text-amber-300 hover:bg-amber-50/80 dark:hover:bg-amber-950/40'
-            }`}
-          >
-            <BadgeDollarSign className="w-3.5 h-3.5" />
-            <span>
-              Simulasi Harga{priceSimEntries.length > 0 ? ` (${priceSimEntries.length})` : ''}
-            </span>
-          </button>
+          {/* Multi-Item Simulasi Harga Toggle Button (Dibatasi sesuai Seting Hak Akses User) */}
+          {canUsePriceSim && (
+            <button
+              type="button"
+              onClick={handleTogglePriceSim}
+              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                priceSimOpen
+                  ? 'bg-[#F9A602] border-[#F9A602] text-white shadow-sm'
+                  : 'bg-white dark:bg-slate-900 border-[#F9A602] text-[#F9A602] dark:text-amber-300 hover:bg-amber-50/80 dark:hover:bg-amber-950/40'
+              }`}
+            >
+              <BadgeDollarSign className="w-3.5 h-3.5" />
+              <span>
+                Simulasi Harga{priceSimEntries.length > 0 ? ` (${priceSimEntries.length})` : ''}
+              </span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* TOP PANEL: TABEL SIMULASI HARGA (muncul di bagian paling atas hanya saat klik tombol Simulasi Harga) */}
-      {priceSimOpen && (
+      {canUsePriceSim && priceSimOpen && (
         <ProductViewPriceSimPanel
           products={products}
           branches={branches}

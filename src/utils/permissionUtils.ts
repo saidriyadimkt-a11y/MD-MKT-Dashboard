@@ -49,3 +49,18 @@ export function canUserImportData(
   if (!permissions || isViewOnlyPermissions(permissions)) return false;
   return Boolean(permissions.canImport);
 }
+
+/**
+ * Hak akses khusus tombol & panel Simulasi Harga pada menu Merchandising > Inventory & Stock > Product View.
+ * Jika sudah diatur eksplisit di Seting Hak Akses User, mengikuti nilai boolean tersebut;
+ * untuk akun lama sebelum opsi ini ada, fallback ke izin Edit/Admin.
+ */
+export function canUserProductViewPriceSim(
+  permissions?: Partial<UserPermissions> | null
+): boolean {
+  if (!permissions) return false;
+  if (typeof permissions.canProductViewPriceSim === 'boolean') {
+    return permissions.canProductViewPriceSim;
+  }
+  return Boolean(permissions.canManageUsers || permissions.canEditMaster);
+}

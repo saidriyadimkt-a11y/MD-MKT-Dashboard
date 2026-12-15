@@ -11,7 +11,7 @@ import {
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
-import { Branch, DisplayUnit } from '../../types/retail';
+import { Branch, DisplayUnit, ItemTarget } from '../../types/retail';
 import { addDaysUTCISO, resolveMappedLyDate } from '../../utils/hijriCalendar';
 import { computeWeightedGmPct, resolveLineNsAndGp } from '../../utils/gmMetrics';
 import {
@@ -53,6 +53,22 @@ import {
 } from '../charts/InteractiveCharts';
 import { SalesDetailReportSection } from './SalesDetailReportSection';
 import {
+  MASTER_TARGET_UPDATED_EVENT,
+  MasterTargetStoreData,
+  MasterTargetYearData,
+  MonthCode,
+  MonthlyTargetCell,
+  hydrateMasterTargetFromApi,
+  readMasterTargetStore,
+} from '../../utils/masterTargetStorage';
+import {
+  TargetAllocationItemRow,
+  TargetPlanningPeriodData,
+  combineSameAndNewStoreItems,
+  computeTargetItemDerived,
+  loadTargetPeriodData,
+} from '../../utils/promoMerchEngine';
+import {
   ReportSlide,
   ReportSlideDeck,
   SlideshowTriggerButton,
@@ -92,6 +108,34 @@ function calcAchPct(curr: number, target: number): number {
 
 function calcGmPct(gp: number, ns: number): number {
   return computeWeightedGmPct(gp, ns);
+}
+
+function normalizeStoreTargetKey(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(outlet|cabang|toko|store)\s+/i, '')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function getMasterTargetBranchCell(
+  yearData: MasterTargetYearData | undefined,
+  branch: Branch,
+  monthCode: MonthCode
+): MonthlyTargetCell | undefined {
+  if (!yearData?.branches) return undefined;
+  const direct = yearData.branches[branch.id]?.[monthCode];
+  if (direct && (direct.ns > 0 || direct.gp > 0)) return direct;
+  const nameNorm = normalizeStoreTargetKey(branch.name);
+  const codeNorm = normalizeStoreTargetKey(branch.code ?? '');
+  for (const key of Object.keys(yearData.branches)) {
+    const kNorm = normalizeStoreTargetKey(key);
+    if (kNorm && (kNorm === nameNorm || (codeNorm && kNorm === codeNorm))) {
+      const cell = yearData.branches[key]?.[monthCode];
+      if (cell && (cell.ns > 0 || cell.gp > 0)) return cell;
+    }
+  }
+  return undefined;
 }
 
 function shiftMonthISO(baseISO: string, deltaMonths: number): string {
@@ -216,12 +260,37 @@ export const SalesPerformView: React.FC = () => {
   const [overallChartMode, setOverallChartMode] = useState<'annual' | 'period'>('annual');
   const [chartGranularity, setChartGranularity] = useState<'auto' | 'daily' | 'monthly'>('auto');
   const [refreshTick, setRefreshTick] = useState(0);
+  const [masterTargetStore, setMasterTargetStore] = useState<MasterTargetStoreData>(() =>
+    readMasterTargetStore('store')
+  );
+  const [postedTargetPeriodData, setPostedTargetPeriodData] =
+    useState<TargetPlanningPeriodData | null>(null);
+  const [crossSyncTick, setCrossSyncTick] = useState(0);
 
   useEffect(() => {
     const onGlobalRefresh = () => setRefreshTick((t) => t + 1);
+    const onCrossModuleSync = () => setCrossSyncTick((t) => t + 1);
     window.addEventListener('mdmkt:global-refresh', onGlobalRefresh);
-    return () => window.removeEventListener('mdmkt:global-refresh', onGlobalRefresh);
+    window.addEventListener('mdmkt:cross-module-sync', onCrossModuleSync);
+    return () => {
+      window.removeEventListener('mdmkt:global-refresh', onGlobalRefresh);
+      window.removeEventListener('mdmkt:cross-module-sync', onCrossModuleSync);
+    };
   }, []);
+
+  useEffect(() => {
+    setMasterTargetStore(readMasterTargetStore('store'));
+    void hydrateMasterTargetFromApi('store').then(() => {
+      setMasterTargetStore(readMasterTargetStore('store'));
+    });
+    const onMasterTargetUpdated = (ev: Event) => {
+      const detailChannel = (ev as CustomEvent<{ channel?: string }>)?.detail?.channel;
+      if (detailChannel && detailChannel !== 'store') return;
+      setMasterTargetStore(readMasterTargetStore('store'));
+    };
+    window.addEventListener(MASTER_TARGET_UPDATED_EVENT, onMasterTargetUpdated);
+    return () => window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, onMasterTargetUpdated);
+  }, [refreshVersion, refreshTick]);
 
   const [detailGroupBy, setDetailGroupBy] = useState<HierarchyLevel>('subdept');
   const [detailSelectedLabels, setDetailSelectedLabels] = useState<string[] | null>(null);
@@ -458,6 +527,29 @@ export const SalesPerformView: React.FC = () => {
     calendarComparisonMode,
     hijriCalendarMap,
   ]);
+
+  // Load posted Target Simulation (per item/cat/dept) for the active YYYY-MM period
+  useEffect(() => {
+    let cancelled = false;
+    const pk = activePeriod.currMonthKey;
+    void loadTargetPeriodData(pk, 'store').then((loaded) => {
+      if (cancelled) return;
+      if (
+        loaded &&
+        loaded.periodKey === pk &&
+        (Boolean(loaded.postedAtISO) ||
+          loaded.sameStore.items.length > 0 ||
+          loaded.newStore.items.length > 0)
+      ) {
+        setPostedTargetPeriodData(loaded);
+      } else {
+        setPostedTargetPeriodData(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePeriod.currMonthKey, refreshVersion, refreshTick, crossSyncTick]);
 
   // Ensure CM, LM, LY1, LY2 item-level transactions are loaded from PostgreSQL when hydrated partially
   useEffect(() => {
@@ -1109,53 +1201,113 @@ export const SalesPerformView: React.FC = () => {
                   : 0;
 
       const brTarget = targetByBranch.get(branch.id);
-      const currMonthTarget = brTarget?.monthlyTargets?.[activePeriod.currMonthKey];
-      const hasMonthlyTargetForCurrMonth =
-        Boolean(currMonthTarget) && (currMonthTarget?.targetNs ?? 0) > 0;
+      const currYearMasterData = masterTargetStore.years?.[String(activePeriod.currYear)];
       const mtdDayRatio = Math.min(
         1,
         Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
       );
 
-      const mtdTargetNs = hasMonthlyTargetForCurrMonth
-        ? Math.round((currMonthTarget?.targetNs ?? 0) * mtdDayRatio)
+      // Check whether Master Target has any budget entries configured for currYear
+      const hasMasterTargetForCurrYear = Boolean(
+        currYearMasterData &&
+          (Object.values(currYearMasterData.branches ?? {}).some((mMap) =>
+            Object.values(mMap ?? {}).some((c) => (c?.ns ?? 0) > 0 || (c?.gp ?? 0) > 0)
+          ) ||
+            Object.values(currYearMasterData.sameStoreExtra ?? {}).some(
+              (c) => (c?.ns ?? 0) > 0 || (c?.gp ?? 0) > 0
+            ) ||
+            Object.values(currYearMasterData.newStoreExtra ?? {}).some(
+              (c) => (c?.ns ?? 0) > 0 || (c?.gp ?? 0) > 0
+            ))
+      );
+
+      const resolveBranchMonthTarget = (
+        month1Based: number
+      ): { ns: number; gp: number; source: 'master' | 'legacy' } | null => {
+        const mc = String(month1Based).padStart(2, '0') as MonthCode;
+        const mtCell = getMasterTargetBranchCell(currYearMasterData, branch, mc);
+        if (mtCell && (mtCell.ns > 0 || mtCell.gp > 0)) {
+          const ns = Math.max(0, Number(mtCell.ns) || 0);
+          const gp = mtCell.gp > 0 ? Number(mtCell.gp) : ns * branchGmRatio;
+          return { ns, gp, source: 'master' };
+        }
+        const mKey = `${activePeriod.currYear}-${mc}`;
+        const legacyMt = brTarget?.monthlyTargets?.[mKey];
+        if (legacyMt && (legacyMt.targetNs > 0 || legacyMt.targetGp > 0)) {
+          const ns = Math.max(0, Number(legacyMt.targetNs) || 0);
+          const gp = legacyMt.targetGp > 0 ? Number(legacyMt.targetGp) : ns * branchGmRatio;
+          return { ns, gp, source: 'legacy' };
+        }
+        return null;
+      };
+
+      const currMonthResolved = resolveBranchMonthTarget(activePeriod.currMonth);
+      const mtdTargetNs = currMonthResolved
+        ? Math.round(currMonthResolved.ns * mtdDayRatio)
         : brTarget
           ? brTarget.dailySpdTarget * activePeriod.mtdWorkingDays
           : totalItemTargetNs * 0.25 * mtdDayRatio;
-      const mtdTargetGp =
-        hasMonthlyTargetForCurrMonth && (currMonthTarget?.targetGp ?? 0) > 0
-          ? Math.round((currMonthTarget?.targetGp ?? 0) * mtdDayRatio)
-          : Math.round(mtdTargetNs * branchGmRatio);
+      const mtdTargetGp = currMonthResolved
+        ? Math.round(currMonthResolved.gp * mtdDayRatio)
+        : Math.round(mtdTargetNs * branchGmRatio);
 
-      // Compute YTD Target from explicit monthlyTargets (Jan..currMonth) when configured for currYear
-      let monthlyYtdTargetNs = 0;
-      let monthlyYtdTargetGp = 0;
-      let hasAnyMonthlyTargetInYear = false;
-      if (brTarget?.monthlyTargets) {
-        for (let m = 1; m <= activePeriod.currMonth; m++) {
-          const mKey = `${activePeriod.currYear}-${String(m).padStart(2, '0')}`;
-          const mt = brTarget.monthlyTargets[mKey];
-          if (mt && (mt.targetNs > 0 || mt.targetGp > 0)) {
-            hasAnyMonthlyTargetInYear = true;
-            const scale = m === activePeriod.currMonth ? mtdDayRatio : 1;
-            const nsPart = mt.targetNs * scale;
-            const gpPart = mt.targetGp > 0 ? mt.targetGp * scale : nsPart * branchGmRatio;
-            monthlyYtdTargetNs += nsPart;
-            monthlyYtdTargetGp += gpPart;
-          }
+      // Compute cumulative YTD Target across Jan..currMonth (full months for Jan..currMonth-1 + pro-rata MTD for currMonth)
+      let ytdAccumNs = 0;
+      let ytdAccumGp = 0;
+      let hasExplicitMasterInYtd = false;
+      let hasExplicitLegacyInYtd = false;
+      const missingMonthsInYtd: number[] = [];
+
+      for (let m = 1; m <= activePeriod.currMonth; m++) {
+        const scale = m === activePeriod.currMonth ? mtdDayRatio : 1;
+        const resolved = resolveBranchMonthTarget(m);
+        if (resolved) {
+          if (resolved.source === 'master') hasExplicitMasterInYtd = true;
+          else hasExplicitLegacyInYtd = true;
+          ytdAccumNs += resolved.ns * scale;
+          ytdAccumGp += resolved.gp * scale;
+        } else {
+          missingMonthsInYtd.push(m);
         }
       }
 
-      const ytdTargetNs = hasAnyMonthlyTargetInYear
-        ? Math.round(monthlyYtdTargetNs)
+      // If Master Target is NOT configured for this year and only partial months exist in legacy monthlyTargets
+      // (e.g. only 1 month saved), fill missing YTD months from seasonal/daily target so YTD is never collapsed to 1 month
+      if (!hasMasterTargetForCurrYear && hasExplicitLegacyInYtd && missingMonthsInYtd.length > 0) {
+        const seasonalSum = SEASONAL_MONTH_WEIGHTS.reduce((s, w) => s + w, 0) || 1;
+        for (const m of missingMonthsInYtd) {
+          const scale = m === activePeriod.currMonth ? mtdDayRatio : 1;
+          const mWeight = (SEASONAL_MONTH_WEIGHTS[m - 1] ?? 1 / 12) / seasonalSum;
+          const fallbackNs =
+            baseYtd26TargetNs > 0
+              ? baseYtd26TargetNs * mWeight * scale
+              : brTarget
+                ? brTarget.dailySpdTarget * getDaysInMonthUTC(activePeriod.currYear, m) * scale
+                : (mtdTargetNs / Math.max(0.01, mtdDayRatio)) * scale;
+          const fallbackGp =
+            baseYtd26TargetGp > 0 && baseYtd26TargetNs > 0
+              ? baseYtd26TargetGp * mWeight * scale
+              : fallbackNs * branchGmRatio;
+          ytdAccumNs += fallbackNs;
+          ytdAccumGp += fallbackGp;
+        }
+      }
+
+      const useComputedMonthlyYtd =
+        hasMasterTargetForCurrYear || hasExplicitMasterInYtd || hasExplicitLegacyInYtd;
+
+      const ytdTargetNs = useComputedMonthlyYtd
+        ? Math.round(ytdAccumNs)
         : baseYtd26TargetNs > 0
-          ? baseYtd26TargetNs * activePeriod.ytdWeightFactor
-          : (brTarget ? brTarget.dailySpdTarget * 365 : mtdTargetNs * 12) *
-            activePeriod.ytdWeightFactor;
-      const ytdTargetGp = hasAnyMonthlyTargetInYear
-        ? Math.round(monthlyYtdTargetGp)
+          ? Math.round(baseYtd26TargetNs * activePeriod.ytdWeightFactor)
+          : Math.round(
+              (brTarget ? brTarget.dailySpdTarget * 365 : mtdTargetNs * 12) *
+                activePeriod.ytdWeightFactor
+            );
+      const ytdTargetGp = useComputedMonthlyYtd
+        ? Math.round(ytdAccumGp)
         : baseYtd26TargetGp > 0
-          ? baseYtd26TargetGp * activePeriod.ytdWeightFactor
+          ? Math.round(baseYtd26TargetGp * activePeriod.ytdWeightFactor)
           : Math.round(ytdTargetNs * branchGmRatio);
 
       return {
@@ -1189,6 +1341,7 @@ export const SalesPerformView: React.FC = () => {
     loadedTxFromDateISO,
     targets,
     itemTargets,
+    masterTargetStore,
     resolveItemHierarchy,
     activePeriod,
     calendarComparisonMode,
@@ -1198,7 +1351,51 @@ export const SalesPerformView: React.FC = () => {
 
   // Top Aggregate Groups: ALL STORE, SAME STORE, NEW STORE
   const storeGroupSummaries = useMemo(() => {
-    const aggregate = (label: string, rows: StoreMtdYtdMetrics[]) => {
+    const includeScopeExtras = isAllBranchesSelected(filters.selectedBranchId);
+    const currYearMasterData = includeScopeExtras
+      ? masterTargetStore.years?.[String(activePeriod.currYear)]
+      : undefined;
+    const mtdDayRatio = Math.min(
+      1,
+      Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
+    );
+
+    const sumExtraBucket = (bucket: Record<string, MonthlyTargetCell> | undefined) => {
+      let mtdNs = 0;
+      let mtdGp = 0;
+      let ytdNs = 0;
+      let ytdGp = 0;
+      if (!bucket) return { mtdNs, mtdGp, ytdNs, ytdGp };
+      for (let m = 1; m <= activePeriod.currMonth; m++) {
+        const mc = String(m).padStart(2, '0') as MonthCode;
+        const c = bucket[mc];
+        if (!c) continue;
+        const ns = Math.max(0, Number(c.ns) || 0);
+        const gp = Number(c.gp) || 0;
+        const scale = m === activePeriod.currMonth ? mtdDayRatio : 1;
+        ytdNs += ns * scale;
+        ytdGp += gp * scale;
+        if (m === activePeriod.currMonth) {
+          mtdNs += ns * scale;
+          mtdGp += gp * scale;
+        }
+      }
+      return {
+        mtdNs: Math.round(mtdNs),
+        mtdGp: Math.round(mtdGp),
+        ytdNs: Math.round(ytdNs),
+        ytdGp: Math.round(ytdGp),
+      };
+    };
+
+    const sameExtra = sumExtraBucket(currYearMasterData?.sameStoreExtra);
+    const newExtra = sumExtraBucket(currYearMasterData?.newStoreExtra);
+
+    const aggregate = (
+      label: string,
+      rows: StoreMtdYtdMetrics[],
+      extra: { mtdNs: number; mtdGp: number; ytdNs: number; ytdGp: number }
+    ) => {
       const sum = (fn: (r: StoreMtdYtdMetrics) => number) =>
         rows.reduce((acc, r) => acc + fn(r), 0);
 
@@ -1212,28 +1409,42 @@ export const SalesPerformView: React.FC = () => {
         mtdLmGp: sum((r) => r.mtdLmGp),
         mtdCmNs: sum((r) => r.mtdCmNs),
         mtdCmGp: sum((r) => r.mtdCmGp),
-        mtdTargetNs: sum((r) => r.mtdTargetNs),
-        mtdTargetGp: sum((r) => r.mtdTargetGp),
+        mtdTargetNs: sum((r) => r.mtdTargetNs) + extra.mtdNs,
+        mtdTargetGp: sum((r) => r.mtdTargetGp) + extra.mtdGp,
         ytdPrev2Ns: sum((r) => r.ytdPrev2Ns),
         ytdPrev2Gp: sum((r) => r.ytdPrev2Gp),
         ytdPrev1Ns: sum((r) => r.ytdPrev1Ns),
         ytdPrev1Gp: sum((r) => r.ytdPrev1Gp),
         ytdCurrNs: sum((r) => r.ytdCurrNs),
         ytdCurrGp: sum((r) => r.ytdCurrGp),
-        ytdTargetNs: sum((r) => r.ytdTargetNs),
-        ytdTargetGp: sum((r) => r.ytdTargetGp),
+        ytdTargetNs: sum((r) => r.ytdTargetNs) + extra.ytdNs,
+        ytdTargetGp: sum((r) => r.ytdTargetGp) + extra.ytdGp,
       };
     };
 
     const sameRows = storeMtdYtdRows.filter((r) => r.branch.storeType === 'Same Store');
     const newRows = storeMtdYtdRows.filter((r) => r.branch.storeType === 'New Store');
+    const allExtra = {
+      mtdNs: sameExtra.mtdNs + newExtra.mtdNs,
+      mtdGp: sameExtra.mtdGp + newExtra.mtdGp,
+      ytdNs: sameExtra.ytdNs + newExtra.ytdNs,
+      ytdGp: sameExtra.ytdGp + newExtra.ytdGp,
+    };
 
     return [
-      aggregate('ALL STORE', storeMtdYtdRows),
-      aggregate('SAME STORE', sameRows),
-      aggregate('NEW STORE', newRows),
+      aggregate('ALL STORE', storeMtdYtdRows, allExtra),
+      aggregate('SAME STORE', sameRows, sameExtra),
+      aggregate('NEW STORE', newRows, newExtra),
     ];
-  }, [storeMtdYtdRows]);
+  }, [
+    storeMtdYtdRows,
+    filters.selectedBranchId,
+    masterTargetStore,
+    activePeriod.currYear,
+    activePeriod.currMonth,
+    activePeriod.mtdWorkingDays,
+    activePeriod.daysInCurrMonth,
+  ]);
 
   // 12-Month Jan-Dec Comparison Series (Prev Year vs Curr Year) across active branch scope
   // Uses a single deduplicated ledger per (branchId, dateISO) so no record or date is ever double-counted,
@@ -1528,12 +1739,127 @@ export const SalesPerformView: React.FC = () => {
 
   const allStoreSummary = storeGroupSummaries[0];
 
+  // Resolve authoritative per-item targets for Detail Sales from Posted Target Simulation for activePeriod.currMonthKey
+  const effectiveDetailItemTargets = useMemo<{
+    items: ItemTarget[];
+    hints: Record<
+      string,
+      {
+        itemName?: string;
+        dept?: string;
+        subdept?: string;
+        category?: string;
+        subcategory?: string;
+      }
+    >;
+    isAuthoritative: boolean;
+  }>(() => {
+    const pk = activePeriod.currMonthKey;
+    if (
+      postedTargetPeriodData &&
+      postedTargetPeriodData.periodKey === pk &&
+      Boolean(postedTargetPeriodData.postedAtISO)
+    ) {
+      const hasSameItems = postedTargetPeriodData.sameStore.items.length > 0;
+      const hasNewItems = postedTargetPeriodData.newStore.items.length > 0;
+      const allSelectedSame =
+        !isAllBranchesSelected(filters.selectedBranchId) &&
+        scopedBranches.length > 0 &&
+        scopedBranches.every((b) => b.storeType !== 'New Store');
+      const allSelectedNew =
+        !isAllBranchesSelected(filters.selectedBranchId) &&
+        scopedBranches.length > 0 &&
+        scopedBranches.every((b) => b.storeType === 'New Store');
+
+      let sourceRows: TargetAllocationItemRow[] = [];
+      if (allSelectedSame && hasSameItems) {
+        sourceRows = postedTargetPeriodData.sameStore.items;
+      } else if (allSelectedNew && hasNewItems) {
+        sourceRows = postedTargetPeriodData.newStore.items;
+      } else if (postedTargetPeriodData.postedScope === 'same-store' && hasSameItems) {
+        sourceRows = postedTargetPeriodData.sameStore.items;
+      } else if (postedTargetPeriodData.postedScope === 'new-store' && hasNewItems) {
+        sourceRows = postedTargetPeriodData.newStore.items;
+      } else {
+        sourceRows = combineSameAndNewStoreItems(
+          postedTargetPeriodData.sameStore.items,
+          postedTargetPeriodData.newStore.items
+        );
+      }
+
+      if (sourceRows.length > 0) {
+        const basis = postedTargetPeriodData.postedSummary?.postedNsBasis ?? 'dpp';
+        const items: ItemTarget[] = [];
+        const hints: Record<
+          string,
+          {
+            itemName?: string;
+            dept?: string;
+            subdept?: string;
+            category?: string;
+            subcategory?: string;
+          }
+        > = {};
+
+        for (let i = 0; i < sourceRows.length; i++) {
+          const row = sourceRows[i];
+          const derived = computeTargetItemDerived(row);
+          const itemNs = Math.round(basis === 'inc-ppn' ? derived.targetNs : derived.targetDpp);
+          const itemGp = Math.round(derived.targetGp);
+          if (itemNs <= 0 && itemGp === 0 && derived.targetQty <= 0) continue;
+          items.push({
+            id: `sim-post-${pk}-${row.itemCode}`,
+            itemCode: row.itemCode,
+            branchId: 'all',
+            targetNs: itemNs,
+            targetGp: itemGp,
+            targetGmPct: Number(derived.actualTargetGmPct.toFixed(2)),
+          });
+          hints[row.itemCode] = {
+            itemName: row.itemName,
+            dept: row.dept,
+            subdept: row.subdept,
+            category: row.category,
+            subcategory: row.subcategory,
+          };
+        }
+
+        if (items.length > 0) {
+          return { items, hints, isAuthoritative: true };
+        }
+      }
+    }
+
+    // Fallback 1: itemTargets in store explicitly posted for this YYYY-MM period
+    const periodPrefix = `sim-post-${pk}-`;
+    const matchedPosted = itemTargets.filter((it) => it.id.startsWith(periodPrefix));
+    if (matchedPosted.length > 0) {
+      return { items: matchedPosted, hints: {}, isAuthoritative: true };
+    }
+
+    // Fallback 2: non-sim-post manual itemTargets (avoid leaking another month's sim-post targets)
+    const nonSimPost = itemTargets.filter((it) => !it.id.startsWith('sim-post-'));
+    return {
+      items: nonSimPost,
+      hints: {},
+      isAuthoritative: false,
+    };
+  }, [
+    postedTargetPeriodData,
+    activePeriod.currMonthKey,
+    filters.selectedBranchId,
+    scopedBranches,
+    itemTargets,
+  ]);
+
   const detailSalesData = useMemo(
     () =>
       computeDetailSalesData({
         products,
         transactions,
-        itemTargets,
+        itemTargets: effectiveDetailItemTargets.items,
+        postedTargetHints: effectiveDetailItemTargets.hints,
+        hasAuthoritativeItemTargets: effectiveDetailItemTargets.isAuthoritative,
         branches: scopedBranches,
         totalBranchCount: branches.length,
         selectedBranchId: filters.selectedBranchId,
@@ -1577,7 +1903,7 @@ export const SalesPerformView: React.FC = () => {
     [
       products,
       transactions,
-      itemTargets,
+      effectiveDetailItemTargets,
       scopedBranches,
       branches.length,
       filters.selectedBranchId,

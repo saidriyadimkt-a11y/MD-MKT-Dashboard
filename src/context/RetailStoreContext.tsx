@@ -880,6 +880,10 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const canEditMaster = explicitViewOnly ? false : Boolean(safe.canEditMaster);
     const canClearData = explicitViewOnly ? false : Boolean(safe.canClearData);
     const canManageUsers = explicitViewOnly ? false : Boolean(safe.canManageUsers);
+    const canProductViewPriceSim =
+      typeof safe.canProductViewPriceSim === 'boolean'
+        ? safe.canProductViewPriceSim
+        : canManageUsers || canEditMaster;
     const accessMode = resolveUserAccessMode({
       accessMode: safe.accessMode,
       canImport,
@@ -897,6 +901,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       canEditMaster,
       canClearData,
       canManageUsers,
+      canProductViewPriceSim,
     };
   };
 

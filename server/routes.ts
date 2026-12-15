@@ -190,6 +190,10 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
   const canEditMaster = explicitViewOnly ? false : Boolean(p.canEditMaster);
   const canClearData = explicitViewOnly ? false : Boolean(p.canClearData);
   const canManageUsers = explicitViewOnly ? false : Boolean(p.canManageUsers);
+  const canProductViewPriceSim =
+    typeof p.canProductViewPriceSim === 'boolean'
+      ? p.canProductViewPriceSim
+      : canManageUsers || canEditMaster;
   const hasAnyWrite = canImport || canEditMaster || canClearData || canManageUsers;
   const accessMode = explicitViewOnly || !hasAnyWrite ? 'view_only' : 'edit';
   return {
@@ -206,6 +210,7 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
     canEditMaster,
     canClearData,
     canManageUsers,
+    canProductViewPriceSim,
   };
 }
 

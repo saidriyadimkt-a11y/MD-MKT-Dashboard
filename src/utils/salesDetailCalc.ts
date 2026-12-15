@@ -92,6 +92,17 @@ export interface ComputeDetailSalesParams {
   products: Product[];
   transactions: Transaction[];
   itemTargets: ItemTarget[];
+  postedTargetHints?: Record<
+    string,
+    {
+      itemName?: string;
+      dept?: string;
+      subdept?: string;
+      category?: string;
+      subcategory?: string;
+    }
+  >;
+  hasAuthoritativeItemTargets?: boolean;
   branches: Branch[];
   totalBranchCount?: number;
   selectedBranchId: string;
@@ -224,6 +235,8 @@ export function computeDetailSalesData(
     products,
     transactions,
     itemTargets,
+    postedTargetHints,
+    hasAuthoritativeItemTargets = false,
     branches,
     totalBranchCount,
     selectedBranchId,
@@ -459,7 +472,65 @@ export function computeDetailSalesData(
     } else if (tgt.branchId !== 'all' && !branchIdSet.has(tgt.branchId)) {
       return;
     }
-    const h = resolveItemHierarchy(tgt.itemCode);
+    const hint = postedTargetHints?.[tgt.itemCode];
+    const resolvedH = resolveItemHierarchy(
+      tgt.itemCode,
+      hint?.itemName,
+      undefined,
+      hint
+        ? {
+            dept: hint.dept,
+            subdept: hint.subdept,
+            category: hint.category,
+            subcategory: hint.subcategory,
+          }
+        : undefined
+    );
+    const h = {
+      ...resolvedH,
+      name:
+        resolvedH.name && resolvedH.name !== tgt.itemCode
+          ? resolvedH.name
+          : hint?.itemName || resolvedH.name || tgt.itemCode,
+      dept:
+        resolvedH.dept && resolvedH.dept !== 'LAINNYA'
+          ? resolvedH.dept
+          : hint?.dept || resolvedH.dept || 'LAINNYA',
+      subdept:
+        resolvedH.subdept && resolvedH.subdept !== 'LAINNYA'
+          ? resolvedH.subdept
+          : hint?.subdept || resolvedH.subdept || 'LAINNYA',
+      category:
+        resolvedH.category && resolvedH.category !== 'LAINNYA'
+          ? resolvedH.category
+          : hint?.category || resolvedH.category || 'LAINNYA',
+      subcategory:
+        resolvedH.subcategory && resolvedH.subcategory !== 'LAINNYA'
+          ? resolvedH.subcategory
+          : hint?.subcategory || resolvedH.subcategory || 'LAINNYA',
+    };
+
+    const hKey = `${h.dept}::${h.subdept}::${h.category}::${h.subcategory}`;
+    if (!hierarchyUniverse.has(hKey)) {
+      hierarchyUniverse.set(hKey, {
+        dept: h.dept,
+        subdept: h.subdept,
+        category: h.category,
+        subcategory: h.subcategory,
+      });
+    }
+    const itemLabel = resolveDetailItemLabel(h);
+    const itemUKey = `${hKey}::${itemLabel}`;
+    if (!activeItemUniverse.has(itemUKey)) {
+      activeItemUniverse.set(itemUKey, {
+        dept: h.dept,
+        subdept: h.subdept,
+        category: h.category,
+        subcategory: h.subcategory,
+        item: itemLabel,
+      });
+    }
+
     const groupKey = resolveGroupKey(h, groupBy);
     const curr = rawTargetAcc.get(groupKey) ?? { ns: 0, gp: 0 };
     const factor = (tgt.branchId === 'all' ? branchScale : 1) * clampedDayScale;
@@ -524,6 +595,32 @@ export function computeDetailSalesData(
       }
     });
   }
+
+  // Ensure every group/item present in posted itemTargets is included in rawAggMap & filteredGroupKeys
+  // even when it has zero transactions in the current period or was matched via postedTargetHints
+  rawTargetAcc.forEach((tgtVal, gKey) => {
+    if (tgtVal.ns <= 0 && tgtVal.gp === 0) return;
+    if (!rawAggMap.has(gKey)) {
+      rawAggMap.set(gKey, emptyRawEntry());
+    }
+  });
+  leafMap.forEach((leaf) => {
+    if (leaf.rawTrgtNs <= 0 && leaf.rawTrgtGp === 0) return;
+    const gKey = resolveGroupKey(
+      {
+        dept: leaf.dept,
+        subdept: leaf.subdept,
+        category: leaf.category,
+        subcategory: leaf.subcategory,
+        name: leaf.item,
+      },
+      groupBy
+    );
+    if (!rawAggMap.has(gKey)) {
+      rawAggMap.set(gKey, emptyRawEntry());
+    }
+    filteredGroupKeys.add(gKey);
+  });
 
   inScopeTx.forEach((tx) => {
     const inCm = isInCmRange(tx.dateISO);
@@ -673,6 +770,8 @@ export function computeDetailSalesData(
   });
 
   // Second pass: reconcile LM, LY1 (2025), LY2 (2024) & Base Target
+  // When authoritative posted item targets exist for this period, never fabricate 1.15x actual targets for untargeted rows
+  const useStrictPostedItemTargets = hasAuthoritativeItemTargets && unfilteredRawTrgtNs > 0;
   let totalRecNsLm = 0;
   let unfilteredBaseTrgtNs = 0;
   let unfilteredBaseTrgtGp = 0;
@@ -722,7 +821,12 @@ export function computeDetailSalesData(
     rec.nsLy2 = ly2.ns;
     rec.gpLy2 = ly2.gp;
 
-    const baseTgt = rawTargetAcc.get(key) ?? { ns: rec.nsCm * 1.15, gp: rec.gpCm * 1.15 };
+    const rawEntry = rawTargetAcc.get(key);
+    const baseTgt = rawEntry
+      ? rawEntry
+      : useStrictPostedItemTargets
+        ? { ns: 0, gp: 0 }
+        : { ns: rec.nsCm * 1.15, gp: rec.gpCm * 1.15 };
     rec.nsTrgt = baseTgt.ns;
     rec.gpTrgt = baseTgt.gp;
     totalRecNsLm += rec.nsLm;
@@ -747,8 +851,10 @@ export function computeDetailSalesData(
 
       if (unfilteredBaseTrgtGp > 0 && authoritativeTotals.gpTrgt > 0) {
         rec.gpTrgt = rec.gpTrgt * (authoritativeTotals.gpTrgt / unfilteredBaseTrgtGp);
-      } else {
+      } else if (rec.nsTrgt > 0) {
         rec.gpTrgt = authoritativeTotals.gpTrgt * (rec.nsTrgt / authoritativeTotals.nsTrgt);
+      } else {
+        rec.gpTrgt = 0;
       }
     });
   }
@@ -1088,8 +1194,9 @@ export function computeSalesDetailChildren(params: {
     rec.nsLy2 = ly2.ns;
     rec.gpLy2 = ly2.gp;
 
-    const baseTgtNs = val.rawTrgtNs > 0 ? val.rawTrgtNs : rec.nsCm * 1.15;
-    const baseTgtGp = val.rawTrgtNs > 0 ? val.rawTrgtGp : rec.gpCm * 1.15;
+    // If any sibling child has an explicit raw target from posted targets, keep untargeted siblings at 0
+    const baseTgtNs = sumRawTrgtNs > 0 ? val.rawTrgtNs : rec.nsCm * 1.15;
+    const baseTgtGp = sumRawTrgtNs > 0 ? val.rawTrgtGp : rec.gpCm * 1.15;
     rec.nsTrgt = baseTgtNs;
     rec.gpTrgt = baseTgtGp;
     totalRecLm += rec.nsLm;
@@ -1113,8 +1220,10 @@ export function computeSalesDetailChildren(params: {
 
       if (sumBaseTrgtGp > 0 && parentRow.gpTrgt > 0) {
         rec.gpTrgt = rec.gpTrgt * (parentRow.gpTrgt / sumBaseTrgtGp);
-      } else {
+      } else if (rec.nsTrgt > 0) {
         rec.gpTrgt = parentRow.gpTrgt * (rec.nsTrgt / parentRow.nsTrgt);
+      } else {
+        rec.gpTrgt = 0;
       }
     });
   } else {
