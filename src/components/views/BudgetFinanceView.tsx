@@ -2419,8 +2419,8 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
         </div>
       )}
 
-      {/* VERSI 2: REPORT REALISASI LEVEL SPV (EXPAND/COLLAPSE: TAHUN -> BULAN -> WEEK -> NO. DOKUMEN -> DETAIL) */}
-      {activeSection === 'report' && !isFullReport && (
+      {/* LIST DETAIL PER NOMOR DOKUMEN (EXPAND/COLLAPSE: TAHUN -> BULAN -> WEEK -> NO. DOKUMEN -> DETAIL) */}
+      {activeSection === 'report' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-3 text-xs">
             <span className="font-bold text-[#5C4E0E] dark:text-white">
