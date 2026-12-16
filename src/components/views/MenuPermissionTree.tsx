@@ -7,7 +7,8 @@ import {
   getAllSelectableNavIds,
   getEffectiveAllowedNavSet,
 } from '../../data/erpNavigation';
-import { UserPermissions } from '../../types/retail';
+import { MenuActionPermission, UserPermissions } from '../../types/retail';
+import { buildInitialMenuActions } from '../../utils/permissionUtils';
 
 interface TriCheckboxProps {
   checked: boolean;
@@ -96,15 +97,93 @@ export function summarizeNavPermissions(permissions: UserPermissions): {
 
 interface MenuPermissionTreeProps {
   selectedNavIds: string[];
+  menuActions?: Record<string, MenuActionPermission>;
+  fallbackPermissions?: Partial<UserPermissions>;
   onChange: (nextNavIds: string[]) => void;
+  onChangeMenuActions?: (
+    nextMenuActions: Record<string, MenuActionPermission>,
+    nextNavIds: string[]
+  ) => void;
 }
+
+type ActionField = 'view' | 'edit' | 'delete' | 'all';
 
 export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
   selectedNavIds,
+  menuActions,
+  fallbackPermissions,
   onChange,
+  onChangeMenuActions,
 }) => {
   const allSelectableIds = useMemo(() => getAllSelectableNavIds(), []);
   const selectedSet = useMemo(() => new Set(selectedNavIds), [selectedNavIds]);
+
+  const effectiveActions = useMemo<Record<string, MenuActionPermission>>(() => {
+    const base = buildInitialMenuActions(selectedNavIds, fallbackPermissions);
+    const merged: Record<string, MenuActionPermission> = {};
+    for (const id of allSelectableIds) {
+      if (menuActions && menuActions[id]) {
+        const a = menuActions[id];
+        const view = Boolean(a.view || a.edit || a.delete);
+        merged[id] = { view, edit: view && Boolean(a.edit), delete: view && Boolean(a.delete) };
+      } else if (selectedSet.has(id) && base[id]) {
+        merged[id] = base[id];
+      } else {
+        merged[id] = { view: false, edit: false, delete: false };
+      }
+    }
+    return merged;
+  }, [allSelectableIds, selectedNavIds, selectedSet, menuActions, fallbackPermissions]);
+
+  const commitActions = (nextMap: Record<string, MenuActionPermission>) => {
+    const nextNavIds = allSelectableIds.filter((id) => Boolean(nextMap[id]?.view));
+    if (onChangeMenuActions) {
+      onChangeMenuActions(nextMap, nextNavIds);
+    } else {
+      onChange(nextNavIds);
+    }
+  };
+
+  const toggleActionForIds = (ids: string[], field: ActionField) => {
+    if (ids.length === 0) return;
+    const nextMap: Record<string, MenuActionPermission> = { ...effectiveActions };
+    if (field === 'all') {
+      const allFull = ids.every((id) => {
+        const a = nextMap[id];
+        return Boolean(a?.view && a?.edit && a?.delete);
+      });
+      for (const id of ids) {
+        nextMap[id] = allFull
+          ? { view: false, edit: false, delete: false }
+          : { view: true, edit: true, delete: true };
+      }
+    } else if (field === 'view') {
+      const allView = ids.every((id) => Boolean(nextMap[id]?.view));
+      for (const id of ids) {
+        const cur = nextMap[id] ?? { view: false, edit: false, delete: false };
+        nextMap[id] = allView
+          ? { view: false, edit: false, delete: false }
+          : { ...cur, view: true };
+      }
+    } else if (field === 'edit') {
+      const allEdit = ids.every((id) => Boolean(nextMap[id]?.edit));
+      for (const id of ids) {
+        const cur = nextMap[id] ?? { view: false, edit: false, delete: false };
+        nextMap[id] = allEdit
+          ? { ...cur, edit: false }
+          : { ...cur, view: true, edit: true };
+      }
+    } else {
+      const allDel = ids.every((id) => Boolean(nextMap[id]?.delete));
+      for (const id of ids) {
+        const cur = nextMap[id] ?? { view: false, edit: false, delete: false };
+        nextMap[id] = allDel
+          ? { ...cur, delete: false }
+          : { ...cur, view: true, delete: true };
+      }
+    }
+    commitActions(nextMap);
+  };
 
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(
     () => new Set([...ERP_MODULES.map((m) => m.id), 'sistem'])
@@ -119,23 +198,73 @@ export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
     });
   };
 
-  const toggleIdsBatch = (ids: string[]) => {
-    if (ids.length === 0) return;
-    const allChecked = ids.every((id) => selectedSet.has(id));
-    const next = new Set(selectedNavIds);
-    if (allChecked) {
-      ids.forEach((id) => next.delete(id));
-    } else {
-      ids.forEach((id) => next.add(id));
+  const getBatchStatus = (ids: string[], field: ActionField) => {
+    if (ids.length === 0) return { checked: false, indeterminate: false };
+    let count = 0;
+    for (const id of ids) {
+      const a = effectiveActions[id];
+      const ok =
+        field === 'all'
+          ? Boolean(a?.view && a?.edit && a?.delete)
+          : Boolean(a?.[field]);
+      if (ok) count++;
     }
-    onChange(Array.from(next));
+    return {
+      checked: count === ids.length,
+      indeterminate: count > 0 && count < ids.length,
+    };
   };
 
-  const toggleSingleId = (id: string) => {
-    const next = new Set(selectedNavIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    onChange(Array.from(next));
+  const renderActionColumns = (ids: string[], labelPrefix: string, isLeaf = false) => {
+    const viewSt = getBatchStatus(ids, 'view');
+    const editSt = getBatchStatus(ids, 'edit');
+    const delSt = getBatchStatus(ids, 'delete');
+    const allSt = getBatchStatus(ids, 'all');
+
+    const cols: Array<{ field: ActionField; label: string; st: { checked: boolean; indeterminate: boolean } }> = [
+      { field: 'view', label: 'View', st: viewSt },
+      { field: 'edit', label: 'Edit', st: editSt },
+      { field: 'delete', label: 'Delete', st: delSt },
+      { field: 'all', label: 'All', st: allSt },
+    ];
+
+    return (
+      <div
+        className="grid grid-cols-4 items-center w-[216px] sm:w-[232px] shrink-0 text-center"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {cols.map((col) => (
+          <label
+            key={col.field}
+            title={`${col.label} — ${labelPrefix}`}
+            className="inline-flex items-center justify-center py-0.5 cursor-pointer select-none"
+          >
+            {isLeaf ? (
+              <input
+                type="checkbox"
+                checked={col.st.checked}
+                onChange={() => toggleActionForIds(ids, col.field)}
+                aria-label={`${col.label} ${labelPrefix}`}
+                className={`w-3.5 h-3.5 rounded border-[#C9C09D] dark:border-slate-600 focus:ring-[#7A6A22] dark:focus:ring-[#F9A602] cursor-pointer ${
+                  col.field === 'delete'
+                    ? 'text-rose-600 dark:text-rose-500'
+                    : col.field === 'all'
+                      ? 'text-emerald-600 dark:text-emerald-500'
+                      : 'text-[#7A6A22] dark:text-[#F9A602]'
+                }`}
+              />
+            ) : (
+              <TriCheckbox
+                checked={col.st.checked}
+                indeterminate={col.st.indeterminate}
+                onChange={() => toggleActionForIds(ids, col.field)}
+                ariaLabel={`${col.label} semua ${labelPrefix}`}
+              />
+            )}
+          </label>
+        ))}
+      </div>
+    );
   };
 
   const allExpanded = ERP_MODULES.every((m) => expandedKeys.has(m.id)) && expandedKeys.has('sistem');
@@ -168,46 +297,40 @@ export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
                 className="rounded-xl border border-[#E8E2CC]/80 dark:border-slate-800 bg-[#FDF9EC]/45 dark:bg-slate-900/40 p-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-2 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 cursor-pointer select-none">
-                    <TriCheckbox
-                      checked={groupChecked}
-                      indeterminate={groupIndeterminate}
-                      onChange={() => toggleIdsBatch(leafIds)}
-                      ariaLabel={`Pilih semua submenu ${node.label}`}
-                    />
+                  <div className="flex items-center gap-2 min-w-0 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100">
                     <Icon className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
-                    <span>{node.label}</span>
-                  </label>
-                  <span className="font-mono-num text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400">
-                    {selectedCount}/{leafIds.length}
-                  </span>
+                    <span className="truncate">{node.label}</span>
+                    <span className="font-mono-num text-[10px] font-semibold text-[#7A6A22] dark:text-slate-400">
+                      ({selectedCount}/{leafIds.length})
+                    </span>
+                  </div>
+                  {renderActionColumns(leafIds, node.label, false)}
                 </div>
                 {renderSubTree(node.children, depth + 1)}
               </div>
             );
           }
 
-          const checked = selectedSet.has(node.id);
+          const act = effectiveActions[node.id] ?? { view: false, edit: false, delete: false };
+          const checked = act.view;
           return (
-            <label
+            <div
               key={node.id}
-              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors select-none ${
+              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs transition-colors select-none ${
                 checked
                   ? 'border-[#7A6A22]/45 bg-[#FAF5E4] text-[#5C4E0E] font-semibold dark:border-[#F9A602]/60 dark:bg-indigo-950/35 dark:text-white'
                   : 'border-[#E8E2CC]/75 bg-white text-slate-600 hover:bg-[#FDF9EC] dark:border-slate-800 dark:bg-slate-900/70 dark:text-slate-300 dark:hover:bg-slate-800/60'
               }`}
             >
-              <span className="flex items-center gap-2 min-w-0">
-                <input
-                  type="checkbox"
-                  checked={checked}
-                  onChange={() => toggleSingleId(node.id)}
-                  className="w-3.5 h-3.5 rounded border-[#C9C09D] dark:border-slate-600 text-[#7A6A22] dark:text-[#F9A602] focus:ring-[#7A6A22] dark:focus:ring-[#F9A602] shrink-0"
-                />
+              <span
+                onClick={() => toggleActionForIds([node.id], 'view')}
+                className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer"
+              >
                 <Icon className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
                 <span className="truncate">{node.label}</span>
               </span>
-            </label>
+              {renderActionColumns([node.id], node.label, true)}
+            </div>
           );
         })}
       </div>
@@ -235,12 +358,10 @@ export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
           </button>
           <button
             type="button"
-            onClick={() =>
-              onChange(allSelected ? [] : [...allSelectableIds])
-            }
+            onClick={() => toggleActionForIds(allSelectableIds, 'all')}
             className="px-2.5 py-1 rounded-lg bg-[#FAF5E4] dark:bg-indigo-950/50 border border-[#D4CCB0] dark:border-indigo-800/70 text-[#5C4E0E] dark:text-indigo-300 font-semibold hover:bg-[#DDD5B8] dark:hover:bg-indigo-950 transition-colors"
           >
-            {allSelected ? 'Batal Pilih Semua' : 'Pilih Semua Menu'}
+            {allSelected ? 'Batal Pilih Semua' : 'Pilih Semua (View/Edit/Delete)'}
           </button>
         </div>
       </div>
@@ -261,13 +382,19 @@ export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
               className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
             >
               <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#FAF5E4]/85 dark:bg-slate-800/70 border-b border-[#E8E2CC]/70 dark:border-slate-800">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <TriCheckbox
-                    checked={modChecked}
-                    indeterminate={modIndeterminate}
-                    onChange={() => toggleIdsBatch(modLeafIds)}
-                    ariaLabel={`Pilih semua sub menu di ${mod.title}`}
-                  />
+                <div className="flex items-center gap-2 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => toggleExpand(mod.id)}
+                    aria-label={isExpanded ? `Tutup detail ${mod.title}` : `Buka detail ${mod.title}`}
+                    className="p-0.5 rounded-md text-[#7A6A22] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-700 transition-colors"
+                  >
+                    {isExpanded ? (
+                      <ChevronDown className="w-4 h-4" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4" />
+                    )}
+                  </button>
                   <button
                     type="button"
                     onClick={() => toggleExpand(mod.id)}
@@ -277,30 +404,28 @@ export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
                     <span className="text-xs sm:text-sm font-bold text-[#5C4E0E] dark:text-white truncate">
                       Menu {mod.title}
                     </span>
+                    <span className="font-mono-num text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200">
+                      {selectedCount}/{modLeafIds.length}
+                    </span>
                   </button>
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="font-mono-num text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200">
-                    {selectedCount}/{modLeafIds.length} sub-menu
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => toggleExpand(mod.id)}
-                    aria-label={isExpanded ? `Tutup detail ${mod.title}` : `Buka detail ${mod.title}`}
-                    className="p-1 rounded-lg text-[#7A6A22] dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-700 transition-colors"
-                  >
-                    {isExpanded ? (
-                      <ChevronDown className="w-4 h-4" />
-                    ) : (
-                      <ChevronRight className="w-4 h-4" />
-                    )}
-                  </button>
+                  {renderActionColumns(modLeafIds, `Menu ${mod.title}`, false)}
                 </div>
               </div>
 
               {isExpanded && (
-                <div className="p-3 bg-white dark:bg-slate-900">
+                <div className="p-3 bg-white dark:bg-slate-900 space-y-2">
+                  <div className="flex items-center justify-between px-2.5 py-1 rounded-lg bg-[#FDF9EC] dark:bg-slate-800/60 border border-[#E8E2CC]/80 dark:border-slate-800 text-[10px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
+                    <span>Detail Menu</span>
+                    <div className="grid grid-cols-4 w-[216px] sm:w-[232px] shrink-0 text-center">
+                      <span>View</span>
+                      <span>Edit</span>
+                      <span>Delete</span>
+                      <span>All</span>
+                    </div>
+                  </div>
                   {renderSubTree(mod.nodes, 0)}
                 </div>
               )}
@@ -311,21 +436,19 @@ export const MenuPermissionTree: React.FC<MenuPermissionTreeProps> = ({
         {/* Sistem & Pengaturan (Seting) */}
         <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
           <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 bg-[#FAF5E4]/85 dark:bg-slate-800/70">
-            <label className="flex items-center gap-2.5 min-w-0 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={selectedSet.has('seting')}
-                onChange={() => toggleSingleId('seting')}
-                className="w-4 h-4 rounded border-[#C9C09D] dark:border-slate-600 text-[#7A6A22] dark:text-[#F9A602] focus:ring-[#7A6A22] dark:focus:ring-[#F9A602] shrink-0"
-              />
+            <div
+              onClick={() => toggleActionForIds(['seting'], 'view')}
+              className="flex items-center gap-2.5 min-w-0 cursor-pointer select-none"
+            >
               <Settings className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400 shrink-0" />
               <span className="text-xs sm:text-sm font-bold text-[#5C4E0E] dark:text-white">
                 Menu Sistem — Seting &amp; Hak Akses
               </span>
-            </label>
-            <span className="font-mono-num text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200">
-              {selectedSet.has('seting') ? '1/1 aktif' : '0/1 aktif'}
-            </span>
+              <span className="font-mono-num text-[11px] font-semibold px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200">
+                {selectedSet.has('seting') ? '1/1' : '0/1'}
+              </span>
+            </div>
+            {renderActionColumns(['seting'], 'Seting & Hak Akses', true)}
           </div>
         </div>
       </div>

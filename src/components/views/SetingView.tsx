@@ -34,12 +34,14 @@ import {
 } from '../../data/erpNavigation';
 import {
   AppUserAccount,
+  MenuActionPermission,
   RoleTemplate,
   UserAccessMode,
   UserPermissions,
   UserRole,
 } from '../../types/retail';
 import {
+  buildInitialMenuActions,
   canUserManageChatbotApi,
   canUserProductViewPriceSim,
   resolveUserAccessMode,
@@ -257,6 +259,7 @@ export const SetingView: React.FC = () => {
       ...basePerms,
       allowedMenus: deriveAllowedMenusFromNavIds(baseNavIds),
       allowedNavIds: baseNavIds,
+      menuActions: buildInitialMenuActions(baseNavIds, basePerms),
       allowedBranchIds: [...basePerms.allowedBranchIds],
     });
     setUserFormError(null);
@@ -275,6 +278,7 @@ export const SetingView: React.FC = () => {
     setFormPermissions({
       allowedMenus: [...u.permissions.allowedMenus],
       allowedNavIds: navIds,
+      menuActions: buildInitialMenuActions(navIds, u.permissions),
       allowedBranchIds: [...u.permissions.allowedBranchIds],
       accessMode: resolveUserAccessMode(u.permissions),
       canExport: u.permissions.canExport,
@@ -282,6 +286,9 @@ export const SetingView: React.FC = () => {
       canEditMaster: u.permissions.canEditMaster,
       canClearData: u.permissions.canClearData,
       canManageUsers: u.permissions.canManageUsers,
+      canProductViewPriceSim: u.permissions.canProductViewPriceSim,
+      canManageChatbotApi: u.permissions.canManageChatbotApi,
+      budgetReportScope: u.permissions.budgetReportScope,
     });
     setUserFormError(null);
     setUserModalOpen(true);
@@ -296,6 +303,7 @@ export const SetingView: React.FC = () => {
     setFormPermissions({
       allowedMenus: deriveAllowedMenusFromNavIds(navIds),
       allowedNavIds: navIds,
+      menuActions: buildInitialMenuActions(navIds, template.permissions),
       allowedBranchIds: [...template.permissions.allowedBranchIds],
       accessMode: resolveUserAccessMode(template.permissions),
       canExport: template.permissions.canExport,
@@ -303,6 +311,9 @@ export const SetingView: React.FC = () => {
       canEditMaster: template.permissions.canEditMaster,
       canClearData: template.permissions.canClearData,
       canManageUsers: template.permissions.canManageUsers,
+      canProductViewPriceSim: template.permissions.canProductViewPriceSim,
+      canManageChatbotApi: template.permissions.canManageChatbotApi,
+      budgetReportScope: template.permissions.budgetReportScope,
     });
   };
 
@@ -311,6 +322,24 @@ export const SetingView: React.FC = () => {
       ...prev,
       allowedNavIds: nextNavIds,
       allowedMenus: deriveAllowedMenusFromNavIds(nextNavIds),
+    }));
+  };
+
+  const handleUserMenuActionsChange = (
+    nextMenuActions: Record<string, MenuActionPermission>,
+    nextNavIds: string[]
+  ) => {
+    const anyEdit = Object.values(nextMenuActions).some((a) => a.edit);
+    const anyDelete = Object.values(nextMenuActions).some((a) => a.delete);
+    setFormPermissions((prev) => ({
+      ...prev,
+      menuActions: nextMenuActions,
+      allowedNavIds: nextNavIds,
+      allowedMenus: deriveAllowedMenusFromNavIds(nextNavIds),
+      accessMode: anyEdit || anyDelete ? 'edit' : prev.accessMode,
+      canEditMaster: anyEdit ? true : prev.canEditMaster,
+      canImport: anyEdit ? true : prev.canImport,
+      canClearData: anyDelete ? true : prev.canClearData,
     }));
   };
 
@@ -389,6 +418,10 @@ export const SetingView: React.FC = () => {
       ...DEFAULT_NEW_PERMISSIONS,
       allowedMenus: [...DEFAULT_NEW_PERMISSIONS.allowedMenus],
       allowedNavIds: [...(DEFAULT_NEW_PERMISSIONS.allowedNavIds ?? [])],
+      menuActions: buildInitialMenuActions(
+        DEFAULT_NEW_PERMISSIONS.allowedNavIds ?? [],
+        DEFAULT_NEW_PERMISSIONS
+      ),
       allowedBranchIds: [],
     });
     setSyncRoleToUsers(false);
@@ -404,6 +437,7 @@ export const SetingView: React.FC = () => {
     setRolePermissionsInput({
       allowedMenus: [...role.permissions.allowedMenus],
       allowedNavIds: navIds,
+      menuActions: buildInitialMenuActions(navIds, role.permissions),
       allowedBranchIds: [...role.permissions.allowedBranchIds],
       accessMode: resolveUserAccessMode(role.permissions),
       canExport: role.permissions.canExport,
@@ -411,6 +445,9 @@ export const SetingView: React.FC = () => {
       canEditMaster: role.permissions.canEditMaster,
       canClearData: role.permissions.canClearData,
       canManageUsers: role.permissions.canManageUsers,
+      canProductViewPriceSim: role.permissions.canProductViewPriceSim,
+      canManageChatbotApi: role.permissions.canManageChatbotApi,
+      budgetReportScope: role.permissions.budgetReportScope,
     });
     setSyncRoleToUsers(true);
     setRoleFormError(null);
@@ -422,6 +459,24 @@ export const SetingView: React.FC = () => {
       ...prev,
       allowedNavIds: nextNavIds,
       allowedMenus: deriveAllowedMenusFromNavIds(nextNavIds),
+    }));
+  };
+
+  const handleRoleMenuActionsChange = (
+    nextMenuActions: Record<string, MenuActionPermission>,
+    nextNavIds: string[]
+  ) => {
+    const anyEdit = Object.values(nextMenuActions).some((a) => a.edit);
+    const anyDelete = Object.values(nextMenuActions).some((a) => a.delete);
+    setRolePermissionsInput((prev) => ({
+      ...prev,
+      menuActions: nextMenuActions,
+      allowedNavIds: nextNavIds,
+      allowedMenus: deriveAllowedMenusFromNavIds(nextNavIds),
+      accessMode: anyEdit || anyDelete ? 'edit' : prev.accessMode,
+      canEditMaster: anyEdit ? true : prev.canEditMaster,
+      canImport: anyEdit ? true : prev.canImport,
+      canClearData: anyDelete ? true : prev.canClearData,
     }));
   };
 
@@ -1367,7 +1422,10 @@ export const SetingView: React.FC = () => {
             <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800">
               <MenuPermissionTree
                 selectedNavIds={formPermissions.allowedNavIds ?? []}
+                menuActions={formPermissions.menuActions}
+                fallbackPermissions={formPermissions}
                 onChange={handleUserNavIdsChange}
+                onChangeMenuActions={handleUserMenuActionsChange}
               />
             </div>
 
@@ -1693,7 +1751,10 @@ export const SetingView: React.FC = () => {
             <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800">
               <MenuPermissionTree
                 selectedNavIds={rolePermissionsInput.allowedNavIds ?? []}
+                menuActions={rolePermissionsInput.menuActions}
+                fallbackPermissions={rolePermissionsInput}
                 onChange={handleRoleNavIdsChange}
+                onChangeMenuActions={handleRoleMenuActionsChange}
               />
             </div>
 

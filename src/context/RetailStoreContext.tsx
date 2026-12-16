@@ -74,7 +74,11 @@ import {
   resolveProductDailyCost,
 } from '../utils/gmMetrics';
 import { idbDelete, idbGet, idbSet, loadDatasetFromIDBOrMigrate } from '../utils/indexedDb';
-import { isViewOnlyPermissions, resolveUserAccessMode } from '../utils/permissionUtils';
+import {
+  isViewOnlyPermissions,
+  resolveUserAccessMode,
+  withActiveMenuPermissions,
+} from '../utils/permissionUtils';
 import { syncTxAggregatedDailyPerf } from '../utils/preAggregate';
 import {
   buildCanonicalDailyPerfRecords,
@@ -886,8 +890,25 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         : canManageUsers || canEditMaster;
     const canManageChatbotApi =
       typeof safe.canManageChatbotApi === 'boolean' ? safe.canManageChatbotApi : canManageUsers;
+    const cleanMenuActions =
+      safe.menuActions && typeof safe.menuActions === 'object'
+        ? Object.fromEntries(
+            Object.entries(safe.menuActions).map(([k, v]) => {
+              const view = Boolean(v?.view || v?.edit || v?.delete);
+              return [
+                k,
+                {
+                  view,
+                  edit: view && Boolean(v?.edit),
+                  delete: view && Boolean(v?.delete),
+                },
+              ];
+            })
+          )
+        : undefined;
     const accessMode = resolveUserAccessMode({
       accessMode: safe.accessMode,
+      menuActions: cleanMenuActions,
       canImport,
       canEditMaster,
       canClearData,
@@ -896,6 +917,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return {
       allowedMenus: Array.from(new Set(cleaned)),
       ...(navIds !== undefined ? { allowedNavIds: effectiveNavIds } : {}),
+      ...(cleanMenuActions !== undefined ? { menuActions: cleanMenuActions } : {}),
       allowedBranchIds: Array.isArray(safe.allowedBranchIds) ? safe.allowedBranchIds : [],
       accessMode,
       canExport: Boolean(safe.canExport),
@@ -905,6 +927,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       canManageUsers,
       canProductViewPriceSim,
       canManageChatbotApi,
+      ...(safe.budgetReportScope ? { budgetReportScope: safe.budgetReportScope } : {}),
     };
   };
 
@@ -1025,6 +1048,17 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         }
       : null;
   }, [appUsers, authUser]);
+
+  const scopedCurrentUser = useMemo<AppUserAccount | null>(() => {
+    if (!currentUser) return null;
+    if (!activeNavId || !currentUser.permissions.menuActions?.[activeNavId]) {
+      return currentUser;
+    }
+    return {
+      ...currentUser,
+      permissions: withActiveMenuPermissions(currentUser.permissions, activeNavId),
+    };
+  }, [currentUser, activeNavId]);
 
   const pushToastRef = useRef<(title: string, type?: ToastMessage['type']) => void>(() => {});
 
@@ -7377,7 +7411,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         appUsers,
         roleTemplates,
         getRoleLabel,
-        currentUser,
+        currentUser: scopedCurrentUser,
         accessibleBranches,
         loginWithUsername,
         logoutAppUser,

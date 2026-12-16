@@ -1,4 +1,4 @@
-import type { UserAccessMode, UserPermissions } from '../types/retail';
+import type { MenuActionPermission, UserAccessMode, UserPermissions } from '../types/retail';
 
 /**
  * Determine whether a user's permissions represent 'view_only' (Hanya Lihat)
@@ -9,6 +9,10 @@ export function resolveUserAccessMode(
   permissions?: Partial<UserPermissions> | null
 ): UserAccessMode {
   if (!permissions) return 'view_only';
+  if (permissions.menuActions) {
+    const anyWrite = Object.values(permissions.menuActions).some((a) => a.edit || a.delete);
+    if (anyWrite) return 'edit';
+  }
   if (permissions.accessMode === 'view_only') return 'view_only';
   if (permissions.accessMode === 'edit') {
     // If explicitly marked 'edit' but every write capability was unchecked, treat as view_only
@@ -30,6 +34,77 @@ export function resolveUserAccessMode(
     : 'view_only';
 }
 
+export function getMenuActionPermission(
+  permissions?: Partial<UserPermissions> | null,
+  navId?: string | null
+): MenuActionPermission {
+  if (!permissions) return { view: false, edit: false, delete: false };
+  if (navId && permissions.menuActions && permissions.menuActions[navId]) {
+    const a = permissions.menuActions[navId];
+    const view = Boolean(a.view || a.edit || a.delete);
+    return {
+      view,
+      edit: view && Boolean(a.edit),
+      delete: view && Boolean(a.delete),
+    };
+  }
+  const hasView = navId
+    ? Array.isArray(permissions.allowedNavIds)
+      ? permissions.allowedNavIds.includes(navId)
+      : true
+    : true;
+  const legacyEdit =
+    permissions.accessMode !== 'view_only' && Boolean(permissions.canEditMaster || permissions.canImport);
+  const legacyDelete =
+    permissions.accessMode !== 'view_only' && Boolean(permissions.canClearData);
+  return {
+    view: hasView,
+    edit: hasView && legacyEdit,
+    delete: hasView && legacyDelete,
+  };
+}
+
+export function buildInitialMenuActions(
+  navIds: string[],
+  permissions?: Partial<UserPermissions> | null
+): Record<string, MenuActionPermission> {
+  const existing = permissions?.menuActions ?? {};
+  const out: Record<string, MenuActionPermission> = {};
+  const legacyEdit =
+    permissions?.accessMode !== 'view_only' &&
+    Boolean(permissions?.canEditMaster || permissions?.canImport);
+  const legacyDelete =
+    permissions?.accessMode !== 'view_only' && Boolean(permissions?.canClearData);
+
+  for (const id of navIds) {
+    if (existing[id]) {
+      const a = existing[id];
+      const view = Boolean(a.view || a.edit || a.delete);
+      out[id] = { view, edit: view && Boolean(a.edit), delete: view && Boolean(a.delete) };
+    } else {
+      out[id] = { view: true, edit: legacyEdit, delete: legacyDelete };
+    }
+  }
+  return out;
+}
+
+export function withActiveMenuPermissions(
+  permissions: UserPermissions,
+  activeNavId?: string | null
+): UserPermissions {
+  if (!activeNavId || !permissions.menuActions || !permissions.menuActions[activeNavId]) {
+    return permissions;
+  }
+  const act = getMenuActionPermission(permissions, activeNavId);
+  return {
+    ...permissions,
+    accessMode: act.edit || act.delete ? 'edit' : 'view_only',
+    canEditMaster: act.edit,
+    canImport: act.edit,
+    canClearData: act.delete,
+  };
+}
+
 export function isViewOnlyPermissions(
   permissions?: Partial<UserPermissions> | null
 ): boolean {
@@ -37,17 +112,39 @@ export function isViewOnlyPermissions(
 }
 
 export function canUserEditData(
-  permissions?: Partial<UserPermissions> | null
+  permissions?: Partial<UserPermissions> | null,
+  navId?: string | null
 ): boolean {
-  if (!permissions || isViewOnlyPermissions(permissions)) return false;
+  if (!permissions) return false;
+  if (navId && permissions.menuActions?.[navId]) {
+    return getMenuActionPermission(permissions, navId).edit;
+  }
+  if (isViewOnlyPermissions(permissions)) return false;
   return Boolean(permissions.canEditMaster);
 }
 
 export function canUserImportData(
-  permissions?: Partial<UserPermissions> | null
+  permissions?: Partial<UserPermissions> | null,
+  navId?: string | null
 ): boolean {
-  if (!permissions || isViewOnlyPermissions(permissions)) return false;
+  if (!permissions) return false;
+  if (navId && permissions.menuActions?.[navId]) {
+    return getMenuActionPermission(permissions, navId).edit;
+  }
+  if (isViewOnlyPermissions(permissions)) return false;
   return Boolean(permissions.canImport);
+}
+
+export function canUserDeleteData(
+  permissions?: Partial<UserPermissions> | null,
+  navId?: string | null
+): boolean {
+  if (!permissions) return false;
+  if (navId && permissions.menuActions?.[navId]) {
+    return getMenuActionPermission(permissions, navId).delete;
+  }
+  if (isViewOnlyPermissions(permissions)) return false;
+  return Boolean(permissions.canClearData);
 }
 
 /**

@@ -85,20 +85,33 @@ function formatNumID(n: number): string {
   return Math.round(n || 0).toLocaleString('id-ID');
 }
 
-function buildWeeklyPeriodRange(year: number, monthCode: MonthCode, weekNum: number): {
+function buildWeeklyPeriodRange(
+  year: number,
+  monthCode: MonthCode,
+  weekPeriod: number | 'insidentil'
+): {
   weekLabel: string;
   startDateISO: string;
   endDateISO: string;
 } {
   const mIdx = Number(monthCode) - 1;
   const maxDay = new Date(Date.UTC(year, mIdx + 1, 0)).getUTCDate();
-  const startDay = Math.min((weekNum - 1) * 7 + 1, maxDay);
-  const endDay = weekNum >= 5 ? maxDay : Math.min(weekNum * 7, maxDay);
+  const monthName = MONTH_NAMES_ID[mIdx] ?? monthCode;
+  if (weekPeriod === 'insidentil') {
+    const startDateISO = `${year}-${monthCode}-01`;
+    const endDateISO = `${year}-${monthCode}-${String(maxDay).padStart(2, '0')}`;
+    return {
+      weekLabel: `Insidentil ${monthName} ${year}`,
+      startDateISO,
+      endDateISO,
+    };
+  }
+  const startDay = Math.min((weekPeriod - 1) * 7 + 1, maxDay);
+  const endDay = weekPeriod >= 5 ? maxDay : Math.min(weekPeriod * 7, maxDay);
   const startDateISO = `${year}-${monthCode}-${String(startDay).padStart(2, '0')}`;
   const endDateISO = `${year}-${monthCode}-${String(endDay).padStart(2, '0')}`;
-  const monthName = MONTH_NAMES_ID[mIdx] ?? monthCode;
   return {
-    weekLabel: `Minggu ${weekNum} ${monthName} ${year}`,
+    weekLabel: `Minggu ${weekPeriod} ${monthName} ${year}`,
     startDateISO,
     endDateISO,
   };
@@ -565,6 +578,16 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
   const [newActName, setNewActName] = useState('');
   const [editingCell, setEditingCell] = useState<{ actId: string; mc: MonthCode; val: string } | null>(null);
 
+  const [expandedMasterCats, setExpandedMasterCats] = useState<Set<string>>(() => new Set());
+  const toggleMasterCat = (cat: string) => {
+    setExpandedMasterCats((prev) => {
+      const next = new Set(prev);
+      if (next.has(cat)) next.delete(cat);
+      else next.add(cat);
+      return next;
+    });
+  };
+
   const handleUploadAnnualExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -643,7 +666,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
   // ==================== FORM PENGAJUAN MINGGUAN (DIRECT TABLE FORM + DRAFT) ====================
   const [editingReqId, setEditingReqId] = useState<string | null>(null);
   const [reqMonthCode, setReqMonthCode] = useState<MonthCode>('12');
-  const [reqWeekNum, setReqWeekNum] = useState<number>(1);
+  const [reqWeekNum, setReqWeekNum] = useState<number | 'insidentil'>(1);
   const [reqDivision, setReqDivision] = useState<string>(() => currentUser?.role || 'Marketing');
   const [loadedDraftLabel, setLoadedDraftLabel] = useState<string | null>(null);
 
@@ -718,8 +741,12 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     if (saved) {
       setEditingReqId(saved.id);
       setReqMonthCode(saved.monthCode);
-      const m = saved.weekLabel.match(/Minggu\s+(\d+)/i);
-      setReqWeekNum(m ? Number(m[1]) : 1);
+      if (/insidentil/i.test(saved.weekLabel)) {
+        setReqWeekNum('insidentil');
+      } else {
+        const m = saved.weekLabel.match(/Minggu\s+(\d+)/i);
+        setReqWeekNum(m ? Number(m[1]) : 1);
+      }
       setReqDivision(saved.division);
       setReqItems(saved.items.map((it) => ({ ...it })));
       setLoadedDraftLabel(
@@ -796,7 +823,18 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
             : r
         );
       } else {
-        const docNumber = `${selectedYear}-${reqMonthCode}-W${reqWeekNum}`;
+        let docNumber =
+          reqWeekNum === 'insidentil'
+            ? `${selectedYear}-${reqMonthCode}-INS`
+            : `${selectedYear}-${reqMonthCode}-W${reqWeekNum}`;
+        if (reqWeekNum === 'insidentil') {
+          const existingInsCount = store.weeklyRequests.filter(
+            (r) => r.year === selectedYear && r.monthCode === reqMonthCode && /-INS(-\d+)?$/i.test(r.docNumber)
+          ).length;
+          if (existingInsCount > 0) {
+            docNumber = `${selectedYear}-${reqMonthCode}-INS-${existingInsCount + 1}`;
+          }
+        }
         const created: WeeklyBudgetRequest = {
           id: `req-${Date.now()}`,
           docNumber,
@@ -1021,6 +1059,15 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     () => Array.from(new Set(activeAnnual.activities.map((a) => a.category))),
     [activeAnnual.activities]
   );
+  const allMasterCatsExpanded =
+    categories.length > 0 && categories.every((c) => expandedMasterCats.has(c));
+  const toggleAllMasterCats = () => {
+    if (allMasterCatsExpanded) {
+      setExpandedMasterCats(new Set());
+    } else {
+      setExpandedMasterCats(new Set(categories));
+    }
+  };
 
   const reportSummary = useMemo(() => {
     let totalBudget = 0;
@@ -1454,19 +1501,41 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
       {/* SECTION 1: MASTER BUDGET TAHUNAN */}
       {activeSection === 'master' && (
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden shadow-xs">
-          <div className="overflow-x-auto">
+          <div className="overflow-auto max-h-[calc(100vh-220px)]">
             <table className="w-full text-left border-collapse text-xs">
-              <thead>
+              <thead className="sticky top-0 z-20">
                 <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold border-b border-[#C9BE98] dark:border-slate-700">
-                  <th className="py-2.5 px-3 sticky left-0 bg-[#DDD5B8] dark:bg-slate-800 z-10 min-w-[200px] border-r border-[#C9BE98] dark:border-slate-700">
-                    Keterangan
+                  <th className="py-2.5 px-3 sticky left-0 top-0 bg-[#DDD5B8] dark:bg-slate-800 z-30 min-w-[230px] border-r border-[#C9BE98] dark:border-slate-700">
+                    <div className="flex items-center justify-between gap-2">
+                      <span>Keterangan</span>
+                      {categories.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={toggleAllMasterCats}
+                          title={allMasterCatsExpanded ? 'Collapse semua kategori' : 'Expand semua kategori'}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/70 dark:bg-slate-700 text-[10px] font-semibold text-[#5C4E0E] dark:text-slate-200 hover:bg-white dark:hover:bg-slate-600 transition-colors"
+                        >
+                          {allMasterCatsExpanded ? (
+                            <>
+                              <ChevronDown className="w-3 h-3" />
+                              <span>Collapse</span>
+                            </>
+                          ) : (
+                            <>
+                              <ChevronRight className="w-3 h-3" />
+                              <span>Expand</span>
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </th>
                   {MONTH_SHORT_EN.map((m) => (
-                    <th key={m} className="py-2.5 px-2.5 text-right whitespace-nowrap min-w-[100px]">
+                    <th key={m} className="py-2.5 px-2.5 text-right whitespace-nowrap min-w-[100px] sticky top-0 bg-[#DDD5B8] dark:bg-slate-800 z-20">
                       {m}-{String(selectedYear).slice(-2)}
                     </th>
                   ))}
-                  <th className="py-2.5 px-3 text-right whitespace-nowrap bg-[#C9BE98]/60 dark:bg-slate-700 min-w-[120px]">
+                  <th className="py-2.5 px-3 text-right whitespace-nowrap bg-[#C9BE98] dark:bg-slate-700 sticky top-0 z-20 min-w-[120px]">
                     TOTAL
                   </th>
                 </tr>
@@ -1492,11 +1561,25 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                     items.reduce((s, a) => s + (a.months[mc] || 0), 0)
                   );
                   const catTotal = catMonthSums.reduce((s, v) => s + v, 0);
+                  const isCatExpanded = expandedMasterCats.has(cat);
                   return (
                     <React.Fragment key={cat}>
-                      <tr className="bg-[#FAF5E4] dark:bg-slate-800/80 font-bold text-[#5C4E0E] dark:text-amber-300">
-                        <td className="py-2 px-3 sticky left-0 bg-[#FAF5E4] dark:bg-slate-800 z-10 border-r border-[#E8E2CC] dark:border-slate-700">
-                          {cat}
+                      <tr
+                        onClick={() => toggleMasterCat(cat)}
+                        className="bg-[#FAF5E4] dark:bg-slate-800/80 font-bold text-[#5C4E0E] dark:text-amber-300 cursor-pointer hover:bg-[#EFE9D4]/80 dark:hover:bg-slate-800"
+                      >
+                        <td className="py-2 px-3 sticky left-0 bg-[#FAF5E4] dark:bg-slate-800 z-10 border-r border-[#E8E2CC] dark:border-slate-700 whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {isCatExpanded ? (
+                              <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{cat}</span>
+                            <span className="text-[10px] font-normal opacity-75">
+                              ({items.length})
+                            </span>
+                          </div>
                         </td>
                         {catMonthSums.map((val, i) => (
                           <td key={MONTH_CODES[i]} className="py-2 px-2.5 text-right font-mono-num">
@@ -1507,7 +1590,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                           {formatNumID(catTotal)}
                         </td>
                       </tr>
-                      {items.map((act) => (
+                      {isCatExpanded && items.map((act) => (
                         <tr
                           key={act.id}
                           className="hover:bg-[#FDF9EC]/70 dark:hover:bg-slate-800/40 text-slate-700 dark:text-slate-200"
@@ -1589,15 +1672,18 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                 Periode Minggu
               </label>
               <select
-                value={reqWeekNum}
-                onChange={(e) => setReqWeekNum(Number(e.target.value))}
+                value={String(reqWeekNum)}
+                onChange={(e) =>
+                  setReqWeekNum(e.target.value === 'insidentil' ? 'insidentil' : Number(e.target.value))
+                }
                 className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
               >
                 {[1, 2, 3, 4, 5].map((w) => (
-                  <option key={w} value={w}>
+                  <option key={w} value={String(w)}>
                     Minggu {w}
                   </option>
                 ))}
+                <option value="insidentil">Insidentil</option>
               </select>
             </div>
             <div>
