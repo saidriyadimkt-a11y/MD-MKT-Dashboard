@@ -84,12 +84,27 @@ export const WEEKLY_STATUS_META: Record<
   },
 };
 
+export const BUDGET_ACCOUNT_TYPES = [
+  'Iklan',
+  'Promosi',
+  'Reklame',
+  'Marcom',
+  'Event',
+  'Other',
+] as const;
+
+export type BudgetAccountType = (typeof BUDGET_ACCOUNT_TYPES)[number];
+
 export interface WeeklyBudgetItem {
   id: string;
+  accountType?: BudgetAccountType; // Alokasi Jenis Akun (Iklan, Promosi, Reklame, Marcom, Event, Other)
+  groupName?: string; // Kelompok baris, mis. 'Kebutuhan Outlet', 'Kebutuhan Marketing'
   activityId: string;
   category: string;
   activityName: string;
   description: string;
+  unitPrice?: number;
+  qty?: number;
   requestedAmount: number;
   realizedAmount: number;
   disbursementMethod: DisbursementMethod;
@@ -161,6 +176,7 @@ export interface WeeklyBudgetRequest {
     financeNote?: string;
   };
   auditLog: BudgetAuditLogEntry[];
+  printedAtISO?: string;
   createdAtISO: string;
   updatedAtISO: string;
 }

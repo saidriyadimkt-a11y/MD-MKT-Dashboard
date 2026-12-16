@@ -1961,13 +1961,14 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             }
           }
 
-          const [, , , , , , defMetaRes, defBranchesRes] = await Promise.all([
+          const [, , , , , , , defMetaRes, defBranchesRes] = await Promise.all([
             hydrateMasterSubmenuDatasetsFromApi(),
             hydratePromoPeriodIndexesFromApi(),
             hydrateMemberReportFromApi(),
             hydrateBackupMetaFromApi(),
             hydrateTagProductRulesFromApi(),
-            hydrateMasterTargetFromApi(),
+            hydrateMasterTargetFromApi('store'),
+            hydrateMasterTargetFromApi('marketplace'),
             apiFetch<{ data?: AppDefaultSnapshotMeta | null }>(
               '/api/reports/config/app_default_snapshot_meta',
               { silent: true }
@@ -7241,7 +7242,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             hydrateMemberReportFromApi().catch(() => undefined),
             hydrateBackupMetaFromApi().catch(() => undefined),
             hydrateTagProductRulesFromApi().catch(() => undefined),
-            hydrateMasterTargetFromApi().catch(() => undefined),
+            hydrateMasterTargetFromApi('store').catch(() => undefined),
+            hydrateMasterTargetFromApi('marketplace').catch(() => undefined),
             hydrateMarketplaceSalesDatasetFromApi().catch(() => undefined),
           ]);
         } else {

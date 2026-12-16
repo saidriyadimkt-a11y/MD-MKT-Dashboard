@@ -1584,7 +1584,7 @@ export const SetingView: React.FC = () => {
                   className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white"
                 >
                   <option value="full">Full (Tahunan, Mingguan &amp; Realisasi Semua Tim)</option>
-                  <option value="weekly_only">Tim / User (Hanya Mingguan &amp; Realisasi Sendiri)</option>
+                  <option value="weekly_only">Level SPV (List Detail per Tahun / Bulan / Week / Dokumen)</option>
                 </select>
               </div>
             </div>
@@ -1912,7 +1912,7 @@ export const SetingView: React.FC = () => {
                   className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white"
                 >
                   <option value="full">Full (Tahunan, Mingguan &amp; Realisasi Semua Tim)</option>
-                  <option value="weekly_only">Tim / User (Hanya Mingguan &amp; Realisasi Sendiri)</option>
+                  <option value="weekly_only">Level SPV (List Detail per Tahun / Bulan / Week / Dokumen)</option>
                 </select>
               </div>
             </div>

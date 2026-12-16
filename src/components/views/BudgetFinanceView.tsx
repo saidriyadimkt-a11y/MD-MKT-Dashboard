@@ -31,7 +31,9 @@ import { formatIDR } from '../../utils/formatters';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { MONTH_CODES, MONTH_SHORT_EN, MonthCode } from '../../utils/masterTargetStorage';
 import {
+  BUDGET_ACCOUNT_TYPES,
   BUDGET_FINANCE_UPDATED_EVENT,
+  BudgetAccountType,
   BudgetActivityRow,
   BudgetAnnualYearData,
   BudgetFinanceStoreData,
@@ -147,121 +149,260 @@ async function readFileAsCompressedDataUrl(file: File): Promise<string> {
   });
 }
 
-function generateWeeklyApprovalPDF(req: WeeklyBudgetRequest): void {
+function formatRpCompact(n: number): string {
+  return `Rp${Math.round(n || 0).toLocaleString('id-ID')}`;
+}
+
+function formatDateDdMmmYy(iso: string): string {
+  const dt = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(dt.getTime())) return iso.slice(0, 10);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  const mmm = months[dt.getUTCMonth()] ?? 'Jan';
+  const yy = String(dt.getUTCFullYear()).slice(-2);
+  return `${dd}-${mmm}-${yy}`;
+}
+
+function formatPeriodeAnggaranID(startISO: string, endISO: string): string {
+  const s = startISO.split('-').map(Number);
+  const e = endISO.split('-').map(Number);
+  const mName = MONTH_NAMES_ID[(e[1] || s[1] || 1) - 1] ?? '';
+  return `${s[2] || 1}-${e[2] || 7} ${mName} ${e[0] || s[0] || ''}`;
+}
+
+async function loadLawangAgungLogoDataUrl(): Promise<string | null> {
+  try {
+    const res = await fetch('/assets/lawang-agung-logo.png');
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    return await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  } catch {
+    return null;
+  }
+}
+
+const PDF_METHOD_LABELS: Record<DisbursementMethod, string> = {
+  cash: 'Cash',
+  transfer_vendor: 'TF ke Vendor',
+  transfer_manager: 'TF Rek. Manager',
+  reimburse: 'Reimburse',
+};
+
+async function generateWeeklyApprovalPDF(req: WeeklyBudgetRequest): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
+  const marginX = 12;
+  const contentW = pageWidth - marginX * 2; // 186mm
 
-  doc.setFillColor(92, 78, 14);
-  doc.rect(0, 0, pageWidth, 24, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFontSize(14);
-  doc.setFont('helvetica', 'bold');
-  doc.text('FORM PENGAJUAN & APPROVAL ANGGARAN MINGGUAN', 14, 11);
-  doc.setFontSize(9);
-  doc.setFont('helvetica', 'normal');
-  doc.text('Dokumen Resmi Pencairan Dana Operasional untuk Tim Finance', 14, 18);
+  // 1. Top Header Banner (Uploaded Lawang Agung Logo on left + Navy "FORM ANGGARAN PEKANAN" on right)
+  const bannerY = 12;
+  const bannerH = 20;
+  const leftW = 74;
+  const rightW = contentW - leftW; // 112mm
 
-  doc.setTextColor(30, 41, 59);
-  doc.setFontSize(9.5);
-  const metaY = 32;
-  doc.setFont('helvetica', 'bold');
-  doc.text('No. Dokumen:', 14, metaY);
-  doc.text('Periode Minggu:', 14, metaY + 6);
-  doc.text('Bagian / Pengaju:', 14, metaY + 12);
+  doc.setDrawColor(40, 40, 40);
+  doc.setLineWidth(0.35);
+  doc.rect(marginX, bannerY, leftW, bannerH);
 
-  doc.setFont('helvetica', 'normal');
-  doc.text(req.docNumber, 48, metaY);
-  doc.text(`${req.weekLabel} (${req.startDateISO} s/d ${req.endDateISO})`, 48, metaY + 6);
-  doc.text(`${req.division} — ${req.requesterName}`, 48, metaY + 12);
-
-  doc.setFont('helvetica', 'bold');
-  doc.text('Status:', 125, metaY);
-  doc.text('Approval Manager:', 125, metaY + 6);
-  doc.text('Total Pengajuan:', 125, metaY + 12);
-
-  doc.setFont('helvetica', 'normal');
-  doc.text(WEEKLY_STATUS_META[req.status]?.label ?? req.status, 158, metaY);
-  doc.text(
-    req.managerApproval
-      ? `${req.managerApproval.decision} (${req.managerApproval.byName})`
-      : '-',
-    158,
-    metaY + 6
-  );
-  doc.setFont('helvetica', 'bold');
-  doc.text(formatIDR(req.totalRequested), 158, metaY + 12);
-
-  const tableRows = req.items.map((it, idx) => [
-    String(idx + 1),
-    `${it.category} — ${it.activityName}`,
-    it.description || '-',
-    DISBURSEMENT_METHOD_LABELS[it.disbursementMethod],
-    `${it.recipientName || '-'}${it.bankInfo ? `\n(${it.bankInfo})` : ''}`,
-    formatIDR(it.requestedAmount),
-  ]);
-
-  autoTable(doc, {
-    startY: metaY + 18,
-    head: [['No', 'Pos Aktivitas', 'Uraian Kebutuhan', 'Metode Cair', 'Penerima / Rekening', 'Nominal (Rp)']],
-    body: tableRows,
-    foot: [['', '', '', '', 'TOTAL PENGAJUAN', formatIDR(req.totalRequested)]],
-    theme: 'grid',
-    styles: { fontSize: 8.5, cellPadding: 2.5, textColor: [30, 41, 59] },
-    headStyles: { fillColor: [221, 213, 184], textColor: [92, 78, 14], fontStyle: 'bold' },
-    footStyles: { fillColor: [253, 249, 236], textColor: [92, 78, 14], fontStyle: 'bold' },
-    columnStyles: {
-      0: { halign: 'center', cellWidth: 10 },
-      5: { halign: 'right', cellWidth: 30 },
-    },
-  });
-
-  const finalY =
-    ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140) + 8;
-
-  if (req.managerApproval?.note) {
-    doc.setFontSize(8.5);
-    doc.setFont('helvetica', 'bold');
-    doc.text('Catatan Manager:', 14, finalY);
-    doc.setFont('helvetica', 'normal');
-    doc.text(req.managerApproval.note, 46, finalY);
+  const logoDataUrl = await loadLawangAgungLogoDataUrl();
+  if (logoDataUrl) {
+    const logoH = 17.5;
+    const logoW = 12.6;
+    doc.addImage(
+      logoDataUrl,
+      'PNG',
+      marginX + (leftW - logoW) / 2,
+      bannerY + (bannerH - logoH) / 2,
+      logoW,
+      logoH
+    );
   }
 
-  const sigY = finalY + 14;
-  const colW = (pageWidth - 28) / 4;
-  const roles = [
-    { title: 'Diajukan Oleh (SPV)', name: req.requesterName, date: req.createdAtISO.slice(0, 10) },
-    {
-      title: 'Disetujui Oleh (Manager)',
-      name: req.managerApproval?.byName ?? '.........................',
-      date: req.managerApproval?.atISO?.slice(0, 10) ?? '____/____/20__',
-    },
-    {
-      title: 'Diproses Oleh (Finance)',
-      name: req.disbursement?.paidByName ?? '.........................',
-      date: req.disbursement?.paidAtISO?.slice(0, 10) ?? '____/____/20__',
-    },
-    {
-      title: 'Diterima Oleh',
-      name: req.disbursement?.recipientName ?? '.........................',
-      date: '____/____/20__',
-    },
-  ];
-
-  roles.forEach((r, idx) => {
-    const x = 14 + idx * colW;
-    doc.setDrawColor(203, 213, 225);
-    doc.rect(x, sigY, colW - 2, 34);
-    doc.setFontSize(8);
-    doc.setFont('helvetica', 'bold');
-    doc.text(r.title, x + (colW - 2) / 2, sigY + 5, { align: 'center' });
-    doc.setFont('helvetica', 'normal');
-    doc.text(`Tgl: ${r.date}`, x + (colW - 2) / 2, sigY + 10, { align: 'center' });
-    doc.text('( .............................. )', x + (colW - 2) / 2, sigY + 27, { align: 'center' });
-    doc.setFontSize(7.5);
-    doc.text(r.name.slice(0, 24), x + (colW - 2) / 2, sigY + 32, { align: 'center' });
+  doc.setFillColor(0, 32, 96);
+  doc.rect(marginX + leftW, bannerY, rightW, bannerH, 'FD');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.text('FORM ANGGARAN PEKANAN', marginX + leftW + rightW / 2, bannerY + 12.2, {
+    align: 'center',
   });
 
-  doc.save(`${req.docNumber}_Approval_Finance.pdf`);
+  // 2. Metadata Grid (wide enough so text never overlaps or overflows)
+  const metaY = bannerY + bannerH;
+  const rowH = 6.8;
+  const c1 = 26;
+  const c2 = 48; // 26 + 48 = 74 (matches leftW)
+  const c3 = 26;
+  const c4 = rightW - c3; // 86
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(8.2);
+  doc.setLineWidth(0.25);
+
+  doc.rect(marginX, metaY, c1, rowH);
+  doc.rect(marginX + c1, metaY, c2, rowH);
+  doc.rect(marginX + c1 + c2, metaY, c3, rowH);
+  doc.rect(marginX + c1 + c2 + c3, metaY, c4, rowH);
+  doc.setFont('helvetica', 'normal');
+  doc.text('No Dokumen :', marginX + 2, metaY + 4.6);
+  doc.text(req.docNumber || 'FM-FN-01-001', marginX + c1 + c2 / 2, metaY + 4.6, {
+    align: 'center',
+  });
+  doc.text('Tanggal :', marginX + c1 + c2 + 2, metaY + 4.6);
+  doc.text(formatDateDdMmmYy(req.createdAtISO), marginX + c1 + c2 + c3 + c4 / 2, metaY + 4.6, {
+    align: 'center',
+  });
+
+  const metaY2 = metaY + rowH;
+  doc.rect(marginX, metaY2, c1, rowH);
+  doc.rect(marginX + c1, metaY2, c2, rowH);
+  doc.rect(marginX + c1 + c2, metaY2, c3, rowH);
+  doc.rect(marginX + c1 + c2 + c3, metaY2, c4, rowH);
+  doc.text('Rev :', marginX + 2, metaY2 + 4.6);
+  doc.text('0', marginX + c1 + c2 / 2, metaY2 + 4.6, { align: 'center' });
+  doc.text('Halaman :', marginX + c1 + c2 + 2, metaY2 + 4.6);
+  doc.text('1', marginX + c1 + c2 + c3 + c4 / 2, metaY2 + 4.6, { align: 'center' });
+
+  // 3. Department / PIC / Periode Anggaran
+  const infoY = metaY2 + rowH + 6;
+  const picName = req.managerApproval?.byName || req.requesterName || 'Said Riyadi';
+  const periodeStr = formatPeriodeAnggaranID(req.startDateISO, req.endDateISO);
+
+  doc.setFontSize(9);
+  doc.setFont('helvetica', 'bold');
+  doc.text('Departemen', marginX + 3, infoY);
+  doc.text('Penanggung Jawab', marginX + 3, infoY + 5);
+  doc.text('Periode Anggaran', marginX + 3, infoY + 10);
+
+  doc.text(`:  ${req.division || 'Marketing'}`, marginX + 42, infoY);
+  doc.text(`:  ${picName}`, marginX + 42, infoY + 5);
+  doc.text(`:  ${periodeStr}`, marginX + 42, infoY + 10);
+
+  // 4. Grouped Items Table (NO user name in Keterangan; ONLY payment method + Jenis Akun)
+  const groups = new Map<string, WeeklyBudgetItem[]>();
+  for (const it of req.items) {
+    const gName = (it.groupName || it.category || 'Kebutuhan Operasional').trim();
+    const list = groups.get(gName) ?? [];
+    list.push(it);
+    groups.set(gName, list);
+  }
+
+  type CellDef =
+    | string
+    | { content: string; rowSpan?: number; colSpan?: number; styles?: Record<string, unknown> };
+  const bodyRows: CellDef[][] = [];
+
+  let gIdx = 0;
+  groups.forEach((list, gName) => {
+    gIdx += 1;
+    const groupRow: CellDef[] = [
+      { content: String(gIdx), styles: { fontStyle: 'bold', halign: 'center' } },
+      { content: gName, styles: { fontStyle: 'bold' } },
+      '',
+      '',
+      '',
+      '',
+      '',
+    ];
+    bodyRows.push(groupRow);
+
+    for (const it of list) {
+      const qty = it.qty && it.qty > 0 ? it.qty : 1;
+      const unitPrice =
+        it.unitPrice && it.unitPrice > 0 ? it.unitPrice : Math.round(it.requestedAmount / qty);
+      const payLabel = PDF_METHOD_LABELS[it.disbursementMethod] ?? 'TF';
+      const accLabel = it.accountType || it.category || 'Promosi';
+      const itemLabel = it.description || it.activityName || '-';
+      bodyRows.push([
+        '',
+        itemLabel,
+        formatRpCompact(unitPrice),
+        String(qty),
+        formatRpCompact(it.requestedAmount),
+        { content: payLabel, styles: { fontStyle: 'bold', halign: 'center' } },
+        { content: accLabel, styles: { fontStyle: 'bold', halign: 'center' } },
+      ]);
+    }
+  });
+
+  autoTable(doc, {
+    startY: infoY + 15,
+    margin: { left: marginX, right: marginX },
+    head: [
+      [
+        { content: 'NO', styles: { halign: 'center' } },
+        { content: 'Item', styles: { halign: 'center' } },
+        { content: 'Harga', styles: { halign: 'center' } },
+        { content: 'QTY', styles: { halign: 'center' } },
+        { content: 'Biaya Total', styles: { halign: 'center' } },
+        { content: 'Keterangan', colSpan: 2, styles: { halign: 'center' } },
+      ],
+    ],
+    body: bodyRows,
+    theme: 'grid',
+    styles: {
+      fontSize: 8,
+      cellPadding: 2,
+      overflow: 'linebreak',
+      textColor: [15, 23, 42],
+      lineColor: [40, 40, 40],
+      lineWidth: 0.25,
+    },
+    headStyles: {
+      fillColor: [255, 255, 255],
+      textColor: [15, 23, 42],
+      fontStyle: 'bold',
+      lineColor: [40, 40, 40],
+      lineWidth: 0.3,
+    },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 68 },
+      2: { cellWidth: 26, halign: 'right' },
+      3: { cellWidth: 11, halign: 'center' },
+      4: { cellWidth: 27, halign: 'right' },
+      5: { cellWidth: 24, halign: 'center' },
+      6: { cellWidth: 20, halign: 'center' },
+    },
+  });
+
+  const tableEndY =
+    ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 140) + 5;
+
+  // Total row right below Biaya Total column (marginX + 10 + 68 + 26 + 11 + 27 = marginX + 142)
+  doc.setFont('helvetica', 'bolditalic');
+  doc.setFontSize(9.5);
+  doc.text('Rp', marginX + 116, tableEndY);
+  doc.text(Math.round(req.totalRequested).toLocaleString('id-ID'), marginX + 142, tableEndY, {
+    align: 'right',
+  });
+
+  // 5. Signatures matching reference image
+  const sigY = tableEndY + 14;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+
+  doc.text('Menyetujui,', marginX + 20, sigY, { align: 'center' });
+  doc.text('Head of Finance', marginX + 20, sigY + 5, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.text('Mindralina', marginX + 20, sigY + 28, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.text('TTD,', pageWidth - marginX - 20, sigY, { align: 'center' });
+  doc.text('Head of Marketing', pageWidth - marginX - 20, sigY + 5, { align: 'center' });
+  doc.setFont('helvetica', 'bold');
+  doc.text(picName, pageWidth - marginX - 20, sigY + 28, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.text('Mengetahui,', pageWidth / 2, sigY + 35, { align: 'center' });
+  doc.text('Chief of Sales & Marketing', pageWidth / 2, sigY + 40, { align: 'center' });
+
+  doc.save(`${req.docNumber || 'FM-FN-01-001'}_Form_Anggaran_Pekanan.pdf`);
 }
 
 function downloadWeeklyTemplateXLSX(activities: BudgetActivityRow[]): void {
@@ -510,10 +651,14 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     const firstAct = activeAnnual.activities[0];
     return {
       id: `item-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      accountType: 'Promosi',
+      groupName: 'Kebutuhan Marketing',
       activityId: firstAct?.id ?? `custom-${Date.now()}`,
-      category: firstAct?.category ?? 'Umum',
+      category: firstAct?.category ?? 'Promosi',
       activityName: firstAct?.name ?? '',
       description: '',
+      unitPrice: 0,
+      qty: 1,
       requestedAmount: 0,
       realizedAmount: 0,
       disbursementMethod: 'transfer_vendor',
@@ -525,10 +670,14 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
   const [reqItems, setReqItems] = useState<WeeklyBudgetItem[]>(() => [
     {
       id: `item-${Date.now()}`,
+      accountType: 'Promosi',
+      groupName: 'Kebutuhan Marketing',
       activityId: '',
-      category: 'Umum',
+      category: 'Promosi',
       activityName: '',
       description: '',
+      unitPrice: 0,
+      qty: 1,
       requestedAmount: 0,
       realizedAmount: 0,
       disbursementMethod: 'transfer_vendor',
@@ -647,8 +796,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
             : r
         );
       } else {
-        const seq = String(store.weeklyRequests.length + 1).padStart(3, '0');
-        const docNumber = `RAB-${selectedYear}-${reqMonthCode}-W${reqWeekNum}-${seq}`;
+        const docNumber = `${selectedYear}-${reqMonthCode}-W${reqWeekNum}`;
         const created: WeeklyBudgetRequest = {
           id: `req-${Date.now()}`,
           docNumber,
@@ -762,83 +910,19 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
 
   // ==================== MONITORING ANGGARAN & PENCAIRAN ====================
   const [monitorStatusFilter, setMonitorStatusFilter] = useState<'all' | WeeklyBudgetStatus>('all');
-  const [disbModalReq, setDisbModalReq] = useState<WeeklyBudgetRequest | null>(null);
-  const [disbMethod, setDisbMethod] = useState<DisbursementMethod>('transfer_vendor');
-  const [disbAmount, setDisbAmount] = useState<number>(0);
-  const [disbRecipient, setDisbRecipient] = useState<string>('');
-  const [disbBank, setDisbBank] = useState<string>('');
-  const [disbVoucher, setDisbVoucher] = useState<string>('');
-  const [disbNotes, setDisbNotes] = useState<string>('');
-  const [disbProofName, setDisbProofName] = useState<string>('');
-  const [disbProofUrl, setDisbProofUrl] = useState<string>('');
+  const [expandedMonitorIds, setExpandedMonitorIds] = useState<Set<string>>(() => new Set());
+  const [expandedLpjIds, setExpandedLpjIds] = useState<Set<string>>(() => new Set());
 
-  const openDisbursementModal = (req: WeeklyBudgetRequest) => {
-    const defaultItem = req.items[0];
-    setDisbModalReq(req);
-    setDisbMethod(defaultItem?.disbursementMethod ?? 'transfer_vendor');
-    setDisbAmount(req.totalRequested);
-    setDisbRecipient(defaultItem?.recipientName ?? '');
-    setDisbBank(defaultItem?.bankInfo ?? '');
-    setDisbVoucher('');
-    setDisbNotes('');
-    setDisbProofName('');
-    setDisbProofUrl('');
-  };
-
-  const handleConfirmDisbursement = async () => {
-    if (!disbModalReq) return;
-    if (disbAmount <= 0 || !disbRecipient.trim()) {
-      pushToast('Nominal pencairan dan nama penerima wajib diisi.', 'warning');
-      return;
-    }
-    const nowISO = new Date().toISOString();
-    const financeName = currentUser?.fullName || currentUser?.username || 'Finance';
-    const nextRequests = store.weeklyRequests.map((r) =>
-      r.id === disbModalReq.id
-        ? {
-            ...r,
-            status: 'disbursed' as WeeklyBudgetStatus,
-            disbursement: {
-              method: disbMethod,
-              paidAmount: disbAmount,
-              paidAtISO: nowISO,
-              paidByName: financeName,
-              recipientName: disbRecipient.trim(),
-              bankAccount: disbBank.trim(),
-              voucherNo: disbVoucher.trim(),
-              proofFileName: disbProofName || undefined,
-              proofDataUrl: disbProofUrl || undefined,
-              notes: disbNotes.trim() || undefined,
-            },
-            auditLog: [
-              ...r.auditLog,
-              {
-                atISO: nowISO,
-                byName: financeName,
-                action: `Pencairan Dana (${DISBURSEMENT_METHOD_LABELS[disbMethod]})`,
-                detail: `${formatIDR(disbAmount)} ke ${disbRecipient.trim()}`,
-              },
-            ],
-            updatedAtISO: nowISO,
-          }
-        : r
-    );
-    setDisbModalReq(null);
-    await persistStore(
-      { ...store, weeklyRequests: nextRequests },
-      'Pencairan dana berhasil dikonfirmasi. Menunggu Laporan Pertanggung Jawaban Anggaran.'
-    );
-  };
-
-  // ==================== LAPORAN PERTANGGUNG JAWABAN ANGGARAN (LPJ + NOTA) ====================
+  // ==================== LAPORAN PERTANGGUNG JAWABAN ANGGARAN (LPJ + NOTA PER ITEM) ====================
   const [lpjModalReq, setLpjModalReq] = useState<WeeklyBudgetRequest | null>(null);
+  const [lpjFocusItemId, setLpjFocusItemId] = useState<string | null>(null);
   const [lpjItems, setLpjItems] = useState<WeeklyBudgetItem[]>([]);
   const [lpjReceipts, setLpjReceipts] = useState<BudgetReceiptAttachment[]>([]);
-  const [lpjFinanceNote, setLpjFinanceNote] = useState('');
   const [previewDataUrl, setPreviewDataUrl] = useState<string | null>(null);
 
-  const openLpjModal = (req: WeeklyBudgetRequest) => {
+  const openLpjModal = (req: WeeklyBudgetRequest, focusItemId?: string) => {
     setLpjModalReq(req);
+    setLpjFocusItemId(focusItemId ?? null);
     setLpjItems(
       req.items.map((it) => ({
         ...it,
@@ -846,7 +930,6 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
       }))
     );
     setLpjReceipts(req.lpj?.receipts ? [...req.lpj.receipts] : []);
-    setLpjFinanceNote(req.lpj?.financeNote ?? '');
   };
 
   const handleUploadReceiptFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -867,24 +950,22 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     setLpjReceipts((prev) => [...prev, ...uploaded]);
   };
 
-  const handleSaveLpj = async (finalizeByFinance: boolean) => {
+  const handleSaveLpj = async () => {
     if (!lpjModalReq) return;
-    const paidAmount = lpjModalReq.disbursement?.paidAmount ?? lpjModalReq.totalRequested;
+    const paidAmount = lpjModalReq.totalRequested;
     const totalRealized = lpjItems.reduce((s, it) => s + (it.realizedAmount || 0), 0);
     const difference = paidAmount - totalRealized;
     const settlementAction: 'exact' | 'refund_to_finance' | 'reimburse_shortfall' =
       difference === 0 ? 'exact' : difference > 0 ? 'refund_to_finance' : 'reimburse_shortfall';
     const nowISO = new Date().toISOString();
-    const actorName =
-      currentUser?.fullName || currentUser?.username || (finalizeByFinance ? 'Finance' : 'SPV');
+    const actorName = currentUser?.fullName || currentUser?.username || 'MD / MKT';
 
-    const nextStatus: WeeklyBudgetStatus = finalizeByFinance ? 'closed' : 'lpj_submitted';
     const nextRequests = store.weeklyRequests.map((r) =>
       r.id === lpjModalReq.id
         ? {
             ...r,
             items: lpjItems,
-            status: nextStatus,
+            status: 'closed' as WeeklyBudgetStatus,
             lpj: {
               submittedAtISO: r.lpj?.submittedAtISO ?? nowISO,
               submittedByName: r.lpj?.submittedByName ?? actorName,
@@ -892,19 +973,16 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
               difference,
               settlementAction,
               receipts: lpjReceipts,
-              verifiedByFinanceName: finalizeByFinance ? actorName : undefined,
-              verifiedAtISO: finalizeByFinance ? nowISO : undefined,
-              financeNote: lpjFinanceNote.trim() || undefined,
             },
             auditLog: [
               ...r.auditLog,
               {
                 atISO: nowISO,
                 byName: actorName,
-                action: finalizeByFinance
-                  ? 'Verifikasi & Tutup Buku LPJ (Closed)'
-                  : 'Submit Laporan Pertanggung Jawaban & Nota',
-                detail: `Realisasi: ${formatIDR(totalRealized)} (${lpjReceipts.length} nota)`,
+                action: 'Simpan Realisasi Pertanggung Jawaban Anggaran',
+                detail: `Realisasi: ${formatIDR(totalRealized)}${
+                  lpjReceipts.length > 0 ? ` (${lpjReceipts.length} nota)` : ' (tanpa lampiran)'
+                }`,
               },
             ],
             updatedAtISO: nowISO,
@@ -912,11 +990,28 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
         : r
     );
     setLpjModalReq(null);
+    setLpjFocusItemId(null);
     await persistStore(
       { ...store, weeklyRequests: nextRequests },
-      finalizeByFinance
-        ? 'Pertanggung jawaban telah diverifikasi Finance & masuk ke Report Realisasi.'
-        : 'Laporan pertanggung jawaban & nota berhasil disubmit.'
+      'Realisasi pertanggung jawaban anggaran berhasil disimpan & masuk ke Report Realisasi.'
+    );
+  };
+
+  const handlePrintAndMarkPrinted = async (req: WeeklyBudgetRequest) => {
+    await generateWeeklyApprovalPDF(req);
+    const nowISO = new Date().toISOString();
+    const nextRequests = store.weeklyRequests.map((r) =>
+      r.id === req.id
+        ? {
+            ...r,
+            printedAtISO: nowISO,
+            updatedAtISO: nowISO,
+          }
+        : r
+    );
+    await persistStore(
+      { ...store, weeklyRequests: nextRequests },
+      `Dokumen ${req.docNumber} dicetak & dipindahkan ke Laporan Pertanggung Jawaban Anggaran.`
     );
   };
 
@@ -967,6 +1062,82 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
         : 0,
     };
   }, [activeAnnual.activities, store.weeklyRequests, scopedRequests, selectedYear, isFullReport]);
+
+  // SPV Expand/Collapse Hierarchical Tree (Tahun -> Bulan -> Week -> No. Dokumen -> Detail Anggaran)
+  const [spvExpandDepth, setSpvExpandDepth] = useState<number>(2);
+  const [spvExpandedIds, setSpvExpandedIds] = useState<Set<string>>(() => new Set());
+
+  const spvReportTree = useMemo(() => {
+    const validReqs = scopedRequests.filter((r) => r.status !== 'draft');
+    const yearMap = new Map<number, Map<string, Map<string, WeeklyBudgetRequest[]>>>();
+    for (const r of validReqs) {
+      if (!yearMap.has(r.year)) yearMap.set(r.year, new Map());
+      const mMap = yearMap.get(r.year)!;
+      if (!mMap.has(r.monthCode)) mMap.set(r.monthCode, new Map());
+      const wMap = mMap.get(r.monthCode)!;
+      if (!wMap.has(r.weekLabel)) wMap.set(r.weekLabel, []);
+      wMap.get(r.weekLabel)!.push(r);
+    }
+
+    const years = Array.from(yearMap.entries())
+      .sort((a, b) => b[0] - a[0])
+      .map(([yr, mMap]) => {
+        const months = Array.from(mMap.entries())
+          .sort((a, b) => b[0].localeCompare(a[0]))
+          .map(([mc, wMap]) => {
+            const mName = `${MONTH_NAMES_ID[Number(mc) - 1] ?? mc} ${yr}`;
+            const weeks = Array.from(wMap.entries()).map(([wLabel, docs]) => {
+              const wBudget = docs.reduce((s, d) => s + d.totalRequested, 0);
+              const wReal = docs.reduce((s, d) => s + (d.lpj?.totalRealized ?? 0), 0);
+              return {
+                key: `w:${yr}:${mc}:${wLabel}`,
+                label: wLabel,
+                budget: wBudget,
+                realized: wReal,
+                docs,
+              };
+            });
+            return {
+              key: `m:${yr}:${mc}`,
+              label: mName,
+              budget: weeks.reduce((s, w) => s + w.budget, 0),
+              realized: weeks.reduce((s, w) => s + w.realized, 0),
+              weeks,
+            };
+          });
+        return {
+          key: `y:${yr}`,
+          label: `Tahun ${yr}`,
+          budget: months.reduce((s, m) => s + m.budget, 0),
+          realized: months.reduce((s, m) => s + m.realized, 0),
+          months,
+        };
+      });
+    return years;
+  }, [scopedRequests]);
+
+  const handleSetSpvDepth = (depth: number) => {
+    setSpvExpandDepth(depth);
+    const next = new Set<string>();
+    for (const y of spvReportTree) {
+      if (depth >= 1) next.add(y.key);
+      for (const m of y.months) {
+        if (depth >= 2) next.add(m.key);
+        for (const w of m.weeks) {
+          if (depth >= 3) next.add(w.key);
+          for (const d of w.docs) {
+            if (depth >= 4) next.add(`d:${d.id}`);
+          }
+        }
+      }
+    }
+    setSpvExpandedIds(next);
+  };
+
+  useEffect(() => {
+    handleSetSpvDepth(spvExpandDepth);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spvReportTree.length]);
 
   const handleExportReportExcel = () => {
     if (!isFullReport) {
@@ -1459,12 +1630,13 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
               <thead>
                 <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold">
                   <th className="py-2.5 px-2.5 w-8 text-center">No</th>
-                  <th className="py-2.5 px-2.5 min-w-[180px]">Pos Aktivitas</th>
-                  <th className="py-2.5 px-2.5 min-w-[180px]">Uraian Kebutuhan</th>
-                  <th className="py-2.5 px-2.5 min-w-[130px]">Nominal (Rp)</th>
-                  <th className="py-2.5 px-2.5 min-w-[170px]">Metode Pencairan</th>
-                  <th className="py-2.5 px-2.5 min-w-[140px]">Penerima / Vendor</th>
-                  <th className="py-2.5 px-2.5 min-w-[140px]">Rekening / Info</th>
+                  <th className="py-2.5 px-2.5 min-w-[125px]">Jenis Akun</th>
+                  <th className="py-2.5 px-2.5 min-w-[155px]">Kelompok / Pos</th>
+                  <th className="py-2.5 px-2.5 min-w-[190px]">Item / Uraian Kebutuhan</th>
+                  <th className="py-2.5 px-2.5 min-w-[120px]">Harga (Rp)</th>
+                  <th className="py-2.5 px-2.5 min-w-[155px]">Metode (Tunai/TF)</th>
+                  <th className="py-2.5 px-2.5 min-w-[130px]">Penerima / Vendor</th>
+                  <th className="py-2.5 px-2.5 min-w-[130px]">Rekening / Info</th>
                   <th className="py-2.5 px-2 text-center w-10" />
                 </tr>
               </thead>
@@ -1472,6 +1644,26 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                 {reqItems.map((it, idx) => (
                   <tr key={it.id} className="bg-white dark:bg-slate-900">
                     <td className="py-2 px-2.5 text-center font-mono-num">{idx + 1}</td>
+                    <td className="py-1.5 px-2">
+                      <select
+                        value={it.accountType || 'Promosi'}
+                        onChange={(e) => {
+                          const acc = e.target.value as BudgetAccountType;
+                          setReqItems((p) =>
+                            p.map((x) =>
+                              x.id === it.id ? { ...x, accountType: acc, category: acc } : x
+                            )
+                          );
+                        }}
+                        className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold"
+                      >
+                        {BUDGET_ACCOUNT_TYPES.map((acc) => (
+                          <option key={acc} value={acc}>
+                            {acc}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
                     <td className="py-1.5 px-2">
                       {activeAnnual.activities.length > 0 ? (
                         <select
@@ -1487,7 +1679,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                                   ? {
                                       ...x,
                                       activityId: found.id,
-                                      category: found.category,
+                                      groupName: found.name,
                                       activityName: found.name,
                                     }
                                   : x
@@ -1496,7 +1688,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                           }}
                           className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
                         >
-                          <option value="">-- Pilih Pos Aktivitas --</option>
+                          <option value="">-- Pilih Pos --</option>
                           {activeAnnual.activities.map((a) => (
                             <option key={a.id} value={a.id}>
                               {a.category} - {a.name}
@@ -1506,7 +1698,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                       ) : (
                         <input
                           type="text"
-                          value={it.activityName}
+                          value={it.groupName ?? it.activityName}
                           onChange={(e) =>
                             setReqItems((p) =>
                               p.map((x) =>
@@ -1514,13 +1706,14 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                                   ? {
                                       ...x,
                                       activityId: `custom-${idx + 1}`,
+                                      groupName: e.target.value,
                                       activityName: e.target.value,
                                     }
                                   : x
                               )
                             )
                           }
-                          placeholder="Nama aktivitas..."
+                          placeholder="Kebutuhan Outlet / Marketing..."
                           className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
                         />
                       )}
@@ -1536,23 +1729,24 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                             )
                           )
                         }
-                        placeholder="Uraian..."
+                        placeholder="Item / uraian kebutuhan..."
                         className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
                       />
                     </td>
                     <td className="py-1.5 px-2">
                       <input
                         type="number"
-                        value={it.requestedAmount || ''}
-                        onChange={(e) =>
+                        value={it.unitPrice || ''}
+                        onChange={(e) => {
+                          const price = Number(e.target.value) || 0;
                           setReqItems((p) =>
                             p.map((x) =>
                               x.id === it.id
-                                ? { ...x, requestedAmount: Number(e.target.value) || 0 }
+                                ? { ...x, unitPrice: price, qty: 1, requestedAmount: price }
                                 : x
                             )
-                          )
-                        }
+                          );
+                        }}
                         placeholder="0"
                         className="w-full px-2 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 font-mono-num text-right"
                       />
@@ -1724,6 +1918,8 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                     .filter(
                       (r) =>
                         r.status !== 'draft' &&
+                        r.status !== 'closed' &&
+                        !r.printedAtISO &&
                         (monitorStatusFilter === 'all' || r.status === monitorStatusFilter)
                     )
                     .map((req) => {
@@ -1732,81 +1928,146 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                         req.disbursement?.method ??
                         req.items[0]?.disbursementMethod ??
                         'transfer_vendor';
+                      const isExpanded = expandedMonitorIds.has(req.id);
+                      const isApprovedOrLater = [
+                        'approved_manager',
+                        'disbursed',
+                        'lpj_submitted',
+                        'closed',
+                      ].includes(req.status);
                       return (
-                        <tr key={req.id} className="hover:bg-[#FDF9EC]/60 dark:hover:bg-slate-800/40">
-                          <td className="py-2.5 px-3 font-mono-num font-bold text-[#5C4E0E] dark:text-white">
-                            {req.docNumber}
-                          </td>
-                          <td className="py-2.5 px-3">{req.weekLabel}</td>
-                          <td className="py-2.5 px-3">
-                            {req.requesterName} ({req.division})
-                          </td>
-                          <td className="py-2.5 px-3">{req.managerApproval?.byName ?? '-'}</td>
-                          <td className="py-2.5 px-3">
-                            <div className="font-semibold">{DISBURSEMENT_METHOD_LABELS[method]}</div>
-                            {req.disbursement?.recipientName && (
-                              <div className="text-[11px] text-slate-400">
-                                Penerima: {req.disbursement.recipientName}
+                        <React.Fragment key={req.id}>
+                          <tr className="hover:bg-[#FDF9EC]/60 dark:hover:bg-slate-800/40">
+                            <td className="py-2.5 px-3 font-mono-num font-bold text-[#5C4E0E] dark:text-white whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedMonitorIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (next.has(req.id)) next.delete(req.id);
+                                    else next.add(req.id);
+                                    return next;
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 hover:underline"
+                                title="Klik untuk lihat list detail anggaran"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-3.5 h-3.5 text-amber-500" />
+                                ) : (
+                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                )}
+                                <span>{req.docNumber}</span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 font-normal">
+                                  {req.items.length} item
+                                </span>
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-3">{req.weekLabel}</td>
+                            <td className="py-2.5 px-3">
+                              {req.requesterName} ({req.division})
+                            </td>
+                            <td className="py-2.5 px-3">{req.managerApproval?.byName ?? '-'}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-semibold">{DISBURSEMENT_METHOD_LABELS[method]}</div>
+                              {req.disbursement?.recipientName && (
+                                <div className="text-[11px] text-slate-400">
+                                  Penerima: {req.disbursement.recipientName}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-num font-bold">
+                              {formatIDR(req.disbursement?.paidAmount ?? req.totalRequested)}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.color}`}>
+                                {st.label}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                {req.status === 'pending_manager' && isManagerOrAdmin && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setApprovalModalReq(req);
+                                      setApprovalNote('');
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Approval Manager</span>
+                                  </button>
+                                )}
+                                {isApprovedOrLater && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handlePrintAndMarkPrinted(req)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#5C4E0E] hover:bg-[#463b09] dark:bg-[#F9A602] dark:hover:bg-[#e09502] text-white dark:text-slate-950 text-[11px] font-bold"
+                                    title="Cetak Form Anggaran Pekanan (PDF)"
+                                  >
+                                    <Printer className="w-3.5 h-3.5" />
+                                    <span>Cetak</span>
+                                  </button>
+                                )}
                               </div>
-                            )}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono-num font-bold">
-                            {formatIDR(req.disbursement?.paidAmount ?? req.totalRequested)}
-                          </td>
-                          <td className="py-2.5 px-3">
-                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.color}`}>
-                              {st.label}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              {req.status === 'pending_manager' && isManagerOrAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setApprovalModalReq(req);
-                                    setApprovalNote('');
-                                  }}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  <span>Approval Manager</span>
-                                </button>
-                              )}
-                              {['approved_manager', 'disbursed', 'lpj_submitted', 'closed'].includes(
-                                req.status
-                              ) && (
-                                <button
-                                  type="button"
-                                  onClick={() => generateWeeklyApprovalPDF(req)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 text-[11px] font-semibold"
-                                >
-                                  <Printer className="w-3.5 h-3.5" />
-                                  <span>PDF TTD</span>
-                                </button>
-                              )}
-                              {req.status === 'approved_manager' && isFinanceOrAdmin && (
-                                <button
-                                  type="button"
-                                  onClick={() => openDisbursementModal(req)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
-                                >
-                                  <Banknote className="w-3.5 h-3.5" />
-                                  <span>Proses Cair</span>
-                                </button>
-                              )}
-                              {req.disbursement?.proofDataUrl && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPreviewDataUrl(req.disbursement!.proofDataUrl!)}
-                                  className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-semibold"
-                                >
-                                  Lihat Bukti
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-[#FDF9EC]/50 dark:bg-slate-950/40">
+                              <td colSpan={8} className="px-6 py-3">
+                                <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
+                                  <table className="w-full text-left border-collapse text-[11px]">
+                                    <thead>
+                                      <tr className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold border-b border-[#E8E2CC] dark:border-slate-700">
+                                        <th className="py-1.5 px-2.5 w-8 text-center">No</th>
+                                        <th className="py-1.5 px-2.5">Jenis Akun</th>
+                                        <th className="py-1.5 px-2.5">Kelompok / Pos</th>
+                                        <th className="py-1.5 px-2.5">Item / Uraian</th>
+                                        <th className="py-1.5 px-2.5 text-right">Harga</th>
+                                        <th className="py-1.5 px-2.5 text-center">QTY</th>
+                                        <th className="py-1.5 px-2.5 text-right">Biaya Total</th>
+                                        <th className="py-1.5 px-2.5">Metode</th>
+                                        <th className="py-1.5 px-2.5">Penerima</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
+                                      {req.items.map((it, idx) => (
+                                        <tr key={it.id}>
+                                          <td className="py-1.5 px-2.5 text-center font-mono-num">
+                                            {idx + 1}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 font-semibold">
+                                            {it.accountType || it.category || '-'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5">
+                                            {it.groupName || it.activityName || '-'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5">{it.description || '-'}</td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono-num">
+                                            {formatIDR(it.unitPrice ?? it.requestedAmount)}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 text-center font-mono-num">
+                                            {it.qty ?? 1}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono-num font-bold">
+                                            {formatIDR(it.requestedAmount)}
+                                          </td>
+                                          <td className="py-1.5 px-2.5">
+                                            {it.disbursementMethod === 'cash' ? 'Tunai' : 'TF'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5">
+                                            {it.recipientName || '-'}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
                       );
                     })}
                 </tbody>
@@ -1836,51 +2097,145 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
               </thead>
               <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
                 {scopedRequests
-                  .filter((r) => ['disbursed', 'lpj_submitted', 'closed'].includes(r.status))
+                  .filter((r) =>
+                    ['approved_manager', 'disbursed', 'lpj_submitted'].includes(r.status)
+                  )
                   .map((req) => {
                     const paid = req.disbursement?.paidAmount ?? req.totalRequested;
                     const realized = req.lpj?.totalRealized ?? 0;
                     const diff = paid - realized;
                     const st = WEEKLY_STATUS_META[req.status];
+                    const isLpjOpen = expandedLpjIds.has(req.id);
                     return (
-                      <tr key={req.id} className="hover:bg-[#FDF9EC]/60 dark:hover:bg-slate-800/40">
-                        <td className="py-2.5 px-3 font-mono-num font-bold text-[#5C4E0E] dark:text-white">
-                          {req.docNumber}
-                        </td>
-                        <td className="py-2.5 px-3">{req.weekLabel}</td>
-                        <td className="py-2.5 px-3">
-                          {req.requesterName} ({req.division})
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num font-semibold">
-                          {formatIDR(paid)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
-                          {realized > 0 ? formatIDR(realized) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num">
-                          {req.lpj ? formatIDR(diff) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-center">
-                          {req.lpj?.receipts.length ? `${req.lpj.receipts.length} Nota` : 'Belum ada'}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.color}`}>
-                            {st.label}
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-center">
-                          <button
-                            type="button"
-                            onClick={() => openLpjModal(req)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F9A602] hover:bg-[#e09502] text-slate-950 font-semibold text-[11px]"
-                          >
-                            <Receipt className="w-3.5 h-3.5" />
-                            <span>
-                              {req.status === 'closed' ? 'Lihat LPJ' : 'Input Realisasi & Nota'}
+                      <React.Fragment key={req.id}>
+                        <tr className="hover:bg-[#FDF9EC]/60 dark:hover:bg-slate-800/40">
+                          <td className="py-2.5 px-3 font-mono-num font-bold text-[#5C4E0E] dark:text-white whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedLpjIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(req.id)) next.delete(req.id);
+                                  else next.add(req.id);
+                                  return next;
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 hover:underline"
+                              title="Klik untuk lihat realisasi per list anggaran"
+                            >
+                              {isLpjOpen ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-amber-500" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                              )}
+                              <span>{req.docNumber}</span>
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 font-normal">
+                                {req.items.length} item
+                              </span>
+                            </button>
+                          </td>
+                          <td className="py-2.5 px-3">{req.weekLabel}</td>
+                          <td className="py-2.5 px-3">
+                            {req.requesterName} ({req.division})
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono-num font-semibold">
+                            {formatIDR(paid)}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                            {realized > 0 ? formatIDR(realized) : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono-num">
+                            {req.lpj ? formatIDR(diff) : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            {req.lpj?.receipts.length ? `${req.lpj.receipts.length} Nota` : 'Belum ada'}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.color}`}>
+                              {st.label}
                             </span>
-                          </button>
-                        </td>
-                      </tr>
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedLpjIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(req.id)) next.delete(req.id);
+                                  else next.add(req.id);
+                                  return next;
+                                })
+                              }
+                              className="px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 font-semibold text-[11px] hover:bg-[#FDF9EC]"
+                            >
+                              {isLpjOpen ? 'Tutup Detail' : 'Lihat Detail'}
+                            </button>
+                          </td>
+                        </tr>
+                        {isLpjOpen && (
+                          <tr className="bg-[#FDF9EC]/50 dark:bg-slate-950/40">
+                            <td colSpan={9} className="px-6 py-3">
+                              <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
+                                <table className="w-full text-left border-collapse text-[11px]">
+                                  <thead>
+                                    <tr className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold border-b border-[#E8E2CC] dark:border-slate-700">
+                                      <th className="py-1.5 px-2.5 w-8 text-center">No</th>
+                                      <th className="py-1.5 px-2.5">Jenis Akun</th>
+                                      <th className="py-1.5 px-2.5">Kelompok / Pos</th>
+                                      <th className="py-1.5 px-2.5">Item / Uraian</th>
+                                      <th className="py-1.5 px-2.5 text-right">Anggaran</th>
+                                      <th className="py-1.5 px-2.5 text-right text-emerald-700 dark:text-emerald-400">
+                                        Realisasi
+                                      </th>
+                                      <th className="py-1.5 px-2.5 text-right">Selisih</th>
+                                      <th className="py-1.5 px-2.5 text-center">Aksi</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
+                                    {req.items.map((it, idx) => {
+                                      const itemReal = it.realizedAmount || 0;
+                                      const itemDiff = it.requestedAmount - itemReal;
+                                      return (
+                                        <tr key={it.id}>
+                                          <td className="py-1.5 px-2.5 text-center font-mono-num">
+                                            {idx + 1}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 font-semibold">
+                                            {it.accountType || it.category || '-'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5">
+                                            {it.groupName || it.activityName || '-'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5">{it.description || '-'}</td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono-num">
+                                            {formatIDR(it.requestedAmount)}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                            {itemReal > 0 ? formatIDR(itemReal) : '-'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono-num">
+                                            {req.lpj ? formatIDR(itemDiff) : '-'}
+                                          </td>
+                                          <td className="py-1.5 px-2.5 text-center whitespace-nowrap">
+                                            <button
+                                              type="button"
+                                              onClick={() => openLpjModal(req, it.id)}
+                                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#F9A602] hover:bg-[#e09502] text-slate-950 font-semibold text-[11px]"
+                                            >
+                                              <Receipt className="w-3 h-3" />
+                                              <span>Input Realisasi &amp; Nota</span>
+                                            </button>
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     );
                   })}
               </tbody>
@@ -2064,72 +2419,305 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
         </div>
       )}
 
-      {/* VERSI 2: REPORT REALISASI MINGGUAN VS REALISASI (KHUSUS TIM / NON-MANAGER) */}
+      {/* VERSI 2: REPORT REALISASI LEVEL SPV (EXPAND/COLLAPSE: TAHUN -> BULAN -> WEEK -> NO. DOKUMEN -> DETAIL) */}
       {activeSection === 'report' && !isFullReport && (
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden shadow-xs">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold border-b border-[#C9BE98] dark:border-slate-700">
-                  <th className="py-2.5 px-3">Periode Minggu</th>
-                  <th className="py-2.5 px-3">No. Dokumen</th>
-                  <th className="py-2.5 px-3">Bagian / Pengaju</th>
-                  <th className="py-2.5 px-3">Rincian Aktivitas</th>
-                  <th className="py-2.5 px-3 text-right">Anggaran Mingguan</th>
-                  <th className="py-2.5 px-3 text-right">Dana Cair</th>
-                  <th className="py-2.5 px-3 text-right">Realisasi (LPJ)</th>
-                  <th className="py-2.5 px-3 text-right">Selisih</th>
-                  <th className="py-2.5 px-3">Status</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
-                {scopedRequests.length === 0 ? (
-                  <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-400">
-                      Belum ada data anggaran mingguan &amp; realisasi milik Anda pada tahun {selectedYear}.
-                    </td>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-3 text-xs">
+            <span className="font-bold text-[#5C4E0E] dark:text-white">
+              List Detail per Nomor Dokumen (Level SPV)
+            </span>
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700">
+              {(
+                [
+                  { depth: 0, label: 'Tahun' },
+                  { depth: 1, label: 'Bulan' },
+                  { depth: 2, label: 'Week' },
+                  { depth: 4, label: 'Detail Anggaran' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.label}
+                  type="button"
+                  onClick={() => handleSetSpvDepth(opt.depth)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                    spvExpandDepth === opt.depth
+                      ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-slate-950'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden shadow-xs">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold border-b border-[#C9BE98] dark:border-slate-700">
+                    <th className="py-2.5 px-3 min-w-[260px]">
+                      Tahun / Bulan / Week / No. Dokumen
+                    </th>
+                    <th className="py-2.5 px-3">Bagian / Pengaju</th>
+                    <th className="py-2.5 px-3 text-right">Anggaran Mingguan</th>
+                    <th className="py-2.5 px-3 text-right">Realisasi</th>
+                    <th className="py-2.5 px-3 text-right">Selisih</th>
+                    <th className="py-2.5 px-3 text-right">Serapan</th>
+                    <th className="py-2.5 px-3">Status</th>
                   </tr>
-                ) : (
-                  scopedRequests.map((r) => {
-                    const paid = r.disbursement?.paidAmount ?? 0;
-                    const real = r.lpj?.totalRealized ?? 0;
-                    const diff = r.totalRequested - real;
-                    const st = WEEKLY_STATUS_META[r.status];
-                    return (
-                      <tr key={r.id} className="hover:bg-[#FDF9EC]/60 dark:hover:bg-slate-800/40">
-                        <td className="py-2.5 px-3 font-semibold">{r.weekLabel}</td>
-                        <td className="py-2.5 px-3 font-mono-num font-bold text-[#5C4E0E] dark:text-white">
-                          {r.docNumber}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {r.requesterName} ({r.division})
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {r.items.map((i) => i.activityName).join(', ')}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num font-semibold">
-                          {formatIDR(r.totalRequested)}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num">
-                          {paid > 0 ? formatIDR(paid) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
-                          {real > 0 ? formatIDR(real) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num">
-                          {formatIDR(diff)}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.color}`}>
-                            {st.label}
-                          </span>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
+                  {spvReportTree.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-400">
+                        Belum ada data anggaran &amp; realisasi milik Anda pada tahun {selectedYear}.
+                      </td>
+                    </tr>
+                  ) : (
+                    spvReportTree.map((y) => {
+                      const yOpen = spvExpandedIds.has(y.key);
+                      const yDiff = y.budget - y.realized;
+                      const yPct = y.budget > 0 ? (y.realized / y.budget) * 100 : 0;
+                      const toggle = (k: string) =>
+                        setSpvExpandedIds((prev) => {
+                          const next = new Set(prev);
+                          if (next.has(k)) next.delete(k);
+                          else next.add(k);
+                          return next;
+                        });
+                      return (
+                        <React.Fragment key={y.key}>
+                          <tr
+                            onClick={() => toggle(y.key)}
+                            className="bg-[#FAF5E4] dark:bg-slate-800/80 font-bold text-[#5C4E0E] dark:text-white cursor-pointer"
+                          >
+                            <td className="py-2.5 px-3">
+                              <span className="inline-flex items-center gap-1.5">
+                                {yOpen ? (
+                                  <ChevronDown className="w-4 h-4 text-amber-500" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4 text-slate-400" />
+                                )}
+                                {y.label}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3">-</td>
+                            <td className="py-2.5 px-3 text-right font-mono-num">
+                              {formatIDR(y.budget)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                              {formatIDR(y.realized)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-num">
+                              {formatIDR(yDiff)}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono-num">
+                              {yPct.toFixed(1)}%
+                            </td>
+                            <td className="py-2.5 px-3">-</td>
+                          </tr>
+
+                          {yOpen &&
+                            y.months.map((m) => {
+                              const mOpen = spvExpandedIds.has(m.key);
+                              const mDiff = m.budget - m.realized;
+                              const mPct = m.budget > 0 ? (m.realized / m.budget) * 100 : 0;
+                              return (
+                                <React.Fragment key={m.key}>
+                                  <tr
+                                    onClick={() => toggle(m.key)}
+                                    className="bg-[#FDF9EC]/80 dark:bg-slate-900 font-semibold text-slate-800 dark:text-slate-100 cursor-pointer"
+                                  >
+                                    <td className="py-2 px-3 pl-7">
+                                      <span className="inline-flex items-center gap-1.5">
+                                        {mOpen ? (
+                                          <ChevronDown className="w-3.5 h-3.5 text-amber-500" />
+                                        ) : (
+                                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                        )}
+                                        {m.label}
+                                      </span>
+                                    </td>
+                                    <td className="py-2 px-3">-</td>
+                                    <td className="py-2 px-3 text-right font-mono-num">
+                                      {formatIDR(m.budget)}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                                      {formatIDR(m.realized)}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono-num">
+                                      {formatIDR(mDiff)}
+                                    </td>
+                                    <td className="py-2 px-3 text-right font-mono-num">
+                                      {mPct.toFixed(1)}%
+                                    </td>
+                                    <td className="py-2 px-3">-</td>
+                                  </tr>
+
+                                  {mOpen &&
+                                    m.weeks.map((w) => {
+                                      const wOpen = spvExpandedIds.has(w.key);
+                                      const wDiff = w.budget - w.realized;
+                                      const wPct = w.budget > 0 ? (w.realized / w.budget) * 100 : 0;
+                                      return (
+                                        <React.Fragment key={w.key}>
+                                          <tr
+                                            onClick={() => toggle(w.key)}
+                                            className="bg-white dark:bg-slate-900/70 font-medium text-slate-700 dark:text-slate-200 cursor-pointer hover:bg-[#FDF9EC]/60"
+                                          >
+                                            <td className="py-2 px-3 pl-11">
+                                              <span className="inline-flex items-center gap-1.5">
+                                                {wOpen ? (
+                                                  <ChevronDown className="w-3.5 h-3.5 text-amber-500" />
+                                                ) : (
+                                                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                                )}
+                                                {w.label}
+                                              </span>
+                                            </td>
+                                            <td className="py-2 px-3">
+                                              {w.docs.length} Dokumen
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-mono-num">
+                                              {formatIDR(w.budget)}
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                                              {formatIDR(w.realized)}
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-mono-num">
+                                              {formatIDR(wDiff)}
+                                            </td>
+                                            <td className="py-2 px-3 text-right font-mono-num">
+                                              {wPct.toFixed(1)}%
+                                            </td>
+                                            <td className="py-2 px-3">-</td>
+                                          </tr>
+
+                                          {wOpen &&
+                                            w.docs.map((doc) => {
+                                              const dKey = `d:${doc.id}`;
+                                              const dOpen = spvExpandedIds.has(dKey);
+                                              const dReal = doc.lpj?.totalRealized ?? 0;
+                                              const dDiff = doc.totalRequested - dReal;
+                                              const dPct =
+                                                doc.totalRequested > 0
+                                                  ? (dReal / doc.totalRequested) * 100
+                                                  : 0;
+                                              const st = WEEKLY_STATUS_META[doc.status];
+                                              return (
+                                                <React.Fragment key={doc.id}>
+                                                  <tr
+                                                    onClick={() => toggle(dKey)}
+                                                    className="bg-slate-50/70 dark:bg-slate-950/30 cursor-pointer hover:bg-[#FDF9EC]"
+                                                  >
+                                                    <td className="py-2 px-3 pl-16 font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300">
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        {dOpen ? (
+                                                          <ChevronDown className="w-3.5 h-3.5 text-amber-500" />
+                                                        ) : (
+                                                          <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                                                        )}
+                                                        <span>{doc.docNumber}</span>
+                                                      </span>
+                                                    </td>
+                                                    <td className="py-2 px-3">
+                                                      {doc.requesterName} ({doc.division})
+                                                    </td>
+                                                    <td className="py-2 px-3 text-right font-mono-num font-semibold">
+                                                      {formatIDR(doc.totalRequested)}
+                                                    </td>
+                                                    <td className="py-2 px-3 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                                      {dReal > 0 ? formatIDR(dReal) : '-'}
+                                                    </td>
+                                                    <td className="py-2 px-3 text-right font-mono-num">
+                                                      {formatIDR(dDiff)}
+                                                    </td>
+                                                    <td className="py-2 px-3 text-right font-mono-num">
+                                                      {dPct.toFixed(1)}%
+                                                    </td>
+                                                    <td className="py-2 px-3">
+                                                      <span
+                                                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${st.color}`}
+                                                      >
+                                                        {st.label}
+                                                      </span>
+                                                    </td>
+                                                  </tr>
+
+                                                  {dOpen && (
+                                                    <tr className="bg-white dark:bg-slate-900">
+                                                      <td colSpan={7} className="pl-20 pr-4 py-2.5">
+                                                        <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden">
+                                                          <table className="w-full text-left border-collapse text-[11px]">
+                                                            <thead>
+                                                              <tr className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold">
+                                                                <th className="py-1.5 px-2.5 w-8 text-center">No</th>
+                                                                <th className="py-1.5 px-2.5">Jenis Akun</th>
+                                                                <th className="py-1.5 px-2.5">Kelompok / Pos</th>
+                                                                <th className="py-1.5 px-2.5">Item / Uraian</th>
+                                                                <th className="py-1.5 px-2.5">Metode</th>
+                                                                <th className="py-1.5 px-2.5 text-right">Anggaran</th>
+                                                                <th className="py-1.5 px-2.5 text-right text-emerald-700 dark:text-emerald-400">
+                                                                  Realisasi
+                                                                </th>
+                                                                <th className="py-1.5 px-2.5 text-right">Selisih</th>
+                                                              </tr>
+                                                            </thead>
+                                                            <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
+                                                              {doc.items.map((it, iIdx) => {
+                                                                const iReal = it.realizedAmount || 0;
+                                                                return (
+                                                                  <tr key={it.id}>
+                                                                    <td className="py-1.5 px-2.5 text-center font-mono-num">
+                                                                      {iIdx + 1}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5 font-semibold">
+                                                                      {it.accountType || it.category || '-'}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5">
+                                                                      {it.groupName || it.activityName || '-'}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5">
+                                                                      {it.description || '-'}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5">
+                                                                      {PDF_METHOD_LABELS[it.disbursementMethod] ?? 'TF'}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5 text-right font-mono-num">
+                                                                      {formatIDR(it.requestedAmount)}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                                                      {iReal > 0 ? formatIDR(iReal) : '-'}
+                                                                    </td>
+                                                                    <td className="py-1.5 px-2.5 text-right font-mono-num">
+                                                                      {formatIDR(it.requestedAmount - iReal)}
+                                                                    </td>
+                                                                  </tr>
+                                                                );
+                                                              })}
+                                                            </tbody>
+                                                          </table>
+                                                        </div>
+                                                      </td>
+                                                    </tr>
+                                                  )}
+                                                </React.Fragment>
+                                              );
+                                            })}
+                                        </React.Fragment>
+                                      );
+                                    })}
+                                </React.Fragment>
+                              );
+                            })}
+                        </React.Fragment>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}
@@ -2266,201 +2854,78 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
         </div>
       )}
 
-      {/* MODAL: PROSES PENCAIRAN FINANCE */}
-      {disbModalReq && (
-        <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 p-5 space-y-4 text-xs">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-base text-[#5C4E0E] dark:text-white">
-                Pencairan Finance — {disbModalReq.docNumber}
-              </h3>
-              <button type="button" onClick={() => setDisbModalReq(null)}>
-                <X className="w-4 h-4 text-slate-400" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-semibold mb-1">Metode Pencairan</label>
-                <select
-                  value={disbMethod}
-                  onChange={(e) => setDisbMethod(e.target.value as DisbursementMethod)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
-                >
-                  {Object.entries(DISBURSEMENT_METHOD_LABELS).map(([k, lbl]) => (
-                    <option key={k} value={k}>
-                      {lbl}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Nominal Cair (Rp)</label>
-                <input
-                  type="number"
-                  value={disbAmount}
-                  onChange={(e) => setDisbAmount(Number(e.target.value) || 0)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 font-mono-num"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Nama Penerima / Vendor / Manager</label>
-                <input
-                  type="text"
-                  value={disbRecipient}
-                  onChange={(e) => setDisbRecipient(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold mb-1">Rekening / No. Voucher Kas</label>
-                <input
-                  type="text"
-                  value={disbMethod === 'cash' ? disbVoucher : disbBank}
-                  onChange={(e) =>
-                    disbMethod === 'cash' ? setDisbVoucher(e.target.value) : setDisbBank(e.target.value)
-                  }
-                  placeholder={disbMethod === 'cash' ? 'No. Voucher Kas' : 'BCA / Mandiri / VA'}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
-                />
-              </div>
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Upload Bukti Transfer / Tanda Terima</label>
-              <input
-                type="file"
-                accept="image/*,.pdf"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0];
-                  if (!f) return;
-                  setDisbProofName(f.name);
-                  setDisbProofUrl(await readFileAsCompressedDataUrl(f));
-                }}
-                className="w-full text-xs"
-              />
-              {disbProofName && (
-                <div className="text-[11px] text-emerald-600 mt-1">Terlampir: {disbProofName}</div>
-              )}
-            </div>
-            <div>
-              <label className="block font-semibold mb-1">Catatan Finance</label>
-              <input
-                type="text"
-                value={disbNotes}
-                onChange={(e) => setDisbNotes(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setDisbModalReq(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDisbursement}
-                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-              >
-                Konfirmasi Cair
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: LAPORAN PERTANGGUNG JAWABAN ANGGARAN (LPJ + NOTA) */}
+      {/* MODAL: LAPORAN PERTANGGUNG JAWABAN ANGGARAN (LPJ + NOTA OPSIONAL) */}
       {lpjModalReq && (
         <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
           <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 p-5 space-y-4 text-xs">
             <div className="flex items-center justify-between border-b border-[#E8E2CC] dark:border-slate-800 pb-3">
               <h3 className="font-bold text-base text-[#5C4E0E] dark:text-white">
-                Laporan Pertanggung Jawaban Anggaran — {lpjModalReq.docNumber}
+                Input Realisasi &amp; Nota (Opsional) — {lpjModalReq.docNumber}
               </h3>
-              <button type="button" onClick={() => setLpjModalReq(null)}>
+              <button
+                type="button"
+                onClick={() => {
+                  setLpjModalReq(null);
+                  setLpjFocusItemId(null);
+                }}
+              >
                 <X className="w-4 h-4 text-slate-400" />
               </button>
             </div>
 
             <div className="space-y-2">
-              {lpjItems.map((it) => (
-                <div
-                  key={it.id}
-                  className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center p-2.5 rounded-xl bg-[#FDF9EC]/70 dark:bg-slate-800/60 border border-[#E8E2CC] dark:border-slate-800"
-                >
-                  <div>
-                    <div className="font-bold">{it.activityName}</div>
-                    <div className="text-[11px] text-slate-400">{it.description}</div>
-                  </div>
-                  <div className="font-mono-num">
-                    Diajukan: <strong>{formatIDR(it.requestedAmount)}</strong>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-semibold mb-0.5">Realisasi Aktual (Rp)</label>
-                    <input
-                      type="number"
-                      disabled={lpjModalReq.status === 'closed'}
-                      value={it.realizedAmount}
-                      onChange={(e) =>
-                        setLpjItems((p) =>
-                          p.map((x) =>
-                            x.id === it.id
-                              ? { ...x, realizedAmount: Number(e.target.value) || 0 }
-                              : x
+              {lpjItems
+                .filter((it) => !lpjFocusItemId || it.id === lpjFocusItemId)
+                .map((it) => (
+                  <div
+                    key={it.id}
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center p-2.5 rounded-xl bg-[#FDF9EC]/70 dark:bg-slate-800/60 border border-[#E8E2CC] dark:border-slate-800"
+                  >
+                    <div>
+                      <div className="font-bold">{it.groupName || it.activityName}</div>
+                      <div className="text-[11px] text-slate-400">{it.description}</div>
+                    </div>
+                    <div className="font-mono-num">
+                      Anggaran: <strong>{formatIDR(it.requestedAmount)}</strong>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-semibold mb-0.5">
+                        Realisasi Aktual (Rp)
+                      </label>
+                      <input
+                        type="number"
+                        value={it.realizedAmount}
+                        onChange={(e) =>
+                          setLpjItems((p) =>
+                            p.map((x) =>
+                              x.id === it.id
+                                ? { ...x, realizedAmount: Number(e.target.value) || 0 }
+                                : x
+                            )
                           )
-                        )
-                      }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num"
-                    />
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num"
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
             </div>
 
-            {(() => {
-              const paid = lpjModalReq.disbursement?.paidAmount ?? lpjModalReq.totalRequested;
-              const realTotal = lpjItems.reduce((s, i) => s + (i.realizedAmount || 0), 0);
-              const diff = paid - realTotal;
-              return (
-                <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/80 flex flex-wrap justify-between gap-2 font-mono-num">
-                  <span>Dana Cair: <strong>{formatIDR(paid)}</strong></span>
-                  <span>Total Nota Realisasi: <strong>{formatIDR(realTotal)}</strong></span>
-                  <span
-                    className={
-                      diff > 0
-                        ? 'text-amber-600 font-bold'
-                        : diff < 0
-                        ? 'text-rose-600 font-bold'
-                        : 'text-emerald-600 font-bold'
-                    }
-                  >
-                    Selisih: {formatIDR(diff)}{' '}
-                    {diff > 0
-                      ? '(Sisa Lebih — Kembalikan ke Finance)'
-                      : diff < 0
-                      ? '(Kurang Bayar — Reimburse Selisih)'
-                      : '(Pas)'}
-                  </span>
-                </div>
-              );
-            })()}
-
             <div className="space-y-2">
-              <label className="block font-bold">Lampiran Nota Pembelian / Pembayaran</label>
-              {lpjModalReq.status !== 'closed' && (
-                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-[#5C4E0E]/40 cursor-pointer hover:bg-[#FDF9EC]">
-                  <Paperclip className="w-4 h-4 text-[#F9A602]" />
-                  <span>Pilih / Tambah Foto Nota atau PDF</span>
-                  <input
-                    type="file"
-                    multiple
-                    accept="image/*,.pdf"
-                    onChange={handleUploadReceiptFiles}
-                    className="hidden"
-                  />
-                </label>
-              )}
+              <label className="block font-bold">
+                Lampiran Nota Pembelian / Pembayaran (Opsional)
+              </label>
+              <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-dashed border-[#5C4E0E]/40 cursor-pointer hover:bg-[#FDF9EC]">
+                <Paperclip className="w-4 h-4 text-[#F9A602]" />
+                <span>Pilih / Tambah Foto Nota atau PDF (Opsional)</span>
+                <input
+                  type="file"
+                  multiple
+                  accept="image/*,.pdf"
+                  onChange={handleUploadReceiptFiles}
+                  className="hidden"
+                />
+              </label>
               <div className="flex flex-wrap gap-2">
                 {lpjReceipts.map((rcp) => (
                   <div
@@ -2475,62 +2940,37 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                     >
                       {rcp.fileName}
                     </button>
-                    {lpjModalReq.status !== 'closed' && (
-                      <button
-                        type="button"
-                        onClick={() => setLpjReceipts((p) => p.filter((x) => x.id !== rcp.id))}
-                        className="text-rose-500"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setLpjReceipts((p) => p.filter((x) => x.id !== rcp.id))}
+                      className="text-rose-500"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 ))}
               </div>
             </div>
 
-            {isFinanceOrAdmin && lpjModalReq.status !== 'closed' && (
-              <div>
-                <label className="block font-semibold mb-1">Catatan Verifikasi Finance</label>
-                <input
-                  type="text"
-                  value={lpjFinanceNote}
-                  onChange={(e) => setLpjFinanceNote(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
-                />
-              </div>
-            )}
-
             <div className="flex justify-end gap-2 pt-2 border-t border-[#E8E2CC] dark:border-slate-800">
               <button
                 type="button"
-                onClick={() => setLpjModalReq(null)}
+                onClick={() => {
+                  setLpjModalReq(null);
+                  setLpjFocusItemId(null);
+                }}
                 className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 font-semibold"
               >
-                Tutup
+                Batal
               </button>
-              {lpjModalReq.status !== 'closed' && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => handleSaveLpj(false)}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#F9A602] text-slate-950 font-bold"
-                  >
-                    <FileCheck2 className="w-4 h-4" />
-                    <span>Simpan &amp; Submit LPJ</span>
-                  </button>
-                  {isFinanceOrAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => handleSaveLpj(true)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
-                    >
-                      <ClipboardCheck className="w-4 h-4" />
-                      <span>Verifikasi &amp; Tutup Buku (Finance)</span>
-                    </button>
-                  )}
-                </>
-              )}
+              <button
+                type="button"
+                onClick={handleSaveLpj}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold"
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>Simpan &amp; Submit Realisasi</span>
+              </button>
             </div>
           </div>
         </div>

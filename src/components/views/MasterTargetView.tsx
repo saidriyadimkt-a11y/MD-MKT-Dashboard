@@ -476,7 +476,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
   const [isParsingExcel, setIsParsingExcel] = useState(false);
   const [isApplyingImport, setIsApplyingImport] = useState(false);
 
-  // Hydrate latest Master Target from PostgreSQL on mount and listen for external syncs
+  // Hydrate latest Master Target from PostgreSQL on mount and listen for external/cross-device syncs
   useEffect(() => {
     setStoreData(readMasterTargetStore(channel));
     setHasUnsavedChanges(false);
@@ -491,6 +491,23 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
     window.addEventListener(MASTER_TARGET_UPDATED_EVENT, onUpdated);
     return () => window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, onUpdated);
   }, [channel]);
+
+  useEffect(() => {
+    const syncLatestFromServer = () => {
+      if (document.visibilityState !== 'visible' || hasUnsavedChanges || isSaving) return;
+      void hydrateMasterTargetFromApi(channel);
+    };
+    window.addEventListener('focus', syncLatestFromServer);
+    window.addEventListener('mdmkt:global-refresh', syncLatestFromServer);
+    document.addEventListener('visibilitychange', syncLatestFromServer);
+    const poll = window.setInterval(syncLatestFromServer, 30000);
+    return () => {
+      window.removeEventListener('focus', syncLatestFromServer);
+      window.removeEventListener('mdmkt:global-refresh', syncLatestFromServer);
+      document.removeEventListener('visibilitychange', syncLatestFromServer);
+      window.clearInterval(poll);
+    };
+  }, [channel, hasUnsavedChanges, isSaving]);
 
   const retailBranches = useMemo(
     () =>

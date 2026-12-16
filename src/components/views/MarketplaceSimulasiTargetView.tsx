@@ -49,6 +49,7 @@ import {
 } from '../../utils/tagProductRules';
 import {
   createEmptyYearData,
+  hydrateMasterTargetFromApi,
   readMasterTargetStore,
   writeMasterTargetStore,
   type MonthCode,
@@ -235,8 +236,8 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
   const masterTagIndex = useMemo(() => buildMasterTagItemIndex(), []);
 
   // Hydrate store & Marketplace sales dataset
-  const hydrateAll = useCallback(async () => {
-    setIsLoading(true);
+  const hydrateAll = useCallback(async (silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const [loadedStore, loadedSales] = await Promise.all([
         loadMpTargetStore(),
@@ -246,20 +247,31 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
       setMpSalesData(loadedSales);
       setIsDirty(false);
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void hydrateAll();
-    const onSync = () => void hydrateAll();
+    void hydrateAll(false);
+    const onSync = () => void hydrateAll(true);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible' && !isDirty) {
+        void hydrateAll(true);
+      }
+    };
     window.addEventListener(MP_TARGET_SYNC_EVENT, onSync);
     window.addEventListener('mdmkt:global-refresh', onSync);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const poll = window.setInterval(onFocusOrVisible, 30000);
     return () => {
       window.removeEventListener(MP_TARGET_SYNC_EVENT, onSync);
       window.removeEventListener('mdmkt:global-refresh', onSync);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(poll);
     };
-  }, [hydrateAll]);
+  }, [hydrateAll, isDirty]);
 
   // Close popovers on outside click
   useEffect(() => {
@@ -916,9 +928,14 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
     if (!canEdit) return;
     setIsSaving(true);
     try {
-      await saveMpTargetStore(storeMap);
+      const res = await saveMpTargetStore(storeMap);
       setIsDirty(false);
-      pushToast(`Simulasi Target Marketplace (${mLabels.curFull}) berhasil disimpan.`, 'success');
+      pushToast(
+        res.syncedToDb
+          ? `Simulasi Target Marketplace (${mLabels.curFull}) berhasil disimpan ke database & tersinkron ke semua perangkat.`
+          : `Simulasi Target Marketplace (${mLabels.curFull}) tersimpan lokal (belum tersinkron ke server${res.error ? `: ${res.error}` : ''}).`,
+        res.syncedToDb ? 'success' : 'warning'
+      );
     } catch {
       pushToast('Gagal menyimpan Simulasi Target Marketplace.', 'warning');
     } finally {
@@ -956,11 +973,12 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
           updatedAtISO: postedAtISO,
         },
       };
-      await saveMpTargetStore(nextMap);
+      const saveRes = await saveMpTargetStore(nextMap);
       setStoreMap(nextMap);
       setIsDirty(false);
 
       // Sync monthly Marketplace totals into Master Target (channel = 'marketplace')
+      await hydrateMasterTargetFromApi('marketplace').catch(() => undefined);
       const monthCode = String(selectedMonth).padStart(2, '0') as MonthCode;
       const yearKey = String(selectedYear);
       const mtStore = readMasterTargetStore('marketplace');
@@ -979,7 +997,7 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
           },
         },
       };
-      await writeMasterTargetStore(
+      const mtRes = await writeMasterTargetStore(
         {
           version: 1,
           years: {
@@ -991,8 +1009,10 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
       );
 
       pushToast(
-        `Target Marketplace ${mLabels.curFull} (${allRows.length.toLocaleString('id-ID')} SKU) berhasil diposting ke Master Target.`,
-        'success'
+        saveRes.syncedToDb && mtRes.syncedToDb
+          ? `Target Marketplace ${mLabels.curFull} (${allRows.length.toLocaleString('id-ID')} SKU) berhasil diposting ke Master Target & tersinkron ke database.`
+          : `Target Marketplace ${mLabels.curFull} (${allRows.length.toLocaleString('id-ID')} SKU) diposting lokal (sebagian belum tersinkron ke server).`,
+        saveRes.syncedToDb && mtRes.syncedToDb ? 'success' : 'warning'
       );
     } catch {
       pushToast('Gagal memposting Target Marketplace.', 'warning');

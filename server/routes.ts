@@ -2939,6 +2939,7 @@ export function registerApiRoutes(app: Express): void {
     'master_tag_rules',
     'master_target_budget',
     'master_target_budget_marketplace',
+    'mp_target_sim_store',
     'report_gm_group_budgets',
     'default_branches_template',
     'app_default_snapshot',

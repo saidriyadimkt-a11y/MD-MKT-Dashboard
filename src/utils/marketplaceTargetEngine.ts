@@ -403,19 +403,30 @@ export async function loadMpTargetStore(): Promise<MpTargetStoreMap> {
   return resolved;
 }
 
-export async function saveMpTargetStore(store: MpTargetStoreMap): Promise<void> {
+export async function saveMpTargetStore(
+  store: MpTargetStoreMap
+): Promise<{ ok: boolean; syncedToDb: boolean; error?: string }> {
   memStore = store;
   await idbSet(IDB_KEY, store).catch(() => {});
+  let syncedToDb = false;
+  let error: string | undefined;
   if (isDbConnected()) {
-    await apiFetch(`/api/reports/config/${API_KEY}`, {
+    const res = await apiFetch(`/api/reports/config/${API_KEY}`, {
       method: 'PUT',
       body: JSON.stringify({ data: store }),
       silent: true,
     });
+    if (res.ok) {
+      syncedToDb = true;
+    } else {
+      error = res.error || `HTTP ${res.status}`;
+      console.warn('[Marketplace Target] Gagal menyimpan ke PostgreSQL:', error);
+    }
   }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(MP_TARGET_SYNC_EVENT));
   }
+  return { ok: true, syncedToDb, error };
 }
 
 // ==================== EXCEL IMPORT / TEMPLATE / EXPORT ====================
