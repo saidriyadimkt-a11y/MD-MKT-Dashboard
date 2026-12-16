@@ -36,6 +36,21 @@ const ModulePlaceholderView = lazy(() =>
     default: m.ModulePlaceholderView,
   }))
 );
+const MonitoringFlushOutView = lazy(() =>
+  import('./components/views/MonitoringFlushOutView').then((m) => ({
+    default: m.MonitoringFlushOutView,
+  }))
+);
+const MonitoringReturnView = lazy(() =>
+  import('./components/views/MonitoringReturnView').then((m) => ({
+    default: m.MonitoringReturnView,
+  }))
+);
+const CampaignView = lazy(() =>
+  import('./components/views/CampaignView').then((m) => ({
+    default: m.CampaignView,
+  }))
+);
 const SalesPerformView = lazy(() =>
   import('./components/views/SalesPerformView').then((m) => ({
     default: m.SalesPerformView,
@@ -141,9 +156,24 @@ const ChatbotSettingsView = lazy(() =>
     default: m.ChatbotSettingsView,
   }))
 );
+const EventManagementView = lazy(() =>
+  import('./components/views/EventManagementView').then((m) => ({
+    default: m.EventManagementView,
+  }))
+);
+const ProgramActivityView = lazy(() =>
+  import('./components/views/ProgramActivityView').then((m) => ({
+    default: m.ProgramActivityView,
+  }))
+);
 const MarketplaceReportSalesView = lazy(() =>
   import('./components/views/MarketplaceReportSalesView').then((m) => ({
     default: m.MarketplaceReportSalesView,
+  }))
+);
+const MarketplaceDailySalesView = lazy(() =>
+  import('./components/views/MarketplaceDailySalesView').then((m) => ({
+    default: m.MarketplaceDailySalesView,
   }))
 );
 const MarketingDashboardView = lazy(() =>
@@ -377,7 +407,40 @@ const DashboardShell: React.FC = () => {
         );
       }
       if (activeNode.id === 'mp-report-sales') {
-        return <MarketplaceReportSalesView />;
+        return <MarketplaceReportSalesView key="mp-sales" initialTab="sales" />;
+      }
+      if (activeNode.id === 'mp-report-daily-sales') {
+        return <MarketplaceDailySalesView />;
+      }
+      if (activeNode.id === 'crm-event-proposal') {
+        return <EventManagementView key="event-proposal" mode="proposal" />;
+      }
+      if (activeNode.id === 'crm-event-jadwal') {
+        return <EventManagementView key="event-schedule" mode="schedule" />;
+      }
+      if (activeNode.id === 'crm-event-report') {
+        return <EventManagementView key="event-report" mode="report" />;
+      }
+      if (activeNode.id === 'crm-program-activity') {
+        return <ProgramActivityView />;
+      }
+      if (activeNode.id === 'crm-campaign-pengajuan') {
+        return <CampaignView key="campaign-submission" mode="submission" />;
+      }
+      if (activeNode.id === 'crm-campaign-monitoring') {
+        return <CampaignView key="campaign-monitoring" mode="monitoring" />;
+      }
+      if (activeNode.id === 'crm-campaign-report') {
+        return <CampaignView key="campaign-report" mode="report" />;
+      }
+      if (activeNode.id === 'inv-flush-out-food' || activeNode.id === 'inv-flush-out') {
+        return <MonitoringFlushOutView key="flush-out-food" mode="food" />;
+      }
+      if (activeNode.id === 'inv-flush-out-nonfood') {
+        return <MonitoringFlushOutView key="flush-out-nonfood" mode="non-food" />;
+      }
+      if (activeNode.id === 'inv-monitoring-return') {
+        return <MonitoringReturnView />;
       }
       return <ModulePlaceholderView moduleId={activeModule} node={activeNode} />;
     }

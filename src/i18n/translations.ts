@@ -75,6 +75,10 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     // 1. Marketing
     'prm-kkp': 'Promo Worksheet (KKP)',
     'crm-member': 'Membership',
+    'crm-campaign': 'Campaign',
+    'crm-campaign-pengajuan': 'Submission',
+    'crm-campaign-monitoring': 'Monitoring',
+    'crm-campaign-report': 'Report',
     'crm-dm-meta': 'Meta',
     'crm-dm-tiktok': 'TikTok',
     'crm-dm-google': 'Google',
@@ -88,6 +92,10 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     // 2. Merchandising
     'inv-product-view': 'Product View',
     'inv-mino-pkm': 'Minor - MPKM',
+    'inv-flush-out': 'Monitoring Flush Out',
+    'inv-flush-out-food': 'Food',
+    'inv-flush-out-nonfood': 'Non-Food',
+    'inv-monitoring-return': 'Monitoring Return',
     'inv-purchase-order': 'Purchase Order',
     'inv-po-jwp': 'JWP (Jadwal PO)',
     'inv-po-monitoring': 'Monitoring',
@@ -123,9 +131,10 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'inv-po-report': 'PO Report',
     'mp-report': 'Marketplace Report',
     'mp-report-sales': 'Sales',
+    'mp-report-daily-sales': 'Daily Sales',
     'mp-report-promo': 'Promo',
     'mp-report-ads': 'Ads',
-    'crm-event-report': 'Event & CS Report',
+    'crm-event-report': 'Event Report',
     'ar-ai-analytic': 'AI Analytic',
 
     // 6. Master
@@ -147,6 +156,10 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     // 1. Marketing
     'prm-kkp': 'Promo Worksheet (KKP)',
     'crm-member': 'Membership',
+    'crm-campaign': 'Campaign',
+    'crm-campaign-pengajuan': 'Submission',
+    'crm-campaign-monitoring': 'Monitoring',
+    'crm-campaign-report': 'Report',
     'crm-dm-meta': 'Meta',
     'crm-dm-tiktok': 'TikTok',
     'crm-dm-google': 'Google',
@@ -160,6 +173,10 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     // 2. Merchandising
     'inv-product-view': 'Product View',
     'inv-mino-pkm': 'Minor - MPKM',
+    'inv-flush-out': 'Monitoring Flush Out',
+    'inv-flush-out-food': 'Food',
+    'inv-flush-out-nonfood': 'Non-Food',
+    'inv-monitoring-return': 'Monitoring Return',
     'inv-purchase-order': 'Purchase Order',
     'inv-po-jwp': 'JWP (Jadwal PO)',
     'inv-po-monitoring': 'Monitoring',
@@ -195,9 +212,10 @@ export const NAV_NODE_TRANSLATIONS: Record<AppLanguage, Record<string, string>> 
     'inv-po-report': 'PO Report',
     'mp-report': 'Marketplace Report',
     'mp-report-sales': 'Sales',
+    'mp-report-daily-sales': 'Daily Sales',
     'mp-report-promo': 'Promo',
     'mp-report-ads': 'Ads',
-    'crm-event-report': 'Event & CS Report',
+    'crm-event-report': 'Event Report',
     'ar-ai-analytic': 'AI Analytic',
 
     // 6. Master

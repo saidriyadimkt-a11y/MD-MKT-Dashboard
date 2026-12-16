@@ -128,6 +128,23 @@ export interface MarketplaceDailyRecord {
   repeatBuyerRatePct: number;
   sources: MarketplaceTrafficSources;
   costs: MarketplaceCostBreakdown;
+  apcOverride?: number;
+}
+
+export interface MarketplaceHourlyRecord {
+  id: string; // `${channel}::${dateISO}::${hourStr}`
+  channel: MarketplaceChannel;
+  dateISO: string; // YYYY-MM-DD
+  hourStr: string; // "00:00" .. "23:00"
+  tcd: number; // Total Pengunjung (Kunjungan)
+  std: number; // Total Pembeli (Pesanan Siap Dikirim)
+  spd: number; // Penjualan (Pesanan Siap Dikirim) (IDR)
+  apc: number; // Penjualan per Pembeli (IDR)
+  ordersCreated: number;
+  grossSales: number;
+  qtyReady: number;
+  convPct: number;
+  readyToCreatedPct: number;
 }
 
 export interface MarketplaceSkuRecord {
@@ -185,6 +202,7 @@ export interface MarketplaceSalesDataset {
   dailyRecords: MarketplaceDailyRecord[];
   skuRecords: MarketplaceSkuRecord[];
   contentRecords: MarketplaceContentRecord[];
+  hourlyRecords?: MarketplaceHourlyRecord[];
 }
 
 export const LS_MARKETPLACE_SALES_KEY = 'mdmkt_marketplace_sales_report_v1';
@@ -717,6 +735,7 @@ export function consolidateTokpedTiktokDataset(
     dailyRecords: Array.from(dailyMap.values()).sort((a, b) => a.dateISO.localeCompare(b.dateISO)),
     skuRecords: Array.from(skuMap.values()),
     contentRecords: Array.from(contentMap.values()),
+    hourlyRecords: Array.isArray(ds.hourlyRecords) ? ds.hourlyRecords : [],
   };
 }
 
@@ -749,6 +768,7 @@ export async function writeMarketplaceSalesDataset(
     isSampleData: Boolean(next.isSampleData),
     feeRateConfig: next.feeRateConfig,
     dailyRecords: next.dailyRecords ?? [],
+    hourlyRecords: next.hourlyRecords ?? [],
     skuRecords: next.skuRecords ?? [],
     contentRecords: next.contentRecords ?? [],
   });
@@ -969,6 +989,7 @@ export interface MarketplaceImportPreview {
   dailyRecords: MarketplaceDailyRecord[];
   skuRecords: MarketplaceSkuRecord[];
   contentRecords: MarketplaceContentRecord[];
+  hourlyRecords?: MarketplaceHourlyRecord[];
   hasIncomeStatementCosts: boolean;
   dateMinISO: string;
   dateMaxISO: string;
@@ -1062,6 +1083,8 @@ function tryParseShopeeIncomeSummaryFallback(
   sheets: Array<{ sheetName: string; rows: unknown[][] }>
 ): {
   dateISO: string;
+  startISO: string;
+  endISO: string;
   netSales: number;
   adminFee: number;
   shippingServiceFee: number;
@@ -1088,6 +1111,7 @@ function tryParseShopeeIncomeSummaryFallback(
     let biayaLainnya = 0;
     let pajak = 0;
     let voucherSubsidi = 0;
+    let promoOngkirPenjual = 0;
     let totalOngkir = 0;
 
     const firstNumericAfter = (row: unknown[], startIdx: number): number => {
@@ -1144,6 +1168,9 @@ function tryParseShopeeIncomeSummaryFallback(
         if (v > pajak) pajak = v;
       } else if (c0.includes('3 total yang dilepas') || c0 === 'total yang dilepas') {
         totalDilepas = firstNumericAfter(row, 1);
+      } else if (c0 === 'promo gratis ongkir dari penjual') {
+        const v = firstNumericAfter(row, 1);
+        if (v < 0) promoOngkirPenjual = Math.abs(v);
       }
     }
 
@@ -1152,10 +1179,12 @@ function tryParseShopeeIncomeSummaryFallback(
     if (isSummary && anchorDate && (salesVal > 0 || totalDilepas > 0)) {
       return {
         dateISO: anchorDate,
+        startISO: startISO || anchorDate,
+        endISO: endISO || anchorDate,
         netSales: salesVal,
         adminFee,
         shippingServiceFee: biayaXtra + biayaLayanan + totalOngkir,
-        promoVoucherFee: voucherSubsidi,
+        promoVoucherFee: voucherSubsidi + promoOngkirPenjual,
         adsFee: biayaPromosi,
         otherFee: biayaProses + biayaLainnya + pajak,
         netSettlement: totalDilepas,
@@ -1173,6 +1202,7 @@ export function parseShopeeExportSheets(
   const dailyMap = new Map<string, MarketplaceDailyRecord>();
   const skuMap = new Map<string, MarketplaceSkuRecord>();
   const contentMap = new Map<string, MarketplaceContentRecord>();
+  const hourlyMap = new Map<string, MarketplaceHourlyRecord>();
   const detectedSheets: string[] = [];
   let hasIncomeStatementCosts = false;
   const shopStatsSalesDays = new Set<string>();
@@ -1336,6 +1366,129 @@ export function parseShopeeExportSheets(
               };
             }
           }
+        }
+      }
+      continue;
+    }
+
+    // A2. Shopee "Tinjauan Penjualan" (Daily Summary + Hourly 00:00..23:00: SPD, TCD, STD, APC)
+    const isTinjauanSheet =
+      sLower.includes('tinjauan penjualan') ||
+      (rows[0] &&
+        rows[0].map(normColHeader).some((h) => h.includes('total pengunjung')) &&
+        rows[0].map(normColHeader).some((h) => h.includes('pesanan siap dikirim')));
+
+    if (isTinjauanSheet) {
+      detectedSheets.push(`${sheet.sheetName} (Daily & Hourly SPD/TCD/STD/APC)`);
+      const parseDmyToken = (raw: unknown): { dateISO: string; hourStr: string } => {
+        const s = String(raw ?? '').trim();
+        // Match "15-12-2026 01:00"
+        const dtMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})\s+(\d{1,2}:\d{2})/.exec(s);
+        if (dtMatch) {
+          const iso = `${dtMatch[3]}-${dtMatch[2].padStart(2, '0')}-${dtMatch[1].padStart(2, '0')}`;
+          const hr = dtMatch[4].padStart(5, '0');
+          return { dateISO: iso, hourStr: hr };
+        }
+        // Match "15-12-2026-15-12-2026" or "15-12-2026"
+        const dMatch = /^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/.exec(s);
+        if (dMatch) {
+          return {
+            dateISO: `${dMatch[3]}-${dMatch[2].padStart(2, '0')}-${dMatch[1].padStart(2, '0')}`,
+            hourStr: '',
+          };
+        }
+        const fallback = parseMarketplaceDateISO(raw);
+        return { dateISO: fallback ?? '', hourStr: '' };
+      };
+
+      // Find summary header & hourly header separately
+      let activeColMap: Record<string, number> | null = null;
+      const buildColMap = (hdrRow: unknown[]) => {
+        const hNorm = hdrRow.map(normColHeader);
+        return {
+          date: findColIdx(hNorm, ['tanggal', 'date']),
+          tcd: findColIdx(hNorm, ['total pengunjung kunjungan', 'total pengunjung']),
+          buyersCreated: findColIdx(hNorm, ['total pembeli pesanan dibuat']),
+          grossSales: findColIdx(hNorm, ['penjualan pesanan dibuat idr', 'penjualan pesanan dibuat']),
+          std: findColIdx(hNorm, ['total pembeli pesanan siap dikirim']),
+          spd: findColIdx(hNorm, ['penjualan pesanan siap dikirim idr', 'penjualan pesanan siap dikirim']),
+          apc: findColIdx(hNorm, ['penjualan per pembeli']),
+          convReady: findColIdx(hNorm, ['tingkat konversi']),
+          qtyReady: findColIdx(hNorm, ['produk pesanan siap dikirim']),
+          ordersCreated: findColIdx(hNorm, ['jumlah pesanan yang dibuat']),
+          readyToCreated: findColIdx(hNorm, ['pesanan siap dikirim dibagi pesanan dibuat']),
+        };
+      };
+
+      for (let r = 0; r < rows.length; r++) {
+        const row = rows[r];
+        if (!Array.isArray(row) || row.every((c) => String(c ?? '').trim() === '')) continue;
+        const c0Norm = normColHeader(row[0]);
+        if (c0Norm === 'tanggal' || c0Norm === 'date') {
+          activeColMap = buildColMap(row);
+          continue;
+        }
+        if (!activeColMap) continue;
+
+        const { dateISO, hourStr } = parseDmyToken(row[activeColMap.date >= 0 ? activeColMap.date : 0]);
+        if (!dateISO) continue;
+        if (!anchorDateISO || dateISO > anchorDateISO) anchorDateISO = dateISO;
+
+        const tcd = activeColMap.tcd >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.tcd])) : 0;
+        const std = activeColMap.std >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.std])) : 0;
+        const spd = activeColMap.spd >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.spd])) : 0;
+        const apc = activeColMap.apc >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.apc])) : 0;
+        const grossSales =
+          activeColMap.grossSales >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.grossSales])) : 0;
+        const buyersCreated =
+          activeColMap.buyersCreated >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.buyersCreated])) : 0;
+        const ordersCreated =
+          activeColMap.ordersCreated >= 0
+            ? Math.round(parseMarketplaceNumber(row[activeColMap.ordersCreated]))
+            : buyersCreated;
+        const qtyReady =
+          activeColMap.qtyReady >= 0 ? Math.round(parseMarketplaceNumber(row[activeColMap.qtyReady])) : 0;
+        const convPct =
+          activeColMap.convReady >= 0 ? parseMarketplaceNumber(row[activeColMap.convReady], true) : 0;
+        const readyToCreatedPct =
+          activeColMap.readyToCreated >= 0
+            ? parseMarketplaceNumber(row[activeColMap.readyToCreated], true)
+            : 0;
+
+        if (hourStr) {
+          const hId = `shopee::${dateISO}::${hourStr}`;
+          hourlyMap.set(hId, {
+            id: hId,
+            channel: 'shopee',
+            dateISO,
+            hourStr,
+            tcd,
+            std,
+            spd,
+            apc: apc > 0 ? apc : std > 0 ? Math.round(spd / std) : 0,
+            ordersCreated,
+            grossSales,
+            qtyReady,
+            convPct,
+            readyToCreatedPct,
+          });
+        } else {
+          shopStatsSalesDays.add(dateISO);
+          const rec = ensureDay(dateISO);
+          if (tcd > 0) rec.visitors = tcd;
+          if (std > 0) {
+            rec.readyOrders = std;
+            rec.buyers = std;
+            if (rec.paidOrders === 0) rec.paidOrders = std;
+          }
+          if (spd > 0) {
+            rec.readySales = spd;
+            if (rec.netSales === 0) rec.netSales = spd;
+          }
+          if (grossSales > 0 && rec.grossSales === 0) rec.grossSales = grossSales;
+          if (buyersCreated > 0 && rec.grossOrders === 0) rec.grossOrders = buyersCreated;
+          if (apc > 0) rec.apcOverride = apc;
+          if (convPct > 0 && rec.conversionRatePct === 0) rec.conversionRatePct = convPct;
         }
       }
       continue;
@@ -2049,25 +2202,83 @@ export function parseShopeeExportSheets(
     }
   }
 
-  // Fallback: if workbook only contained the "Ringkasan Penghasilan" summary sheet without detailed order rows
-  if (!parsedDetailedIncomeSheet && dailyMap.size === 0) {
+  // Fallback: apply "Ringkasan Penghasilan" (Summary sheet) when detailed order rows were not present
+  if (!parsedDetailedIncomeSheet && !hasIncomeStatementCosts) {
     const summaryFallback = tryParseShopeeIncomeSummaryFallback(sheets);
     if (summaryFallback) {
       hasIncomeStatementCosts = true;
       detectedSheets.push(summaryFallback.sheetName);
-      anchorDateISO = summaryFallback.dateISO;
-      const rec = ensureDay(summaryFallback.dateISO);
-      rec.netSales = summaryFallback.netSales;
-      rec.grossSales = summaryFallback.netSales;
-      rec.costs = {
-        adminFee: summaryFallback.adminFee,
-        shippingServiceFee: summaryFallback.shippingServiceFee,
-        promoVoucherFee: summaryFallback.promoVoucherFee,
-        adsFee: summaryFallback.adsFee,
-        otherFee: summaryFallback.otherFee,
-        netSettlement: summaryFallback.netSettlement,
-        hasImportedCosts: true,
+      anchorDateISO = summaryFallback.endISO || summaryFallback.dateISO;
+
+      // Build list of dates between startISO..endISO (capped at 62 days for safety)
+      const rangeDates: string[] = [];
+      let curIso = summaryFallback.startISO;
+      while (curIso <= summaryFallback.endISO && rangeDates.length < 62) {
+        rangeDates.push(curIso);
+        curIso = addDaysUTCISO(curIso, 1);
+      }
+      if (rangeDates.length === 0) rangeDates.push(summaryFallback.dateISO);
+
+      const existingInRange = rangeDates
+        .map((d) => dailyMap.get(d))
+        .filter((r): r is MarketplaceDailyRecord => Boolean(r && r.netSales > 0));
+
+      const distributeInt = (total: number, weights: number[]): number[] => {
+        const sumW = weights.reduce((a, b) => a + b, 0);
+        if (weights.length === 0) return [];
+        if (sumW <= 0) {
+          const base = Math.floor(total / weights.length);
+          let rem = total - base * weights.length;
+          return weights.map(() => {
+            const add = rem > 0 ? 1 : 0;
+            if (rem > 0) rem -= 1;
+            return base + add;
+          });
+        }
+        const raw = weights.map((w) => Math.floor((total * w) / sumW));
+        let rem = total - raw.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < raw.length && rem > 0; i++) {
+          raw[i] += 1;
+          rem -= 1;
+        }
+        return raw;
       };
+
+      const targets =
+        existingInRange.length > 0
+          ? existingInRange
+          : rangeDates.map((d) => ensureDay(d));
+      const weights =
+        existingInRange.length > 0
+          ? existingInRange.map((r) => r.netSales)
+          : targets.map(() => 1);
+
+      const dSales =
+        existingInRange.length > 0
+          ? null
+          : distributeInt(summaryFallback.netSales, weights);
+      const dAdmin = distributeInt(summaryFallback.adminFee, weights);
+      const dShip = distributeInt(summaryFallback.shippingServiceFee, weights);
+      const dPromo = distributeInt(summaryFallback.promoVoucherFee, weights);
+      const dAds = distributeInt(summaryFallback.adsFee, weights);
+      const dOther = distributeInt(summaryFallback.otherFee, weights);
+      const dSettle = distributeInt(summaryFallback.netSettlement, weights);
+
+      targets.forEach((rec, idx) => {
+        if (dSales) {
+          rec.netSales = dSales[idx];
+          rec.grossSales = dSales[idx];
+        }
+        rec.costs = {
+          adminFee: dAdmin[idx],
+          shippingServiceFee: dShip[idx],
+          promoVoucherFee: dPromo[idx],
+          adsFee: dAds[idx],
+          otherFee: dOther[idx],
+          netSettlement: dSettle[idx],
+          hasImportedCosts: true,
+        };
+      });
     }
   }
 
@@ -2128,6 +2339,7 @@ export function parseShopeeExportSheets(
     dailyRecords: dailyList,
     skuRecords: Array.from(skuMap.values()),
     contentRecords: Array.from(contentMap.values()),
+    hourlyRecords: Array.from(hourlyMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
     hasIncomeStatementCosts,
     dateMinISO: dailyList[0]?.dateISO ?? anchorDateISO,
     dateMaxISO: dailyList[dailyList.length - 1]?.dateISO ?? anchorDateISO,
@@ -2190,6 +2402,7 @@ export function parseTokopediaTikTokSheets(
   const dailyMap = new Map<string, MarketplaceDailyRecord>();
   const skuMap = new Map<string, MarketplaceSkuRecord>();
   const contentMap = new Map<string, MarketplaceContentRecord>();
+  const hourlyMap = new Map<string, MarketplaceHourlyRecord>();
   const detectedSheets: string[] = [];
   let hasIncomeStatementCosts = false;
   let anchorDateISO = '';
@@ -2901,6 +3114,10 @@ export function upsertMarketplaceImport(
   baseContent.forEach((c) => contentMap.set(c.id, c));
   incoming.contentRecords.forEach((c) => contentMap.set(c.id, c));
 
+  const hourlyMap = new Map<string, MarketplaceHourlyRecord>();
+  (existing.isSampleData ? [] : existing.hourlyRecords ?? []).forEach((h) => hourlyMap.set(h.id, h));
+  (incoming.hourlyRecords ?? []).forEach((h) => hourlyMap.set(h.id, h));
+
   return {
     version: 1,
     updatedAtISO: new Date().toISOString(),
@@ -2909,6 +3126,7 @@ export function upsertMarketplaceImport(
     dailyRecords: Array.from(dailyMap.values()).sort((a, b) => a.dateISO.localeCompare(b.dateISO)),
     skuRecords: Array.from(skuMap.values()),
     contentRecords: Array.from(contentMap.values()),
+    hourlyRecords: Array.from(hourlyMap.values()).sort((a, b) => a.id.localeCompare(b.id)),
   };
 }
 

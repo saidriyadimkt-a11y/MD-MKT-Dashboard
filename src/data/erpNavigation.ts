@@ -45,6 +45,7 @@ import {
   Presentation,
   Gauge,
   Award,
+  RotateCcw,
 } from 'lucide-react';
 import { ImportKind, MenuKey } from '../types/retail';
 
@@ -167,6 +168,13 @@ export const ERP_MODULES: ErpModuleConfig[] = [
             placeholderDescription:
               'Kalender pelaksanaan jadwal event, penugasan outlet, dan timeline persiapan operasional.',
           },
+          {
+            id: 'crm-event-report',
+            label: 'Report',
+            icon: FileBarChart2,
+            placeholderDescription:
+              'Laporan rekapitulasi acara yang telah dilaksanakan beserta pencapaian sales.',
+          },
         ],
       },
       {
@@ -188,6 +196,34 @@ export const ERP_MODULES: ErpModuleConfig[] = [
             icon: ShieldCheck,
             placeholderDescription:
               'Monitoring progres kerjasama, status pencapaian target mitra, dan tindak lanjut program.',
+          },
+          {
+            id: 'crm-campaign',
+            label: 'Campaign',
+            icon: Sparkles,
+            children: [
+              {
+                id: 'crm-campaign-pengajuan',
+                label: 'Submission',
+                icon: FileText,
+                placeholderDescription:
+                  'Pengajuan kampanye promosi, voucher, dan program loyalitas pelanggan.',
+              },
+              {
+                id: 'crm-campaign-monitoring',
+                label: 'Monitoring',
+                icon: ShieldCheck,
+                placeholderDescription:
+                  'Monitoring pelaksanaan campaign yang sedang berjalan dan pencapaian target.',
+              },
+              {
+                id: 'crm-campaign-report',
+                label: 'Report',
+                icon: FileBarChart2,
+                placeholderDescription:
+                  'Laporan hasil dan evaluasi performa campaign promosi & loyalitas.',
+              },
+            ],
           },
         ],
       },
@@ -217,6 +253,28 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         targetMenu: 'inv-mino-pkm',
       },
       {
+        id: 'inv-flush-out',
+        label: 'Monitoring Flush Out',
+        icon: Gauge,
+        section: 'Inventory & Stock',
+        children: [
+          {
+            id: 'inv-flush-out-food',
+            label: 'Food',
+            icon: Package,
+            placeholderDescription:
+              'Simulasi promo flush out, monitoring tanggal expired (ED), dan rekap per toko item Food.',
+          },
+          {
+            id: 'inv-flush-out-nonfood',
+            label: 'Non-Food',
+            icon: ShoppingBag,
+            placeholderDescription:
+              'Simulasi promo flush out, monitoring PO, GP, dan rekap per toko item Non-Food.',
+          },
+        ],
+      },
+      {
         id: 'inv-purchase-order',
         label: 'Purchase Order',
         icon: ShoppingBag,
@@ -235,6 +293,14 @@ export const ERP_MODULES: ErpModuleConfig[] = [
             targetMenu: 'inv-po-monitoring',
           },
         ],
+      },
+      {
+        id: 'inv-monitoring-return',
+        label: 'Monitoring Return',
+        icon: RotateCcw,
+        section: 'Inventory & Stock',
+        placeholderDescription:
+          'Monitoring return barang ke supplier, aging, SLA, nilai HPP, dan rasio terhadap Net Sales.',
       },
       // Section: Target & Pricing
       {
@@ -468,6 +534,13 @@ export const ERP_MODULES: ErpModuleConfig[] = [
               'Rekap penjualan bersih marketplace per toko, SKU, dan periode.',
           },
           {
+            id: 'mp-report-daily-sales',
+            label: 'Daily Sales',
+            icon: CalendarDays,
+            placeholderDescription:
+              'Laporan harian detail marketplace: SPD, TCD, STD, APC, dan rincian per jam.',
+          },
+          {
             id: 'mp-report-promo',
             label: 'Promo',
             icon: Tag,
@@ -485,11 +558,11 @@ export const ERP_MODULES: ErpModuleConfig[] = [
       },
       {
         id: 'crm-event-report',
-        label: 'Event & CS Report',
+        label: 'Event Report',
         icon: FileBarChart2,
         section: 'Channel, Event & CS',
         placeholderDescription:
-          'Evaluasi hasil penjualan, traffic pengunjung, ROI event, serta laporan performa SLA & layanan CS.',
+          'Evaluasi hasil penjualan, traffic pengunjung, dan ROI event yang telah dilaksanakan.',
       },
       // Section: Intelligence
       {
@@ -745,6 +818,9 @@ export function deriveAllowedNavIdsFromMenus(allowedMenus: MenuKey[]): string[] 
   ) {
     ids.push(
       'crm-member',
+      'crm-campaign-pengajuan',
+      'crm-campaign-monitoring',
+      'crm-campaign-report',
       'crm-dm-meta',
       'crm-dm-tiktok',
       'crm-dm-google',
@@ -782,7 +858,14 @@ export function deriveAllowedNavIdsFromMenus(allowedMenus: MenuKey[]): string[] 
     allowedSet.has('sales-perform') ||
     allowedSet.has('seting')
   ) {
-    ids.push('inv-po-jwp', 'inv-po-monitoring', 'inv-po-report');
+    ids.push(
+      'inv-po-jwp',
+      'inv-po-monitoring',
+      'inv-po-report',
+      'inv-flush-out-food',
+      'inv-flush-out-nonfood',
+      'inv-monitoring-return'
+    );
   }
   return Array.from(new Set(ids));
 }
@@ -928,6 +1011,23 @@ export function getEffectiveAllowedNavSet(permissions?: {
     }
     if (out.size > 0 && validSelectableIds.has('kpi-dashboard')) {
       out.add('kpi-dashboard');
+    }
+    if (out.has('prm-kkp') || out.has('crm-member') || out.has('seting')) {
+      for (const campId of [
+        'crm-campaign-pengajuan',
+        'crm-campaign-monitoring',
+        'crm-campaign-report',
+      ]) {
+        if (validSelectableIds.has(campId)) out.add(campId);
+      }
+    }
+    if (out.has('inv-product-view') || out.has('inv-mino-pkm') || out.has('seting')) {
+      if (validSelectableIds.has('inv-flush-out-food')) out.add('inv-flush-out-food');
+      if (validSelectableIds.has('inv-flush-out-nonfood')) out.add('inv-flush-out-nonfood');
+      if (validSelectableIds.has('inv-monitoring-return')) out.add('inv-monitoring-return');
+    }
+    if (out.has('mp-report-sales') || out.has('seting')) {
+      if (validSelectableIds.has('mp-report-daily-sales')) out.add('mp-report-daily-sales');
     }
     return out;
   }

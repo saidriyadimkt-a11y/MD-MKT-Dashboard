@@ -18,9 +18,18 @@ import {
   CheckCircle2,
   CloudUpload,
   Eye,
+  CalendarDays,
 } from 'lucide-react';
 import { isViewOnlyPermissions } from '../../utils/permissionUtils';
 import { hydrateTagProductRulesFromApi } from '../../utils/tagProductRules';
+import {
+  EVENT_MANAGEMENT_UPDATED_EVENT,
+  EventManagementStoreData,
+  getUnreadEventNotificationsForUser,
+  hydrateEventManagementFromApi,
+  markEventNotificationsRead,
+  readEventManagementStore,
+} from '../../utils/eventManagementStorage';
 import { globalLoading, GlobalLoaderMode } from '../../utils/globalLoading';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { useMasterCache } from '../../context/MasterCacheContext';
@@ -97,6 +106,16 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isGlobalRefreshing, setIsGlobalRefreshing] = useState(false);
   const [loaderMode, setLoaderMode] = useState<GlobalLoaderMode>(() => globalLoading.getMode());
+  const [eventStore, setEventStore] = useState<EventManagementStoreData>(() =>
+    readEventManagementStore()
+  );
+
+  useEffect(() => {
+    void hydrateEventManagementFromApi().then((loaded) => setEventStore(loaded));
+    const onEventUpdated = () => setEventStore(readEventManagementStore());
+    window.addEventListener(EVENT_MANAGEMENT_UPDATED_EVENT, onEventUpdated);
+    return () => window.removeEventListener(EVENT_MANAGEMENT_UPDATED_EVENT, onEventUpdated);
+  }, []);
 
   useEffect(() => {
     return globalLoading.subscribe((snap) => {
@@ -172,7 +191,13 @@ export const TopBar: React.FC<TopBarProps> = ({
     return cnt;
   }, [products, settings.lowStockThreshold]);
 
+  const unreadEventNotifs = useMemo(
+    () => getUnreadEventNotificationsForUser(eventStore, currentUser),
+    [eventStore, currentUser]
+  );
+
   const totalAlertCount =
+    unreadEventNotifs.length +
     (totalChatbotBadgeCount > 0 ? 1 : 0) +
     (lowStockCount > 0 ? 1 : 0) +
     (isSyncingToServer ? 1 : 0);
@@ -554,6 +579,52 @@ export const TopBar: React.FC<TopBarProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {unreadEventNotifs.map((evNotif) => {
+                    const isApprovalNeeded = evNotif.type === 'approval_needed';
+                    const isApproved = evNotif.type === 'approved';
+                    return (
+                      <button
+                        key={evNotif.id}
+                        type="button"
+                        onClick={() => {
+                          setAlertsOpen(false);
+                          if (!isApprovalNeeded && currentUser) {
+                            void markEventNotificationsRead([evNotif.id], currentUser.id);
+                          }
+                          selectNavNode(
+                            'marketing',
+                            isApproved ? 'crm-event-jadwal' : 'crm-event-proposal'
+                          );
+                        }}
+                        className={`w-full text-left flex items-start gap-2.5 p-2.5 rounded-xl border transition-colors ${
+                          isApproved
+                            ? 'bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-200/70 dark:border-emerald-800/60 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50'
+                            : isApprovalNeeded
+                              ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200/70 dark:border-amber-800/60 hover:bg-amber-100/70 dark:hover:bg-amber-950/50'
+                              : 'bg-orange-50/80 dark:bg-orange-950/30 border-orange-200/70 dark:border-orange-800/60 hover:bg-orange-100/70 dark:hover:bg-orange-950/50'
+                        }`}
+                      >
+                        <CalendarDays
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                            isApproved
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : isApprovalNeeded
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-orange-600 dark:text-orange-400'
+                          }`}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                            {evNotif.title}
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                            {evNotif.message}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
 
                   {totalChatbotBadgeCount > 0 && (
                     <button

@@ -547,7 +547,7 @@ export const WeeklyCapsuleChart: React.FC<WeeklyCapsuleChartProps> = ({ days }) 
 /* -------------------------------------------------------------------------- */
 /* 5. Outlet Comparison Grouped Bar Chart (LY, LM, Act, Trgt) + Numeric Table */
 /* -------------------------------------------------------------------------- */
-export type OutletComparisonMetric = 'spd' | 'std' | 'apc';
+export type OutletComparisonMetric = 'spd' | 'tcd' | 'std' | 'apc';
 
 export interface SpdComparisonItem {
   id?: string;
@@ -579,6 +579,11 @@ function formatMetricCell(val: number, metric: OutletComparisonMetric): string {
       maximumFractionDigits: 1,
     }).format(val);
   }
+  if (metric === 'tcd') {
+    return new Intl.NumberFormat('id-ID', {
+      maximumFractionDigits: 0,
+    }).format(val);
+  }
   return formatIDR(val);
 }
 
@@ -588,6 +593,11 @@ function formatMetricAxisTick(val: number, metric: OutletComparisonMetric): stri
     return new Intl.NumberFormat('id-ID', {
       maximumFractionDigits: val < 10 ? 1 : 0,
     }).format(val);
+  }
+  if (metric === 'tcd') {
+    if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}Jt`;
+    if (val >= 1_000) return `${(val / 1_000).toFixed(1)}Rb`;
+    return new Intl.NumberFormat('id-ID', { maximumFractionDigits: 0 }).format(val);
   }
   return formatCompactIDR(val).replace('Rp ', '');
 }

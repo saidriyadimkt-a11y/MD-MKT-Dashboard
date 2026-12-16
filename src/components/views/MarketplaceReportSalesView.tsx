@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { getCurrentYearMonth, getMonthStartEndISO } from '../../utils/currentDate';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
+import { MarketplaceDailySalesView } from './MarketplaceDailySalesView';
 import {
   AlertTriangle,
   ArrowDown,
@@ -73,7 +74,7 @@ import { MarketplaceSalesCharts } from './MarketplaceSalesCharts';
 import { TablePagination } from '../common/TablePagination';
 import { SingleCalendarRangePicker } from '../common/SingleCalendarRangePicker';
 
-type DetailTabKey = 'sales' | 'costs' | 'sku' | 'content';
+type DetailTabKey = 'sales' | 'daily' | 'costs' | 'sku' | 'content';
 
 const PAGE_SIZE = 20;
 
@@ -120,7 +121,9 @@ function renderYoYBadge(yoyPct: number | null, lowerIsBetter = false): React.Rea
   );
 }
 
-export const MarketplaceReportSalesView: React.FC = () => {
+export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }> = ({
+  initialTab,
+}) => {
   const { currentUser, hijriCalendarMap, pushToast } = useRetailStore();
   const { language } = useLanguage();
   const isEn = language === 'en';
@@ -203,7 +206,10 @@ export const MarketplaceReportSalesView: React.FC = () => {
     };
   }, [channelMenuOpen]);
 
-  const [activeTab, setActiveTab] = useState<DetailTabKey>('sales');
+  const [activeTab, setActiveTab] = useState<DetailTabKey>(initialTab ?? 'sales');
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
   const [tableSearch, setTableSearch] = useState('');
   const [skuStatusFilter, setSkuStatusFilter] = useState<'all' | 'Normal' | 'Diarsipkan'>('all');
   const [contentTypeFilter, setContentTypeFilter] = useState<'all' | MarketplaceContentType>('all');
@@ -251,6 +257,7 @@ export const MarketplaceReportSalesView: React.FC = () => {
     ly: { adminFee: 0, shippingServiceFee: 0, promoVoucherFee: 0, adsFee: 0, otherFee: 0 },
   });
   const [isSavingManualCost, setIsSavingManualCost] = useState(false);
+  const [selectedDailyHourlyDate, setSelectedDailyHourlyDate] = useState<string>('');
 
   // Toggle Gregorian (Masehi) <-> Hijriyah LY comparison (matches Report Sales Perform:
   // keeps Gregorian TY dates & converts LY comparison dates via Master > Kalender)
@@ -315,6 +322,93 @@ export const MarketplaceReportSalesView: React.FC = () => {
       hijriCalendarMap,
     ]
   );
+
+  // Daily Sales (SPD, TCD, STD, APC) + Hourly Tinjauan Penjualan memoized data
+  const dailySalesBundle = useMemo(() => {
+    const hourlyByDate = new Map<string, NonNullable<MarketplaceSalesDataset['hourlyRecords']>>();
+    for (const h of dataset.hourlyRecords ?? []) {
+      if (channelFilter !== 'all') {
+        const norm = h.channel === 'shopee' ? 'shopee' : 'tokopedia';
+        const filtNorm = channelFilter === 'shopee' ? 'shopee' : 'tokopedia';
+        if (norm !== filtNorm) continue;
+      }
+      const list = hourlyByDate.get(h.dateISO) ?? [];
+      list.push(h);
+      hourlyByDate.set(h.dateISO, list);
+    }
+
+    const rows = (dataset.dailyRecords ?? [])
+      .filter((r) => {
+        if (r.dateISO < startDateISO || r.dateISO > endDateISO) return false;
+        if (channelFilter !== 'all') {
+          const norm = r.channel === 'shopee' ? 'shopee' : 'tokopedia';
+          const filtNorm = channelFilter === 'shopee' ? 'shopee' : 'tokopedia';
+          if (norm !== filtNorm) return false;
+        }
+        return true;
+      })
+      .map((r) => {
+        const tcd = r.visitors || 0;
+        const std = r.readyOrders ?? (r.buyers > 0 ? r.buyers : r.paidOrders) ?? 0;
+        const spd = r.readySales ?? r.netSales ?? 0;
+        const apc = r.apcOverride ?? (std > 0 ? Math.round(spd / std) : 0);
+        const cvrPct = tcd > 0 ? (std / tcd) * 100 : r.conversionRatePct || 0;
+        const hList = hourlyByDate.get(r.dateISO) ?? [];
+        return {
+          id: r.id,
+          dateISO: r.dateISO,
+          channel: r.channel,
+          tcd,
+          std,
+          spd,
+          apc,
+          cvrPct,
+          ordersCreated: r.grossOrders || 0,
+          grossSales: r.grossSales || 0,
+          hourlyCount: hList.length,
+        };
+      })
+      .sort((a, b) => b.dateISO.localeCompare(a.dateISO));
+
+    let totalTcd = 0;
+    let totalStd = 0;
+    let totalSpd = 0;
+    let totalCreated = 0;
+    for (const r of rows) {
+      totalTcd += r.tcd;
+      totalStd += r.std;
+      totalSpd += r.spd;
+      totalCreated += r.ordersCreated;
+    }
+    const dayCount = Math.max(1, rows.length);
+    const avgApc = totalStd > 0 ? Math.round(totalSpd / totalStd) : 0;
+    const avgCvr = totalTcd > 0 ? (totalStd / totalTcd) * 100 : 0;
+
+    const availableHourlyDates = Array.from(hourlyByDate.keys()).sort().reverse();
+    const activeHourlyDate =
+      selectedDailyHourlyDate && hourlyByDate.has(selectedDailyHourlyDate)
+        ? selectedDailyHourlyDate
+        : availableHourlyDates[0] || '';
+    const hourlyRows = (hourlyByDate.get(activeHourlyDate) ?? [])
+      .slice()
+      .sort((a, b) => a.hourStr.localeCompare(b.hourStr));
+    const maxHourlySpd = Math.max(1, ...hourlyRows.map((h) => h.spd));
+
+    return {
+      rows,
+      totalTcd,
+      totalStd,
+      totalSpd,
+      totalCreated,
+      avgApc,
+      avgCvr,
+      avgSpdPerDay: Math.round(totalSpd / dayCount),
+      avgTcdPerDay: Math.round(totalTcd / dayCount),
+      activeHourlyDate,
+      hourlyRows,
+      maxHourlySpd,
+    };
+  }, [dataset.dailyRecords, dataset.hourlyRecords, startDateISO, endDateISO, channelFilter, selectedDailyHourlyDate]);
 
   // Reset pagination & sort on tab/filter changes
   useEffect(() => {
@@ -1329,19 +1423,24 @@ export const MarketplaceReportSalesView: React.FC = () => {
                   label: isEn ? '1. Sales Summary' : '1. Rekap Penjualan',
                 },
                 {
+                  id: 'daily',
+                  icon: Calendar,
+                  label: isEn ? '2. Daily Sales' : '2. Daily Sales',
+                },
+                {
                   id: 'costs',
                   icon: Wallet,
-                  label: isEn ? '2. Fees & Net Settlement' : '2. Biaya & Net Settlement',
+                  label: isEn ? '3. Fees & Net Settlement' : '3. Biaya & Net Settlement',
                 },
                 {
                   id: 'sku',
                   icon: Package,
-                  label: isEn ? '3. Product / SKU' : '3. Performa SKU',
+                  label: isEn ? '4. Product / SKU' : '4. Performa SKU',
                 },
                 {
                   id: 'content',
                   icon: Video,
-                  label: isEn ? '4. Live, Video & Affiliate' : '4. Live, Video & Affiliate',
+                  label: isEn ? '5. Live, Video & Affiliate' : '5. Live, Video & Affiliate',
                 },
               ] as const
             ).map((tab) => {
@@ -2069,6 +2168,13 @@ export const MarketplaceReportSalesView: React.FC = () => {
             </div>
           );
         })()}
+
+        {/* TAB 2 — Daily Sales Detail: SPD, TCD, STD, APC (identik Report SPD, STD, APC Toko + TCD) */}
+        {activeTab === 'daily' && (
+          <div className="p-3 sm:p-4">
+            <MarketplaceDailySalesView embedded />
+          </div>
+        )}
 
         {/* TAB 3 — Performa Detail per Produk / SKU */}
         {activeTab === 'sku' && (
