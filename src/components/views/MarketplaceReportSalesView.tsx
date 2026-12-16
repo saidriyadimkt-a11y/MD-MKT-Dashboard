@@ -64,6 +64,7 @@ import {
   generateMarketplaceDemoDataset,
   getFeeRateForChannelYear,
   hydrateMarketplaceSalesDatasetFromApi,
+  MARKETPLACE_SALES_UPDATED_EVENT,
   parseMarketplaceReportFile,
   readMarketplaceSalesDataset,
   upsertManualActualPeriodCosts,
@@ -136,7 +137,34 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
   );
 
   useEffect(() => {
-    void hydrateMarketplaceSalesDatasetFromApi().then((loaded) => setDataset(loaded));
+    let active = true;
+    const syncLatest = () => {
+      void hydrateMarketplaceSalesDatasetFromApi().then((loaded) => {
+        if (active) setDataset(loaded);
+      });
+    };
+    syncLatest();
+    const onLocalUpdate = () => {
+      if (active) setDataset(readMarketplaceSalesDataset());
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') syncLatest();
+    };
+    window.addEventListener(MARKETPLACE_SALES_UPDATED_EVENT, onLocalUpdate);
+    window.addEventListener('mdmkt:global-refresh', syncLatest);
+    window.addEventListener('mdmkt:remote-sync', onLocalUpdate);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const poll = window.setInterval(onFocusOrVisible, 30000);
+    return () => {
+      active = false;
+      window.removeEventListener(MARKETPLACE_SALES_UPDATED_EVENT, onLocalUpdate);
+      window.removeEventListener('mdmkt:global-refresh', syncLatest);
+      window.removeEventListener('mdmkt:remote-sync', onLocalUpdate);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(poll);
+    };
   }, []);
 
   // Global Filter States: Per-Date Range + MTD / YTD Preset + Chart MtM/DtD Mode

@@ -1118,23 +1118,24 @@ export const KpiView: React.FC = () => {
 
   return (
     <div className="space-y-4 animate-fade-in">
-      {/* Top Header & Controls Card (Clean Header: Icon + Title + Badges, no subtitles) */}
-      <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-[#DDD5B8]/70 dark:bg-slate-800 border border-[#C9BE98]/70 dark:border-slate-700 flex items-center justify-center text-[#5C4E0E] dark:text-[#F9A602] shrink-0">
-              <Award className="w-4.5 h-4.5" />
+      {/* Top Header & Controls Card (Minimalist Single-Row Header) */}
+      <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-3.5 py-2.5 shadow-xs">
+        <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+          {/* Left: Icon + Title + Compact Status Badges + Period + Employee */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-[#DDD5B8]/70 dark:bg-slate-800 border border-[#C9BE98]/70 dark:border-slate-700 flex items-center justify-center text-[#5C4E0E] dark:text-[#F9A602] shrink-0">
+              <Award className="w-4 h-4" />
             </div>
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
-              KPI — {periodLabel}
+            <h1 className="font-display text-base sm:text-lg font-bold text-[#5C4E0E] dark:text-white tracking-tight whitespace-nowrap">
+              KPI
             </h1>
             <span
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${approvalBadge.className}`}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap ${approvalBadge.className}`}
             >
               {activeSheet.approvalStatus === 'approved' ? (
-                <Lock className="w-3 h-3" />
+                <Lock className="w-2.5 h-2.5" />
               ) : activeSheet.approvalStatus === 'pending_approval' ? (
-                <Clock className="w-3 h-3" />
+                <Clock className="w-2.5 h-2.5" />
               ) : null}
               {approvalBadge.label}
             </span>
@@ -1142,7 +1143,7 @@ export const KpiView: React.FC = () => {
               title={`Periode penginputan: ${monthlyLockInfo.periodStartISO} s/d ${monthlyLockInfo.deadlineISO}${
                 monthlyLockInfo.reason ? ` · Alasan buka kunci: ${monthlyLockInfo.reason}` : ''
               }`}
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] font-semibold ${
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-semibold whitespace-nowrap ${
                 monthlyLockInfo.state === 'open'
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800'
                   : monthlyLockInfo.state === 'unlocked_by_admin'
@@ -1151,57 +1152,21 @@ export const KpiView: React.FC = () => {
               }`}
             >
               {monthlyLockInfo.canEditMonthly ? (
-                <Unlock className="w-3 h-3" />
+                <Unlock className="w-2.5 h-2.5" />
               ) : (
-                <Lock className="w-3 h-3" />
+                <Lock className="w-2.5 h-2.5" />
               )}
               {monthlyLockInfo.label}
             </span>
-            {isDirty && (
-              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                • Belum disimpan
-              </span>
-            )}
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {canExport && (
-              <button
-                type="button"
-                onClick={handleExportExcel}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Export Excel</span>
-              </button>
-            )}
-            {canEdit && (canEditPlan || canEditMonthly) && (
-              <button
-                type="button"
-                onClick={handleSave}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-xs font-semibold shadow-2xs transition-colors cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                <span>Simpan</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Top Filter & Workflow Bar: Period Selector + Employee Selector (Strict Per-Account Access) + Approval/Unlock Actions */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EFE9D4] dark:border-slate-800">
-          <div className="flex flex-wrap items-center gap-2.5">
             {/* Period Selector (Month + Year) */}
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
+            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
               <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
-              <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400">
-                Periode:
-              </span>
               <select
                 value={selectedMonth}
                 onChange={(e) => setSelectedMonth(Number(e.target.value))}
                 aria-label="Pilih Bulan KPI"
-                className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer"
+                className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer"
               >
                 {KPI_MONTH_NAMES_ID.map((mName, idx) => (
                   <option
@@ -1217,7 +1182,7 @@ export const KpiView: React.FC = () => {
                 value={selectedYear}
                 onChange={(e) => setSelectedYear(Number(e.target.value))}
                 aria-label="Pilih Tahun KPI"
-                className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white border-l border-[#DDD5B8] dark:border-slate-700 pl-1.5 focus:outline-none cursor-pointer"
+                className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-white border-l border-[#DDD5B8] dark:border-slate-700 pl-1.5 focus:outline-none cursor-pointer"
               >
                 {AVAILABLE_YEARS.map((yr) => (
                   <option
@@ -1231,13 +1196,10 @@ export const KpiView: React.FC = () => {
               </select>
             </div>
 
-            {/* Employee Selector — Strict Per-Account Access (Manager & Admin can view all) */}
+            {/* Employee Selector */}
             {canViewAllEmployees ? (
-              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
+              <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
                 <UserCheck className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
-                <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400">
-                  Karyawan:
-                </span>
                 <select
                   value={effectiveEmployeeKey}
                   onChange={(e) => {
@@ -1245,7 +1207,7 @@ export const KpiView: React.FC = () => {
                     setIsDirty(false);
                   }}
                   aria-label="Pilih Nama Karyawan"
-                  className="bg-transparent text-xs font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer max-w-[240px]"
+                  className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer max-w-[180px]"
                 >
                   {employeeOptions.map((emp) => (
                     <option
@@ -1261,7 +1223,7 @@ export const KpiView: React.FC = () => {
             ) : (
               <div
                 title="Akses terkunci ke akun Anda sendiri (non-Super Admin)"
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FAF5E4] dark:bg-slate-900 border border-[#DDD5B8] dark:border-slate-700 text-xs font-bold text-[#5C4E0E] dark:text-slate-100"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#FAF5E4] dark:bg-slate-900 border border-[#DDD5B8] dark:border-slate-700 text-[11px] font-bold text-[#5C4E0E] dark:text-slate-100 whitespace-nowrap"
               >
                 <UserCheck className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
                 <span>
@@ -1270,23 +1232,27 @@ export const KpiView: React.FC = () => {
                 <Lock className="w-3 h-3 text-[#7A6A22]/70 dark:text-slate-400 shrink-0" />
               </div>
             )}
+
+            {isDirty && (
+              <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                • Belum disimpan
+              </span>
+            )}
           </div>
 
-          {/* Workflow & Super Admin Approval / Unlock Controls */}
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Submit Plan for Approval (Employee or Super Admin when Draft/Revision) */}
+          {/* Right: Compact Action Buttons */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
             {canEditPlan && (
               <button
                 type="button"
                 onClick={handleSubmitForApproval}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-indigo-600 dark:hover:bg-indigo-500 text-[#5C4E0E] dark:text-white border border-[#C9BE98] dark:border-indigo-500 text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-indigo-600 dark:hover:bg-indigo-500 text-[#5C4E0E] dark:text-white border border-[#C9BE98] dark:border-indigo-500 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
               >
-                <Send className="w-3.5 h-3.5" />
+                <Send className="w-3 h-3" />
                 <span>Ajukan Approval</span>
               </button>
             )}
 
-            {/* Super Admin Plan Approval Controls */}
             {isSuperAdmin &&
               (activeSheet.approvalStatus === 'pending_approval' ||
                 (activeSheet.approvalStatus === 'draft' && activeSheet.items.length > 0)) && (
@@ -1294,55 +1260,74 @@ export const KpiView: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleApprovePlan}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
                   >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Approve &amp; Kunci Rencana</span>
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>Approve &amp; Kunci</span>
                   </button>
                   {activeSheet.approvalStatus === 'pending_approval' && (
                     <button
                       type="button"
                       onClick={() => setAdminModal({ mode: 'revision', reason: '' })}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Kembalikan Revisi</span>
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Revisi</span>
                     </button>
                   )}
                 </>
               )}
 
-            {/* Super Admin Unlock Approved Plan */}
             {isSuperAdmin && activeSheet.approvalStatus === 'approved' && (
               <button
                 type="button"
                 onClick={() => setAdminModal({ mode: 'unlock_plan', reason: '' })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
               >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>Buka Kunci Rencana</span>
+                <Unlock className="w-3 h-3" />
+                <span>Buka Kunci</span>
               </button>
             )}
 
-            {/* Super Admin Unlock / Relock Monthly Period */}
             {isSuperAdmin && !monthlyLockInfo.canEditMonthly && (
               <button
                 type="button"
                 onClick={() => setAdminModal({ mode: 'unlock_month', reason: '' })}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-indigo-300 dark:border-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 text-indigo-800 dark:text-indigo-300 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
               >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>Buka Kunci {periodLabel}</span>
+                <Unlock className="w-3 h-3" />
+                <span>Buka {periodLabel}</span>
               </button>
             )}
             {isSuperAdmin && monthlyLockInfo.state === 'unlocked_by_admin' && (
               <button
                 type="button"
                 onClick={handleRelockMonth}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-bold whitespace-nowrap transition-colors cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Kunci Kembali {periodLabel}</span>
+                <Lock className="w-3 h-3" />
+                <span>Kunci {periodLabel}</span>
+              </button>
+            )}
+
+            {canExport && (
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200 whitespace-nowrap transition-colors cursor-pointer"
+              >
+                <Download className="w-3 h-3" />
+                <span>Export</span>
+              </button>
+            )}
+            {canEdit && (canEditPlan || canEditMonthly) && (
+              <button
+                type="button"
+                onClick={handleSave}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-[11px] font-bold whitespace-nowrap shadow-2xs transition-colors cursor-pointer"
+              >
+                <Save className="w-3 h-3" />
+                <span>Simpan</span>
               </button>
             )}
           </div>
@@ -1515,23 +1500,23 @@ export const KpiView: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-x-auto rounded-xl border border-[#E8E2CC] dark:border-slate-800">
+        <div className="overflow-auto max-h-[calc(100vh-260px)] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
           <table className="w-max min-w-full text-[11px] border-separate border-spacing-0">
-            <thead>
-              {/* Top Group Header Row — Frozen left up to Tolok Ukur (B) */}
+            <thead className="sticky top-0 z-30">
+              {/* Top Group Header Row — Frozen top & left up to Target */}
               <tr>
                 <th
                   rowSpan={2}
                   title="Group KPI (Corporate / Functional / Individual Measurement)"
-                  className="sticky left-0 z-30 w-[34px] min-w-[34px] max-w-[34px] bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold text-center py-2 px-1 border-b border-r border-[#C9BE98] dark:border-slate-700"
+                  className="sticky left-0 z-40 w-[34px] min-w-[34px] max-w-[34px] bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold text-center py-2 px-1 border-b border-r border-[#C9BE98] dark:border-slate-700"
                 >
                   <span className="inline-block [writing-mode:vertical-rl] rotate-180 text-[10px] tracking-wide uppercase">
                     Group
                   </span>
                 </th>
                 <th
-                  colSpan={4}
-                  className="sticky left-[34px] z-20 bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold text-center py-2 px-3 border-b border-r border-[#C9BE98] dark:border-slate-700 tracking-wide uppercase shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]"
+                  colSpan={3}
+                  className="sticky left-[34px] z-30 bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold text-center py-2 px-3 border-b border-r border-[#C9BE98] dark:border-slate-700 tracking-wide uppercase shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]"
                 >
                   <div className="inline-flex items-center gap-1.5">
                     <span>RENCANA KINERJA</span>
@@ -1539,7 +1524,7 @@ export const KpiView: React.FC = () => {
                   </div>
                 </th>
                 <th
-                  colSpan={4}
+                  colSpan={5}
                   className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold text-center py-2 px-3 border-b border-r border-[#C9BE98] dark:border-slate-700 tracking-wide uppercase"
                 >
                   <div className="inline-flex items-center gap-1.5">
@@ -1566,19 +1551,19 @@ export const KpiView: React.FC = () => {
                 )}
               </tr>
 
-              {/* Column Header Row — Freeze Panes up to Tolok Ukur (B) */}
+              {/* Column Header Row — Freeze Panes up to Target */}
               <tr className="bg-[#FAF5E4] dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-200 font-bold">
-                {/* Frozen Group 1 Columns: No, Program Kerja, Target, Tolok Ukur (B) */}
-                <th className="sticky left-[34px] z-20 w-[42px] min-w-[42px] max-w-[42px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-center">
+                {/* Frozen Group 1 Columns: No, Program Kerja, Target */}
+                <th className="sticky left-[34px] z-30 w-[42px] min-w-[42px] max-w-[42px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-2 text-center">
                   No
                 </th>
-                <th className="sticky left-[76px] z-20 w-[210px] min-w-[210px] max-w-[210px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left">
+                <th className="sticky left-[76px] z-30 w-[210px] min-w-[210px] max-w-[210px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left">
                   Program Kerja
                 </th>
-                <th className="sticky left-[286px] z-20 w-[155px] min-w-[155px] max-w-[155px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left">
+                <th className="sticky left-[286px] z-30 w-[155px] min-w-[155px] max-w-[155px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-left shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
                   Target
                 </th>
-                <th className="sticky left-[441px] z-20 w-[175px] min-w-[175px] max-w-[175px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-left shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
+                <th className="w-[175px] min-w-[175px] max-w-[175px] bg-[#FAF5E4] dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2.5 py-2 text-left">
                   Tolok Ukur (B)
                 </th>
                 <th
@@ -1761,8 +1746,8 @@ export const KpiView: React.FC = () => {
                     )}
                   </td>
 
-                  {/* 3. Target (Frozen, auto comma without decimals for non-%) */}
-                  <td className="sticky left-[286px] z-10 w-[155px] min-w-[155px] max-w-[155px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
+                  {/* 3. Target (Last Frozen Column) */}
+                  <td className="sticky left-[286px] z-10 w-[155px] min-w-[155px] max-w-[155px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 p-1.5 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
                     {canEditPlan ? (
                       <div className="space-y-1">
                         <div className="flex items-center gap-1">
@@ -1842,8 +1827,8 @@ export const KpiView: React.FC = () => {
                     )}
                   </td>
 
-                  {/* 4. Tolok Ukur (B) — 5..1 scale (Last Frozen Column) */}
-                  <td className="sticky left-[441px] z-10 w-[175px] min-w-[175px] max-w-[175px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 p-1.5 shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]">
+                  {/* 4. Tolok Ukur (B) — 5..1 scale */}
+                  <td className="w-[175px] min-w-[175px] max-w-[175px] bg-white group-hover:bg-[#FDF9EC] dark:bg-[#151C2C] dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 p-1.5">
                     <div className="space-y-0.5">
                       {(
                         [
@@ -2165,13 +2150,13 @@ export const KpiView: React.FC = () => {
               <tfoot>
                 <tr className="bg-[#DDD5B8]/60 dark:bg-slate-800/90 font-bold text-[#5C4E0E] dark:text-white">
                   <td
-                    colSpan={5}
+                    colSpan={4}
                     className="sticky left-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2.5 text-right uppercase tracking-wide shadow-[3px_0_6px_-2px_rgba(0,0,0,0.14)]"
                   >
                     TOTAL
                   </td>
                   <td
-                    colSpan={3}
+                    colSpan={4}
                     className="border-t border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2.5"
                   />
                   <td

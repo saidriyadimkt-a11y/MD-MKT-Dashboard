@@ -52,6 +52,7 @@ import {
   MarketplaceSalesDataset,
   formatMarketplaceChannelLabel,
   hydrateMarketplaceSalesDatasetFromApi,
+  MARKETPLACE_SALES_UPDATED_EVENT,
   normalizeMarketplaceChannel,
   parseShopeeExportSheets,
   parseTokopediaTikTokSheets,
@@ -251,20 +252,43 @@ export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps>
     readMasterTargetStore('marketplace')
   );
 
-  // Hydrate latest data from API
+  // Hydrate latest data from API & keep synced across devices
   useEffect(() => {
     let active = true;
-    hydrateMarketplaceSalesDatasetFromApi().then((loaded) => {
-      if (active && loaded) setDataset(loaded);
-    });
-    hydrateMasterTargetFromApi('marketplace').then((loaded) => {
-      if (active && loaded) setTargetStore(loaded);
-    });
-    const onTargetUpdate = () => setTargetStore(readMasterTargetStore('marketplace'));
+    const syncLatest = () => {
+      void hydrateMarketplaceSalesDatasetFromApi().then((loaded) => {
+        if (active && loaded) setDataset(loaded);
+      });
+      void hydrateMasterTargetFromApi('marketplace').then(() => {
+        if (active) setTargetStore(readMasterTargetStore('marketplace'));
+      });
+    };
+    syncLatest();
+    const onTargetUpdate = () => {
+      if (active) setTargetStore(readMasterTargetStore('marketplace'));
+    };
+    const onSalesUpdate = () => {
+      if (active) setDataset(readMarketplaceSalesDataset());
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') syncLatest();
+    };
     window.addEventListener(MASTER_TARGET_UPDATED_EVENT, onTargetUpdate);
+    window.addEventListener(MARKETPLACE_SALES_UPDATED_EVENT, onSalesUpdate);
+    window.addEventListener('mdmkt:global-refresh', syncLatest);
+    window.addEventListener('mdmkt:remote-sync', onSalesUpdate);
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const poll = window.setInterval(onFocusOrVisible, 30000);
     return () => {
       active = false;
       window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, onTargetUpdate);
+      window.removeEventListener(MARKETPLACE_SALES_UPDATED_EVENT, onSalesUpdate);
+      window.removeEventListener('mdmkt:global-refresh', syncLatest);
+      window.removeEventListener('mdmkt:remote-sync', onSalesUpdate);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(poll);
     };
   }, []);
 

@@ -2956,6 +2956,15 @@ export function registerApiRoutes(app: Express): void {
     'target_sim_wholesale_pricing_v1',
     'master_wholesale_prices_v1',
     'master_target_gm_config_v1',
+    'budget_finance_v2',
+    'campaign_v1',
+    'event_management_v1',
+    'flush_out_v2',
+    'kpi_module_v1',
+    'inv_minor_mpkm_store',
+    'inv_product_view_specs',
+    'program_activity_v1',
+    'return_monitoring_v1',
   ]);
 
   app.get('/api/reports/config/:key', requireAuth, async (req: AuthenticatedRequest, res) => {

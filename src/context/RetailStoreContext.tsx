@@ -1995,7 +1995,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             }
           }
 
-          const [, , , , , , , defMetaRes, defBranchesRes] = await Promise.all([
+          const [, , , , , , , , defMetaRes, defBranchesRes] = await Promise.all([
             hydrateMasterSubmenuDatasetsFromApi(),
             hydratePromoPeriodIndexesFromApi(),
             hydrateMemberReportFromApi(),
@@ -2003,6 +2003,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             hydrateTagProductRulesFromApi(),
             hydrateMasterTargetFromApi('store'),
             hydrateMasterTargetFromApi('marketplace'),
+            hydrateMarketplaceSalesDatasetFromApi().catch(() => undefined),
             apiFetch<{ data?: AppDefaultSnapshotMeta | null }>(
               '/api/reports/config/app_default_snapshot_meta',
               { silent: true }
@@ -2215,6 +2216,42 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       window.removeEventListener('mdmkt:global-refresh', handleGlobalRefresh);
     };
   }, [persistIdbNow, schedulePgDatasetSync]);
+
+  // Cross-device lightweight auto-sync when tab is focused/visible or every 45s
+  useEffect(() => {
+    if (!dbConnected || !authUser) return;
+    let lastSyncMs = 0;
+    let inFlight = false;
+    const syncRemoteConfigs = async () => {
+      if (inFlight || document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastSyncMs < 15000) return;
+      inFlight = true;
+      lastSyncMs = now;
+      try {
+        await Promise.all([
+          hydrateMarketplaceSalesDatasetFromApi().catch(() => undefined),
+          hydrateMasterTargetFromApi('store').catch(() => undefined),
+          hydrateMasterTargetFromApi('marketplace').catch(() => undefined),
+          hydrateTagProductRulesFromApi().catch(() => undefined),
+        ]);
+        window.dispatchEvent(new CustomEvent('mdmkt:remote-sync'));
+      } finally {
+        inFlight = false;
+      }
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') void syncRemoteConfigs();
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const poll = window.setInterval(onFocusOrVisible, 45000);
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      window.clearInterval(poll);
+    };
+  }, [dbConnected, authUser]);
 
   // Persist small config/session slices to LocalStorage + sync to PostgreSQL
   useEffect(() => {

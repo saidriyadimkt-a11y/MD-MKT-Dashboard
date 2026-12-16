@@ -207,6 +207,7 @@ export interface MarketplaceSalesDataset {
 
 export const LS_MARKETPLACE_SALES_KEY = 'mdmkt_marketplace_sales_report_v1';
 export const MARKETPLACE_SALES_API_KEY = 'marketplace_sales_report';
+export const MARKETPLACE_SALES_UPDATED_EVENT = 'mdmkt:marketplace-sales-updated';
 
 let memoryDataset: MarketplaceSalesDataset | null = null;
 
@@ -780,11 +781,18 @@ export async function writeMarketplaceSalesDataset(
     // Ignore localStorage quota overflow on huge datasets (IDB + PG hold full dataset)
   }
 
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(MARKETPLACE_SALES_UPDATED_EVENT));
+  }
+
   if (isDbConnected()) {
     const res = await apiFetch(`/api/reports/config/${MARKETPLACE_SALES_API_KEY}`, {
       method: 'PUT',
       body: JSON.stringify({ data: normalized }),
     });
+    if (!res.ok) {
+      console.warn('[Marketplace Sales] Gagal menyimpan ke PostgreSQL:', res.error || res.status);
+    }
     return { ok: true, syncedToDb: res.ok };
   }
   return { ok: true, syncedToDb: false };
@@ -813,6 +821,9 @@ export async function hydrateMarketplaceSalesDatasetFromApi(): Promise<Marketpla
       try {
         localStorage.setItem(LS_MARKETPLACE_SALES_KEY, JSON.stringify(consolidated));
       } catch {}
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(MARKETPLACE_SALES_UPDATED_EVENT));
+      }
     }
   }
   return readMarketplaceSalesDataset();
