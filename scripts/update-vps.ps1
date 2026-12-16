@@ -69,9 +69,11 @@ function Open-GitHubDesktop {
         $candidates += $rootStub
     }
 
+    $ghOutLog = Join-Path $env:TEMP 'ghdesktop_stdout.log'
+    $ghErrLog = Join-Path $env:TEMP 'ghdesktop_stderr.log'
     foreach ($exe in $candidates) {
         try {
-            $proc = Start-Process -FilePath $exe -PassThru
+            $proc = Start-Process -FilePath $exe -RedirectStandardOutput $ghOutLog -RedirectStandardError $ghErrLog -PassThru
             Start-Sleep -Milliseconds 1500
             $alive = Get-Process -Name 'GitHubDesktop' -ErrorAction SilentlyContinue
             if ($alive -or ($proc -and -not $proc.HasExited)) {
