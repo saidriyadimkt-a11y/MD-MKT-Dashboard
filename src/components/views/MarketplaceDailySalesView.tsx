@@ -33,6 +33,7 @@ import {
 } from '../../utils/formatters';
 import { resolveMappedLyDate } from '../../utils/hijriCalendar';
 import {
+  MARKETPLACE_PLATFORM_BRANCHES,
   MASTER_TARGET_UPDATED_EVENT,
   MONTH_CODES,
   MasterTargetStoreData,
@@ -239,7 +240,7 @@ function aggregateMetrics(rows: MarketplaceDailyRecord[]): MetricBlock {
 export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps> = ({
   embedded = false,
 }) => {
-  const { pushToast, branches, currentUser, hijriCalendarMap } = useRetailStore();
+  const { pushToast, currentUser, hijriCalendarMap } = useRetailStore();
   const canEdit = canUserImportData(currentUser?.permissions);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -340,7 +341,7 @@ export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps>
       yearData,
       year: endY,
       monthCode: mc,
-      branches,
+      branches: MARKETPLACE_PLATFORM_BRANCHES,
       scope: 'all',
     });
     return {
@@ -349,7 +350,7 @@ export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps>
       apc: Math.max(0, Math.round(col.apc || 0)),
       ns: Math.max(0, Math.round(col.ns || 0)),
     };
-  }, [targetStore, endDate, dateBounds.max, branches]);
+  }, [targetStore, endDate, dateBounds.max]);
 
   // Helper to filter records by channel & date range
   const getRecordsInRange = useCallback(

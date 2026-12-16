@@ -37,6 +37,10 @@ export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, Modul
       title: 'KPI',
       subtitle: 'Rencana Kinerja & Pencapaian Bulanan',
     },
+    'budget-finance': {
+      title: 'Budget & Finance',
+      subtitle: 'Budget Tahunan, Pengajuan Mingguan, Pencairan & LPJ',
+    },
   },
   en: {
     marketing: {
@@ -66,6 +70,10 @@ export const MODULE_TRANSLATIONS: Record<AppLanguage, Record<MainModuleId, Modul
     kpi: {
       title: 'KPI',
       subtitle: 'Performance Plan & Monthly Achievement',
+    },
+    'budget-finance': {
+      title: 'Budget & Finance',
+      subtitle: 'Annual Budget, Weekly Request, Disbursement & Settlement',
     },
   },
 };

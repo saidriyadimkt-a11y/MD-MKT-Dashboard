@@ -27,6 +27,7 @@ export type MenuKey =
   | 'master-tag-product'
   | 'master-kalender'
   | 'kpi'
+  | 'budget-finance'
   | 'seting';
 
 export type CalendarComparisonMode = 'masehi' | 'hijriyah';
@@ -280,6 +281,8 @@ export interface UserPermissions {
   canProductViewPriceSim?: boolean;
   /** Hak akses melihat & mengubah panel Koneksi & AI (Webhook, Phone Number ID, API Token) di Customer Service > Setting */
   canManageChatbotApi?: boolean;
+  /** Versi tampilan Report Realisasi Budget: 'full' (Tahunan+Mingguan+Realisasi semua tim) | 'weekly_only' (Mingguan+Realisasi milik user/bagian) */
+  budgetReportScope?: 'full' | 'weekly_only';
 }
 
 export interface RoleTemplate {

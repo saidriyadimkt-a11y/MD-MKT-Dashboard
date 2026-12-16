@@ -1563,6 +1563,30 @@ export const SetingView: React.FC = () => {
                   );
                 })}
               </div>
+              <div className="mt-3 pt-3 border-t border-[#EFE9D4] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
+                  Versi Report Realisasi Budget:
+                </span>
+                <select
+                  value={
+                    formPermissions.budgetReportScope ??
+                    (formRole.toLowerCase().includes('manager') ||
+                    formRole.toLowerCase().includes('super')
+                      ? 'full'
+                      : 'weekly_only')
+                  }
+                  onChange={(e) =>
+                    setFormPermissions((prev) => ({
+                      ...prev,
+                      budgetReportScope: e.target.value as 'full' | 'weekly_only',
+                    }))
+                  }
+                  className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white"
+                >
+                  <option value="full">Full (Tahunan, Mingguan &amp; Realisasi Semua Tim)</option>
+                  <option value="weekly_only">Tim / User (Hanya Mingguan &amp; Realisasi Sendiri)</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex justify-end gap-2 pt-3 border-t border-[#EFE9D4] dark:border-slate-800">
@@ -1866,6 +1890,30 @@ export const SetingView: React.FC = () => {
                     </label>
                   );
                 })}
+              </div>
+              <div className="mt-3 pt-3 border-t border-[#EFE9D4] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
+                  Versi Report Realisasi Budget:
+                </span>
+                <select
+                  value={
+                    rolePermissionsInput.budgetReportScope ??
+                    (editingRole?.id?.toLowerCase().includes('manager') ||
+                    editingRole?.id?.toLowerCase().includes('super')
+                      ? 'full'
+                      : 'weekly_only')
+                  }
+                  onChange={(e) =>
+                    setRolePermissionsInput((prev) => ({
+                      ...prev,
+                      budgetReportScope: e.target.value as 'full' | 'weekly_only',
+                    }))
+                  }
+                  className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-white"
+                >
+                  <option value="full">Full (Tahunan, Mingguan &amp; Realisasi Semua Tim)</option>
+                  <option value="weekly_only">Tim / User (Hanya Mingguan &amp; Realisasi Sendiri)</option>
+                </select>
               </div>
             </div>
 

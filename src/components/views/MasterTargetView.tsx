@@ -29,6 +29,7 @@ import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { buildCanonicalDailyPerfRecords } from '../../utils/salesDedup';
 import {
   ComputedTargetColumn,
+  MARKETPLACE_PLATFORM_BRANCHES,
   MASTER_TARGET_UPDATED_EVENT,
   MONTH_CODES,
   MONTH_SHORT_EN,
@@ -253,6 +254,7 @@ interface TargetMatrixTableProps {
   onEditBudgetCell: (monthCode: MonthCode, metric: TargetMetricRowKey, value: number) => void;
   onEditActualCell: (monthCode: MonthCode, metric: TargetMetricRowKey, value: number) => void;
   headerRight?: React.ReactNode;
+  isMarketplace?: boolean;
 }
 
 const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
@@ -269,6 +271,7 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
   onEditBudgetCell,
   onEditActualCell,
   headerRight,
+  isMarketplace = false,
 }) => {
   const prevYear = year - 1;
   const yy = String(year).slice(-2);
@@ -361,7 +364,7 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
                           : 'bg-white dark:bg-slate-900 font-semibold text-[#5C4E0E] dark:text-slate-200'
                       }`}
                     >
-                      {row.label}
+                      {isMarketplace && row.key === 'storeCount' ? '# Platform' : row.label}
                     </td>
 
                     {/* ACTUAL {year-1} Annual Total */}
@@ -491,8 +494,10 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
 
   const retailBranches = useMemo(
     () =>
-      getActiveRetailBranches(branches).sort((a, b) => a.name.localeCompare(b.name, 'id')),
-    [branches]
+      isMarketplace
+        ? MARKETPLACE_PLATFORM_BRANCHES
+        : getActiveRetailBranches(branches).sort((a, b) => a.name.localeCompare(b.name, 'id')),
+    [branches, isMarketplace]
   );
 
   // Canonical daily performance records for Actual (year - 1) columns
@@ -1197,28 +1202,34 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
     XLSX.utils.book_append_sheet(
       wb,
       XLSX.utils.aoa_to_sheet(buildSheetRows(allBudget, allActual)),
-      'All Store'
+      isMarketplace ? 'All Platform' : 'All Store'
     );
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.aoa_to_sheet(buildSheetRows(sameBudget, sameActual)),
-      'Same Store'
-    );
-    XLSX.utils.book_append_sheet(
-      wb,
-      XLSX.utils.aoa_to_sheet(buildSheetRows(newBudget, newActual)),
-      'New Store'
-    );
+    if (!isMarketplace) {
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet(buildSheetRows(sameBudget, sameActual)),
+        'Same Store'
+      );
+      XLSX.utils.book_append_sheet(
+        wb,
+        XLSX.utils.aoa_to_sheet(buildSheetRows(newBudget, newActual)),
+        'New Store'
+      );
+    }
 
     const detailRows: Array<Array<string | number>> = [];
     for (const b of visibleDetailBranches) {
       const mat = branchMatrices.get(b.id);
       if (!mat) continue;
-      detailRows.push([`${b.name} (${b.storeType})`]);
+      detailRows.push([isMarketplace ? `${b.name} (Platform)` : `${b.name} (${b.storeType})`]);
       detailRows.push(...buildSheetRows(mat.budget, mat.actual));
       detailRows.push([]);
     }
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(detailRows), 'Detail Per Toko');
+    XLSX.utils.book_append_sheet(
+      wb,
+      XLSX.utils.aoa_to_sheet(detailRows),
+      isMarketplace ? 'Detail Per Platform' : 'Detail Per Toko'
+    );
 
     XLSX.writeFile(wb, `Master_Target_${channelLabel}_${selectedYear}.xlsx`);
     pushToast(`File Master_Target_${channelLabel}_${selectedYear}.xlsx berhasil diexport.`, 'success');
@@ -1396,10 +1407,16 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
         </div>
       </div>
 
-      {/* Tabel 1: ALL STORE */}
+      {/* Tabel 1: ALL STORE / ALL PLATFORM */}
       <TargetMatrixTable
-        title={`1. Target All Store — Tahun ${selectedYear}`}
-        badgeText="ALL STORE"
+        title={
+          isMarketplace
+            ? `1. Target All Platform — Tahun ${selectedYear}`
+            : `1. Target All Store — Tahun ${selectedYear}`
+        }
+        badgeText={
+          isMarketplace ? `ALL PLATFORM (${retailBranches.length} Platform)` : 'ALL STORE'
+        }
         badgeVariant="all"
         year={selectedYear}
         unit={displayUnit}
@@ -1410,41 +1427,46 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
         actualOverriddenMonths={getOverriddenSet('all')}
         onEditBudgetCell={(mc, metric, val) => handleEditBudget('all', mc, metric, val)}
         onEditActualCell={(mc, metric, val) => handleEditActual('all', mc, metric, val)}
+        isMarketplace={isMarketplace}
       />
 
-      {/* Tabel 2: SAME STORE */}
-      <TargetMatrixTable
-        title={`2. Target Same Store — Tahun ${selectedYear}`}
-        badgeText={`SAME STORE (${retailBranches.filter((b) => b.storeType !== 'New Store').length} Toko)`}
-        badgeVariant="same"
-        year={selectedYear}
-        unit={displayUnit}
-        budgetMonths={sameBudget.months}
-        budgetTotal={sameBudget.total}
-        actualMonths={sameActual.months}
-        actualTotal={sameActual.total}
-        actualOverriddenMonths={getOverriddenSet('same')}
-        onEditBudgetCell={(mc, metric, val) => handleEditBudget('same', mc, metric, val)}
-        onEditActualCell={(mc, metric, val) => handleEditActual('same', mc, metric, val)}
-      />
+      {!isMarketplace && (
+        <>
+          {/* Tabel 2: SAME STORE */}
+          <TargetMatrixTable
+            title={`2. Target Same Store — Tahun ${selectedYear}`}
+            badgeText={`SAME STORE (${retailBranches.filter((b) => b.storeType !== 'New Store').length} Toko)`}
+            badgeVariant="same"
+            year={selectedYear}
+            unit={displayUnit}
+            budgetMonths={sameBudget.months}
+            budgetTotal={sameBudget.total}
+            actualMonths={sameActual.months}
+            actualTotal={sameActual.total}
+            actualOverriddenMonths={getOverriddenSet('same')}
+            onEditBudgetCell={(mc, metric, val) => handleEditBudget('same', mc, metric, val)}
+            onEditActualCell={(mc, metric, val) => handleEditActual('same', mc, metric, val)}
+          />
 
-      {/* Tabel 3: NEW STORE */}
-      <TargetMatrixTable
-        title={`3. Target New Store — Tahun ${selectedYear}`}
-        badgeText={`NEW STORE (${retailBranches.filter((b) => b.storeType === 'New Store').length} Toko)`}
-        badgeVariant="new"
-        year={selectedYear}
-        unit={displayUnit}
-        budgetMonths={newBudget.months}
-        budgetTotal={newBudget.total}
-        actualMonths={newActual.months}
-        actualTotal={newActual.total}
-        actualOverriddenMonths={getOverriddenSet('new')}
-        onEditBudgetCell={(mc, metric, val) => handleEditBudget('new', mc, metric, val)}
-        onEditActualCell={(mc, metric, val) => handleEditActual('new', mc, metric, val)}
-      />
+          {/* Tabel 3: NEW STORE */}
+          <TargetMatrixTable
+            title={`3. Target New Store — Tahun ${selectedYear}`}
+            badgeText={`NEW STORE (${retailBranches.filter((b) => b.storeType === 'New Store').length} Toko)`}
+            badgeVariant="new"
+            year={selectedYear}
+            unit={displayUnit}
+            budgetMonths={newBudget.months}
+            budgetTotal={newBudget.total}
+            actualMonths={newActual.months}
+            actualTotal={newActual.total}
+            actualOverriddenMonths={getOverriddenSet('new')}
+            onEditBudgetCell={(mc, metric, val) => handleEditBudget('new', mc, metric, val)}
+            onEditActualCell={(mc, metric, val) => handleEditActual('new', mc, metric, val)}
+          />
+        </>
+      )}
 
-      {/* Tabel 4: DETAIL PER TOKO (dengan filter pilihan nama toko) */}
+      {/* Tabel Detail per Toko / Platform */}
       <div className="space-y-4">
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-3.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -1453,7 +1475,9 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
             </div>
             <div>
               <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
-                4. Detail Target per Toko — Tahun {selectedYear}
+                {isMarketplace
+                  ? `2. Detail Target per Platform — Tahun ${selectedYear}`
+                  : `4. Detail Target per Toko — Tahun ${selectedYear}`}
               </h2>
             </div>
           </div>
@@ -1462,11 +1486,15 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
             <TableRefreshButton size="xs" />
             <ExcelColumnFilter
               variant="pill"
-              label={`Toko (${retailBranches.length})`}
-              shortLabel="Toko"
+              label={
+                isMarketplace
+                  ? `Platform (${retailBranches.length})`
+                  : `Toko (${retailBranches.length})`
+              }
+              shortLabel={isMarketplace ? 'Platform' : 'Toko'}
               options={retailBranches.map((b) => ({
                 value: b.id,
-                label: `${b.name} (${b.storeType})`,
+                label: isMarketplace ? b.name : `${b.name} (${b.storeType})`,
               }))}
               selectedValues={selectedStoreFilter}
               onApply={(vals, isAll) => {
@@ -1478,7 +1506,9 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
 
         {visibleDetailBranches.length === 0 ? (
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-8 text-center text-xs text-[#7A6A22] dark:text-slate-400">
-            Belum ada toko aktif di Master Cabang.
+            {isMarketplace
+              ? 'Belum ada platform aktif.'
+              : 'Belum ada toko aktif di Master Cabang.'}
           </div>
         ) : (
           visibleDetailBranches.map((branch) => {
@@ -1488,8 +1518,14 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
               <TargetMatrixTable
                 key={branch.id}
                 title={branch.name}
-                badgeText={`${branch.storeType}${branch.code ? ` · ${branch.code}` : ''}`}
-                badgeVariant={branch.storeType === 'New Store' ? 'new' : 'store'}
+                badgeText={
+                  isMarketplace
+                    ? `Platform · ${branch.code}`
+                    : `${branch.storeType}${branch.code ? ` · ${branch.code}` : ''}`
+                }
+                badgeVariant={
+                  isMarketplace ? 'store' : branch.storeType === 'New Store' ? 'new' : 'store'
+                }
                 year={selectedYear}
                 unit={displayUnit}
                 budgetMonths={mat.budget.months}
@@ -1503,6 +1539,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
                 onEditActualCell={(mc, metric, val) =>
                   handleEditActual({ branchId: branch.id }, mc, metric, val)
                 }
+                isMarketplace={isMarketplace}
               />
             );
           })

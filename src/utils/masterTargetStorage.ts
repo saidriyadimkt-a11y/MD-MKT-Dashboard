@@ -184,6 +184,27 @@ export function getActiveRetailBranches(branches: Branch[]): Branch[] {
   });
 }
 
+export const MARKETPLACE_PLATFORM_BRANCHES: Branch[] = [
+  {
+    id: 'mp-shopee',
+    code: 'SHP',
+    name: 'Shopee',
+    city: 'Marketplace',
+    manager: 'Marketplace',
+    storeType: 'Same Store',
+    status: 'aktif',
+  },
+  {
+    id: 'mp-tiktok-tokped',
+    code: 'TTK',
+    name: 'TikTok / Tokped',
+    city: 'Marketplace',
+    manager: 'Marketplace',
+    storeType: 'Same Store',
+    status: 'aktif',
+  },
+];
+
 export function getDefaultBranchMonthCell(year: number, monthCode: MonthCode): MonthlyTargetCell {
   const mIdx = Number.parseInt(monthCode, 10) || 1;
   return {

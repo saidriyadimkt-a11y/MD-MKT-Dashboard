@@ -673,6 +673,7 @@ export const MENU_LABELS: Record<MenuKey, string> = {
   'master-tag-product': 'Master Tag Product',
   'master-kalender': 'Master Kalender Pembanding',
   kpi: 'KPI',
+  'budget-finance': 'Budget & Finance',
   seting: 'Seting',
 };
 
@@ -704,6 +705,7 @@ export const ALL_MENU_OPTIONS: Array<{ key: MenuKey; label: string; group: strin
   { key: 'master-tag-product', label: 'Master Tag Product', group: 'Master' },
   { key: 'master-kalender', label: 'Master Kalender Pembanding', group: 'Pengelolaan' },
   { key: 'kpi', label: 'KPI (Rencana Kinerja & Pencapaian)', group: 'KPI' },
+  { key: 'budget-finance', label: 'Budget & Finance (Anggaran, Pencairan & LPJ)', group: 'Budget & Finance' },
   { key: 'seting', label: 'Seting', group: 'Pengelolaan' },
 ];
 
@@ -743,6 +745,7 @@ export const ROLE_PRESETS: Record<
         'master-tag-product',
         'master-kalender',
         'kpi',
+        'budget-finance',
         'seting',
       ],
       allowedBranchIds: [],
@@ -785,6 +788,7 @@ export const ROLE_PRESETS: Record<
         'master-tag-product',
         'master-kalender',
         'kpi',
+        'budget-finance',
       ],
       allowedBranchIds: [],
       canExport: true,
@@ -819,6 +823,7 @@ export const ROLE_PRESETS: Record<
         'monitoring-upload',
         'master-kalender',
         'kpi',
+        'budget-finance',
       ],
       allowedBranchIds: ['br-ngl'],
       canExport: true,
@@ -849,6 +854,7 @@ export const ROLE_PRESETS: Record<
         'report-member',
         'report-promo',
         'kpi',
+        'budget-finance',
       ],
       allowedBranchIds: [],
       canExport: false,

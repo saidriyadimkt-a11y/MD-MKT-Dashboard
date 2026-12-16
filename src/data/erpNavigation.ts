@@ -56,7 +56,8 @@ export type MainModuleId =
   | 'marketplace'
   | 'analytic-report'
   | 'master'
-  | 'kpi';
+  | 'kpi'
+  | 'budget-finance';
 
 export type MasterScope = 'sales' | 'stok' | 'product' | 'all';
 
@@ -692,6 +693,49 @@ export const ERP_MODULES: ErpModuleConfig[] = [
       },
     ],
   },
+  {
+    id: 'budget-finance',
+    title: 'Budget & Finance',
+    subtitle: 'Budget Tahunan, Mingguan, Pencairan & LPJ',
+    icon: BadgeDollarSign,
+    nodes: [
+      {
+        id: 'bf-master',
+        label: 'Master Budget Tahunan',
+        icon: FileSpreadsheet,
+        section: 'ANGGARAN & PENGAJUAN',
+        targetMenu: 'budget-finance',
+      },
+      {
+        id: 'bf-weekly',
+        label: 'Form Pengajuan',
+        icon: ClipboardList,
+        section: 'ANGGARAN & PENGAJUAN',
+        targetMenu: 'budget-finance',
+      },
+      {
+        id: 'bf-disbursement',
+        label: 'Monitoring Anggaran',
+        icon: DollarSign,
+        section: 'MONITORING & LPJ',
+        targetMenu: 'budget-finance',
+      },
+      {
+        id: 'bf-lpj',
+        label: 'Laporan Pertanggung Jawaban Anggaran',
+        icon: FileText,
+        section: 'MONITORING & LPJ',
+        targetMenu: 'budget-finance',
+      },
+      {
+        id: 'bf-report',
+        label: 'Report Realisasi Budget',
+        icon: BarChart3,
+        section: 'MONITORING & LPJ',
+        targetMenu: 'budget-finance',
+      },
+    ],
+  },
 ];
 
 export const ERP_MODULE_MAP: Record<MainModuleId, ErpModuleConfig> = {
@@ -702,6 +746,7 @@ export const ERP_MODULE_MAP: Record<MainModuleId, ErpModuleConfig> = {
   'analytic-report': ERP_MODULES[4],
   master: ERP_MODULES[5],
   kpi: ERP_MODULES[6],
+  'budget-finance': ERP_MODULES[7],
 };
 
 export function findNavNodeById(moduleId: MainModuleId, nodeId: string | null): ErpNavNode | null {
@@ -1012,6 +1057,15 @@ export function getEffectiveAllowedNavSet(permissions?: {
     if (out.size > 0 && validSelectableIds.has('kpi-dashboard')) {
       out.add('kpi-dashboard');
     }
+    const hasExplicitBf = Array.from(out).some((id) => id.startsWith('bf-'));
+    if (out.size > 0 && !hasExplicitBf) {
+      if (out.has('seting') && validSelectableIds.has('bf-master')) {
+        out.add('bf-master');
+      }
+      for (const bfId of ['bf-weekly', 'bf-disbursement', 'bf-lpj', 'bf-report']) {
+        if (validSelectableIds.has(bfId)) out.add(bfId);
+      }
+    }
     if (out.has('prm-kkp') || out.has('crm-member') || out.has('seting')) {
       for (const campId of [
         'crm-campaign-pengajuan',
@@ -1035,6 +1089,15 @@ export function getEffectiveAllowedNavSet(permissions?: {
   const derived = new Set(deriveAllowedNavIdsFromMenus(allowedMenus));
   if (derived.size > 0 && validSelectableIds.has('kpi-dashboard')) {
     derived.add('kpi-dashboard');
+  }
+  const hasDerivedBf = Array.from(derived).some((id) => id.startsWith('bf-'));
+  if (derived.size > 0 && !hasDerivedBf) {
+    if (derived.has('seting') && validSelectableIds.has('bf-master')) {
+      derived.add('bf-master');
+    }
+    for (const bfId of ['bf-weekly', 'bf-disbursement', 'bf-lpj', 'bf-report']) {
+      if (validSelectableIds.has(bfId)) derived.add(bfId);
+    }
   }
   return derived;
 }

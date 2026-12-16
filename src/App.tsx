@@ -216,6 +216,11 @@ const KpiView = lazy(() =>
     default: m.KpiView,
   }))
 );
+const BudgetFinanceView = lazy(() =>
+  import('./components/views/BudgetFinanceView').then((m) => ({
+    default: m.BudgetFinanceView,
+  }))
+);
 
 const WorkspaceSuspenseFallback: React.FC<{
   variant?: MasterSkeletonVariant;
@@ -518,6 +523,19 @@ const DashboardShell: React.FC = () => {
       }
       case 'kpi':
         return <KpiView />;
+      case 'budget-finance': {
+        const sec =
+          activeNode?.id === 'bf-weekly'
+            ? 'weekly'
+            : activeNode?.id === 'bf-disbursement'
+            ? 'disbursement'
+            : activeNode?.id === 'bf-lpj'
+            ? 'lpj'
+            : activeNode?.id === 'bf-report'
+            ? 'report'
+            : 'master';
+        return <BudgetFinanceView activeSection={sec} />;
+      }
       default:
         return <MenuUtamaView />;
     }

@@ -184,5 +184,35 @@ export const ModuleLauncherIcon: React.FC<{
           <circle cx="65" cy="12" r="4.5" fill="#D4A017" />
         </svg>
       );
+
+    case 'budget-finance':
+      return (
+        <svg viewBox="0 0 88 88" className={className} fill="none" aria-hidden="true">
+          <ellipse cx="44" cy="73" rx="28" ry="5" fill="#3B2314" opacity="0.14" />
+          {/* Back Paper / Budget Sheet */}
+          <rect x="20" y="16" width="38" height="44" rx="5" fill="#FEF3C7" stroke="#D4A017" strokeWidth="2" />
+          <rect x="26" y="23" width="22" height="3.5" rx="1.75" fill="#B8860B" />
+          <rect x="26" y="30" width="16" height="3.5" rx="1.75" fill="#D97706" />
+          {/* Emerald & Gold Wallet / Cash Box */}
+          <rect x="16" y="34" width="52" height="34" rx="7" fill="#0F766E" />
+          <rect x="16" y="34" width="52" height="10" rx="5" fill="#14B8A6" />
+          <rect x="48" y="45" width="22" height="14" rx="4" fill="#0D9488" stroke="#99F6E4" strokeWidth="1.5" />
+          <circle cx="55" cy="52" r="3" fill="#FEF3C7" />
+          {/* Gold Coin Badge */}
+          <circle cx="64" cy="24" r="12" fill="#F9A602" />
+          <circle cx="64" cy="24" r="8.5" fill="#FDE68A" />
+          <text
+            x="64"
+            y="28"
+            textAnchor="middle"
+            fill="#5C4E0E"
+            fontSize="11"
+            fontWeight="800"
+            fontFamily="sans-serif"
+          >
+            Rp
+          </text>
+        </svg>
+      );
   }
 };
