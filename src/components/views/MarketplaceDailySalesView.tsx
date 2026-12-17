@@ -361,12 +361,19 @@ export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps>
     if (!yearData || !MONTH_CODES.includes(mc)) {
       return { spd: 0, std: 0, apc: 0, ns: 0 };
     }
+    const scopeParam =
+      selectedChannel === 'shopee'
+        ? { branchId: 'mp-shopee' }
+        : selectedChannel === 'all'
+          ? ('all' as const)
+          : { branchId: 'mp-tiktok-tokped' };
     const col = computeBudgetMonthColumn({
       yearData,
       year: endY,
       monthCode: mc,
       branches: MARKETPLACE_PLATFORM_BRANCHES,
-      scope: 'all',
+      scope: scopeParam,
+      channel: 'marketplace',
     });
     return {
       spd: Math.max(0, Math.round(col.spd || 0)),
@@ -374,7 +381,7 @@ export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps>
       apc: Math.max(0, Math.round(col.apc || 0)),
       ns: Math.max(0, Math.round(col.ns || 0)),
     };
-  }, [targetStore, endDate, dateBounds.max]);
+  }, [targetStore, endDate, dateBounds.max, selectedChannel]);
 
   // Helper to filter records by channel & date range
   const getRecordsInRange = useCallback(

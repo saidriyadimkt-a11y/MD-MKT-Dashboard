@@ -222,7 +222,8 @@ export function computeDerivedMetrics(
   jhk: number,
   struk: number,
   ns: number,
-  gp: number
+  gp: number,
+  dailyDivisor?: number
 ): ComputedTargetColumn {
   const safeStore = Number.isFinite(storeCount) ? Math.max(0, storeCount) : 0;
   const safeHk = Number.isFinite(hk) ? Math.max(0, hk) : 0;
@@ -230,6 +231,10 @@ export function computeDerivedMetrics(
   const safeStruk = Number.isFinite(struk) ? Math.max(0, struk) : 0;
   const safeNs = Number.isFinite(ns) ? Math.max(0, ns) : 0;
   const safeGp = Number.isFinite(gp) ? gp : 0;
+  const safeDailyDivisor =
+    dailyDivisor !== undefined && Number.isFinite(dailyDivisor)
+      ? Math.max(0, dailyDivisor)
+      : safeJhk;
 
   return {
     storeCount: safeStore,
@@ -239,13 +244,16 @@ export function computeDerivedMetrics(
     ns: safeNs,
     gp: safeGp,
     gmPct: safeNs > 0 ? (safeGp / safeNs) * 100 : 0,
-    spd: safeJhk > 0 ? safeNs / safeJhk : 0,
-    std: safeJhk > 0 ? safeStruk / safeJhk : 0,
+    spd: safeDailyDivisor > 0 ? safeNs / safeDailyDivisor : 0,
+    std: safeDailyDivisor > 0 ? safeStruk / safeDailyDivisor : 0,
     apc: safeStruk > 0 ? safeNs / safeStruk : 0,
   };
 }
 
-export function aggregateAnnualColumn(months: ComputedTargetColumn[]): ComputedTargetColumn {
+export function aggregateAnnualColumn(
+  months: ComputedTargetColumn[],
+  options?: { useHkForDailyMetrics?: boolean }
+): ComputedTargetColumn {
   let maxStores = 0;
   let totalHk = 0;
   let totalJhk = 0;
@@ -262,7 +270,15 @@ export function aggregateAnnualColumn(months: ComputedTargetColumn[]): ComputedT
     totalGp += m.gp;
   }
 
-  return computeDerivedMetrics(maxStores, totalHk, totalJhk, totalStruk, totalNs, totalGp);
+  return computeDerivedMetrics(
+    maxStores,
+    totalHk,
+    totalJhk,
+    totalStruk,
+    totalNs,
+    totalGp,
+    options?.useHkForDailyMetrics ? totalHk : undefined
+  );
 }
 
 function getBranchCell(
@@ -293,8 +309,9 @@ export function computeBudgetMonthColumn(params: {
   monthCode: MonthCode;
   branches: Branch[];
   scope: TargetScopeKey | { branchId: string };
+  channel?: TargetChannel;
 }): ComputedTargetColumn {
-  const { yearData, year, monthCode, branches, scope } = params;
+  const { yearData, year, monthCode, branches, scope, channel = 'store' } = params;
   const mIdx = Number.parseInt(monthCode, 10) || 1;
   const defaultHk = getCalendarDaysInMonth(year, mIdx);
 
@@ -302,6 +319,33 @@ export function computeBudgetMonthColumn(params: {
     const cell = getBranchCell(yearData, year, scope.branchId, monthCode);
     const jhk = cell.storeCount * cell.hk;
     return computeDerivedMetrics(cell.storeCount, cell.hk, jhk, cell.struk, cell.ns, cell.gp);
+  }
+
+  // Marketplace All Platform: strictly auto-summed from detail platforms (Shopee + TikTok / Tokped).
+  // Daily metrics for All Platform use total marketplace daily throughput (SPD = Total NS / HK, STD = Total Struk / HK, APC = Total NS / Total Struk)
+  // so SPD_all = SPD_shopee + SPD_tiktok, STD_all = STD_shopee + STD_tiktok, and STD_all * APC_all = SPD_all.
+  if (channel === 'marketplace' && scope === 'all') {
+    const platformBranches =
+      branches.length > 0 ? getActiveRetailBranches(branches) : MARKETPLACE_PLATFORM_BRANCHES;
+    let storeSum = 0;
+    let maxHk = 0;
+    let jhkSum = 0;
+    let strukSum = 0;
+    let nsSum = 0;
+    let gpSum = 0;
+
+    for (const b of platformBranches) {
+      const c = getBranchCell(yearData, year, b.id, monthCode);
+      storeSum += c.storeCount;
+      if (c.hk > maxHk) maxHk = c.hk;
+      jhkSum += c.storeCount * c.hk;
+      strukSum += c.struk;
+      nsSum += c.ns;
+      gpSum += c.gp;
+    }
+
+    const finalHk = maxHk > 0 ? maxHk : defaultHk;
+    return computeDerivedMetrics(storeSum, finalHk, jhkSum, strukSum, nsSum, gpSum, finalHk);
   }
 
   const retailBranches = getActiveRetailBranches(branches);
@@ -654,6 +698,7 @@ export function getMasterTargetNsForScope(
     monthCode: mc,
     branches,
     scope: targetScope,
+    channel,
   });
 
   return Math.max(0, Math.round(col.ns));

@@ -255,6 +255,7 @@ interface TargetMatrixTableProps {
   onEditActualCell: (monthCode: MonthCode, metric: TargetMetricRowKey, value: number) => void;
   headerRight?: React.ReactNode;
   isMarketplace?: boolean;
+  readOnlyBudget?: boolean;
 }
 
 const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
@@ -272,6 +273,7 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
   onEditActualCell,
   headerRight,
   isMarketplace = false,
+  readOnlyBudget = false,
 }) => {
   const prevYear = year - 1;
   const yy = String(year).slice(-2);
@@ -389,7 +391,7 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
                       {formatCellValue(budgetTotal[row.key], row.kind, unit)}
                     </td>
 
-                    {/* 12 Budget Monthly Editable Cells */}
+                    {/* 12 Budget Monthly Cells (Auto read-only for Marketplace All Platform, editable otherwise) */}
                     {MONTH_CODES.map((mc, idx) => (
                       <td
                         key={`b-${mc}`}
@@ -399,13 +401,26 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
                             : 'border-r border-[#EFE9D4] dark:border-slate-800/60'
                         }`}
                       >
-                        <EditableMetricCell
-                          rawValue={budgetMonths[mc][row.key]}
-                          kind={row.kind}
-                          unit={unit}
-                          bold={row.bold}
-                          onCommit={(val) => onEditBudgetCell(mc, row.key, val)}
-                        />
+                        {readOnlyBudget ? (
+                          <div
+                            title="Otomatis dari total Detail Target per Platform (Shopee + TikTok / Tokped)"
+                            className={`w-full text-right font-mono-num px-1.5 py-0.5 select-none ${
+                              row.bold
+                                ? 'font-bold text-[#5C4E0E] dark:text-white'
+                                : 'font-medium text-[#5C4E0E] dark:text-slate-200'
+                            }`}
+                          >
+                            {formatCellValue(budgetMonths[mc][row.key], row.kind, unit)}
+                          </div>
+                        ) : (
+                          <EditableMetricCell
+                            rawValue={budgetMonths[mc][row.key]}
+                            kind={row.kind}
+                            unit={unit}
+                            bold={row.bold}
+                            onCommit={(val) => onEditBudgetCell(mc, row.key, val)}
+                          />
+                        )}
                       </td>
                     ))}
 
@@ -533,7 +548,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
     [storeData, yearKey]
   );
 
-  // Build matrices for All Store, Same Store, New Store
+  // Build matrices for All Store / All Platform, Same Store, New Store
   const buildBudgetMatrix = useCallback(
     (scope: TargetScopeKey | { branchId: string }) => {
       const months = {} as Record<MonthCode, ComputedTargetColumn>;
@@ -545,13 +560,19 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
           monthCode: mc,
           branches: retailBranches,
           scope,
+          channel,
         });
         months[mc] = col;
         list.push(col);
       }
-      return { months, total: aggregateAnnualColumn(list) };
+      return {
+        months,
+        total: aggregateAnnualColumn(list, {
+          useHkForDailyMetrics: isMarketplace && scope === 'all',
+        }),
+      };
     },
-    [currentYearData, selectedYear, retailBranches]
+    [currentYearData, selectedYear, retailBranches, channel, isMarketplace]
   );
 
   const allBudget = useMemo(() => buildBudgetMatrix('all'), [buildBudgetMatrix]);
@@ -770,6 +791,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
           monthCode,
           branches: retailBranches,
           scope,
+          channel,
         });
 
         // Structural fields (# Store, HK, JHK)
@@ -1432,7 +1454,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
             : `1. Target All Store — Tahun ${selectedYear}`
         }
         badgeText={
-          isMarketplace ? `ALL PLATFORM (${retailBranches.length} Platform)` : 'ALL STORE'
+          isMarketplace ? `AUTO · TOTAL ${retailBranches.length} PLATFORM` : 'ALL STORE'
         }
         badgeVariant="all"
         year={selectedYear}
@@ -1445,6 +1467,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
         onEditBudgetCell={(mc, metric, val) => handleEditBudget('all', mc, metric, val)}
         onEditActualCell={(mc, metric, val) => handleEditActual('all', mc, metric, val)}
         isMarketplace={isMarketplace}
+        readOnlyBudget={isMarketplace}
       />
 
       {!isMarketplace && (

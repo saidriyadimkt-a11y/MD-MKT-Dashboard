@@ -957,10 +957,6 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
 
     setIsPosting(true);
     try {
-      const totalNs = allRows.reduce((s, r) => s + r.targetSales, 0);
-      const totalGp = allRows.reduce((s, r) => s + r.targetGrossProfit, 0);
-      const totalQty = allRows.reduce((s, r) => s + r.targetQty, 0);
-
       // Update posted metadata in MP target store
       const postedAtISO = new Date().toISOString();
       const postedBy = currentUser?.fullName || currentUser?.username || 'Admin';
@@ -977,25 +973,46 @@ export const MarketplaceSimulasiTargetView: React.FC = () => {
       setStoreMap(nextMap);
       setIsDirty(false);
 
-      // Sync monthly Marketplace totals into Master Target (channel = 'marketplace')
+      // Sync monthly Marketplace per-platform totals into Master Target (channel = 'marketplace')
+      // Shopee -> 'mp-shopee', Tokped/TikTok -> 'mp-tiktok-tokped'; All Platform is auto-summed from both.
       await hydrateMasterTargetFromApi('marketplace').catch(() => undefined);
       const monthCode = String(selectedMonth).padStart(2, '0') as MonthCode;
       const yearKey = String(selectedYear);
       const mtStore = readMasterTargetStore('marketplace');
       const yearData = mtStore.years[yearKey] ?? createEmptyYearData();
       const daysInMonth = new Date(selectedYear, selectedMonth, 0).getDate();
+
+      const shopeeComputed = (currentPeriodData.shopee ?? []).map((r) =>
+        computeMpTargetRow(hydrateRowWithMaster(r))
+      );
+      const tokpedComputed = (currentPeriodData.tokpedTiktok ?? []).map((r) =>
+        computeMpTargetRow(hydrateRowWithMaster(r))
+      );
+      const sumPlatformCell = (rows: typeof shopeeComputed) => ({
+        storeCount: 1,
+        hk: daysInMonth,
+        struk: rows.reduce((s, r) => s + r.targetQty, 0),
+        ns: Math.round(rows.reduce((s, r) => s + r.targetSales, 0) / 1.11),
+        gp: Math.round(rows.reduce((s, r) => s + r.targetGrossProfit, 0)),
+      });
+
+      const nextSameExtra = { ...(yearData.sameStoreExtra ?? {}) };
+      delete nextSameExtra[monthCode];
+
       const updatedYearData = {
         ...yearData,
-        sameStoreExtra: {
-          ...(yearData.sameStoreExtra ?? {}),
-          [monthCode]: {
-            storeCount: 2,
-            hk: daysInMonth,
-            struk: totalQty,
-            ns: Math.round(totalNs / 1.11),
-            gp: Math.round(totalGp),
+        branches: {
+          ...(yearData.branches ?? {}),
+          'mp-shopee': {
+            ...(yearData.branches?.['mp-shopee'] ?? {}),
+            [monthCode]: sumPlatformCell(shopeeComputed),
+          },
+          'mp-tiktok-tokped': {
+            ...(yearData.branches?.['mp-tiktok-tokped'] ?? {}),
+            [monthCode]: sumPlatformCell(tokpedComputed),
           },
         },
+        sameStoreExtra: nextSameExtra,
       };
       const mtRes = await writeMasterTargetStore(
         {
