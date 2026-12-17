@@ -1202,10 +1202,16 @@ export const SalesPerformView: React.FC = () => {
 
       const brTarget = targetByBranch.get(branch.id);
       const currYearMasterData = masterTargetStore.years?.[String(activePeriod.currYear)];
-      const mtdDayRatio = Math.min(
-        1,
-        Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
-      );
+      const isFullCurrMonthSelected =
+        activePeriod.mtdStartISO <= `${activePeriod.currMonthKey}-01` &&
+        activePeriod.mtdEndISO >=
+          `${activePeriod.currMonthKey}-${String(activePeriod.daysInCurrMonth).padStart(2, '0')}`;
+      const mtdDayRatio = isFullCurrMonthSelected
+        ? 1
+        : Math.min(
+            1,
+            Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
+          );
 
       // Check whether Master Target has any budget entries configured for currYear
       const hasMasterTargetForCurrYear = Boolean(
@@ -1355,10 +1361,16 @@ export const SalesPerformView: React.FC = () => {
     const currYearMasterData = includeScopeExtras
       ? masterTargetStore.years?.[String(activePeriod.currYear)]
       : undefined;
-    const mtdDayRatio = Math.min(
-      1,
-      Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
-    );
+    const isFullCurrMonthSelected =
+      activePeriod.mtdStartISO <= `${activePeriod.currMonthKey}-01` &&
+      activePeriod.mtdEndISO >=
+        `${activePeriod.currMonthKey}-${String(activePeriod.daysInCurrMonth).padStart(2, '0')}`;
+    const mtdDayRatio = isFullCurrMonthSelected
+      ? 1
+      : Math.min(
+          1,
+          Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
+        );
 
     const sumExtraBucket = (bucket: Record<string, MonthlyTargetCell> | undefined) => {
       let mtdNs = 0;

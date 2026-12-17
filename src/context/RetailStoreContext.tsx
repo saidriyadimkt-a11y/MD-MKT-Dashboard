@@ -123,7 +123,13 @@ import {
   hydratePromoPeriodIndexesFromApi,
 } from '../utils/promoMerchEngine';
 import { hydrateMemberReportFromApi } from '../utils/memberAnalytics';
-import { hydrateMasterTargetFromApi } from '../utils/masterTargetStorage';
+import {
+  MASTER_TARGET_UPDATED_EVENT,
+  MONTH_CODES,
+  type MonthCode,
+  hydrateMasterTargetFromApi,
+  readMasterTargetStore,
+} from '../utils/masterTargetStorage';
 import { hydrateMarketplaceSalesDatasetFromApi } from '../utils/marketplaceSalesEngine';
 import {
   GroupGmBudgetMap,
@@ -2979,6 +2985,17 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     return map;
   }, [targets]);
 
+  const [masterTargetVersion, setMasterTargetVersion] = useState(0);
+  useEffect(() => {
+    const bump = () => setMasterTargetVersion((v) => v + 1);
+    window.addEventListener(MASTER_TARGET_UPDATED_EVENT, bump);
+    window.addEventListener('mdmkt:remote-sync', bump);
+    return () => {
+      window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, bump);
+      window.removeEventListener('mdmkt:remote-sync', bump);
+    };
+  }, []);
+
   const kpiSummary = useMemo(() => {
     const scopeBranches = isAllBranchesSelected(filters.selectedBranchId)
       ? (() => {
@@ -2991,6 +3008,117 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       prev > 0 ? ((curr - prev) / prev) * 100 : null;
     const calcAch = (curr: number, tgt: number): number =>
       tgt > 0 ? (curr / tgt) * 100 : 0;
+
+    const resolvePeriodTargetMetrics = (
+      refBranches: Branch[],
+      startISO: string,
+      endISO: string,
+      workingDays: number,
+      storeCount: number
+    ) => {
+      const mtStore = readMasterTargetStore('store');
+      const allSelected = isAllBranchesSelected(filters.selectedBranchId);
+      let sumDailySpdTarget = 0;
+      let sumDailyStdTarget = 0;
+      let sumApcTarget = 0;
+      refBranches.forEach((b) => {
+        const t = targetByBranchId.get(b.id);
+        sumDailySpdTarget += t?.dailySpdTarget ?? 0;
+        sumDailyStdTarget += t?.dailyStdTarget ?? 0;
+        sumApcTarget += t?.apcTarget ?? 0;
+      });
+
+      const sYr = Number(startISO.slice(0, 4));
+      const sMo = Number(startISO.slice(5, 7));
+      const eYr = Number(endISO.slice(0, 4));
+      const eMo = Number(endISO.slice(5, 7));
+      const validRange =
+        Number.isFinite(sYr) &&
+        Number.isFinite(sMo) &&
+        Number.isFinite(eYr) &&
+        Number.isFinite(eMo) &&
+        startISO <= endISO;
+
+      let targetNetSales = sumDailySpdTarget * workingDays;
+      let targetSpd = sumDailySpdTarget / storeCount;
+
+      if (validRange) {
+        let accumNs = 0;
+        let accumFullDays = 0;
+        let y = sYr;
+        let m = sMo;
+        let guard = 0;
+        while ((y < eYr || (y === eYr && m <= eMo)) && guard < 36) {
+          guard++;
+          const mc = String(m).padStart(2, '0') as MonthCode;
+          const mKey = `${y}-${mc}`;
+          const daysInM = new Date(Date.UTC(y, m, 0)).getUTCDate() || 30;
+          const mStart = `${mKey}-01`;
+          const mEnd = `${mKey}-${String(daysInM).padStart(2, '0')}`;
+          const isFullThisMonth = startISO <= mStart && endISO >= mEnd;
+
+          let monthTargetNs = 0;
+          let hasExplicitMonthTarget = false;
+          const yd = mtStore.years?.[String(y)];
+
+          refBranches.forEach((b) => {
+            const mtBranch = MONTH_CODES.includes(mc) ? yd?.branches?.[b.id]?.[mc] : undefined;
+            if (mtBranch && mtBranch.ns > 0) {
+              monthTargetNs += mtBranch.ns;
+              hasExplicitMonthTarget = true;
+              return;
+            }
+            const t = targetByBranchId.get(b.id);
+            const legacyMt = t?.monthlyTargets?.[mKey];
+            if (legacyMt && legacyMt.targetNs > 0) {
+              monthTargetNs += legacyMt.targetNs;
+              hasExplicitMonthTarget = true;
+              return;
+            }
+            monthTargetNs += (t?.dailySpdTarget ?? 0) * daysInM;
+          });
+
+          if (allSelected && yd && MONTH_CODES.includes(mc)) {
+            const extraSame = yd.sameStoreExtra?.[mc]?.ns ?? 0;
+            const extraNew = yd.newStoreExtra?.[mc]?.ns ?? 0;
+            if (extraSame > 0 || extraNew > 0) {
+              monthTargetNs += extraSame + extraNew;
+              hasExplicitMonthTarget = true;
+            }
+          }
+
+          if (isFullThisMonth) {
+            accumNs += monthTargetNs;
+            accumFullDays += daysInM;
+          } else {
+            const ratio = Math.min(1, Math.max(0.01, workingDays / daysInM));
+            accumNs += hasExplicitMonthTarget
+              ? Math.round(monthTargetNs * ratio)
+              : sumDailySpdTarget * workingDays;
+            accumFullDays += workingDays;
+          }
+
+          m += 1;
+          if (m > 12) {
+            m = 1;
+            y += 1;
+          }
+        }
+
+        if (accumNs > 0) {
+          targetNetSales = Math.round(accumNs);
+          targetSpd = targetNetSales / storeCount / Math.max(1, accumFullDays);
+        }
+      }
+
+      const targetStd = sumDailyStdTarget / storeCount;
+      const targetApc =
+        sumDailyStdTarget > 0
+          ? sumDailySpdTarget / sumDailyStdTarget
+          : sumApcTarget / storeCount;
+
+      return { targetNetSales, targetSpd, targetStd, targetApc };
+    };
 
     // Prioritize pre-aggregated dailyPerfRecords (includes both imported SPD/STD/APC & upload-time aggregated invoices)
     // Fall back to filteredTransactions only when searchQuery narrows to SKU/receipt/customer
@@ -3248,23 +3376,13 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const lyApc = lyTotalTransactions > 0 ? lyNetSales / lyTotalTransactions : 0;
 
       const targetRefBranches = perfBranches.length > 0 ? perfBranches : scopeBranches;
-      let sumDailySpdTarget = 0;
-      let sumDailyStdTarget = 0;
-      let sumApcTarget = 0;
-      targetRefBranches.forEach((b) => {
-        const t = targetByBranchId.get(b.id);
-        sumDailySpdTarget += t?.dailySpdTarget ?? 0;
-        sumDailyStdTarget += t?.dailyStdTarget ?? 0;
-        sumApcTarget += t?.apcTarget ?? 0;
-      });
-
-      const targetNetSales = sumDailySpdTarget * workingDays;
-      const targetSpd = sumDailySpdTarget / storeCount;
-      const targetStd = sumDailyStdTarget / storeCount;
-      const targetApc =
-        sumDailyStdTarget > 0
-          ? sumDailySpdTarget / sumDailyStdTarget
-          : sumApcTarget / storeCount;
+      const { targetNetSales, targetSpd, targetStd, targetApc } = resolvePeriodTargetMetrics(
+        targetRefBranches,
+        dateBounds.startISO,
+        dateBounds.endISO,
+        workingDays,
+        storeCount
+      );
 
       return {
         storeCount,
@@ -3355,23 +3473,13 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
     const prevApc = prevTransactionsCount > 0 ? prevNetSales / prevTransactionsCount : 0;
 
-    let sumDailySpdTarget = 0;
-    let sumDailyStdTarget = 0;
-    let sumApcTarget = 0;
-    effectiveBranches.forEach((b) => {
-      const t = targetByBranchId.get(b.id);
-      sumDailySpdTarget += t?.dailySpdTarget ?? 0;
-      sumDailyStdTarget += t?.dailyStdTarget ?? 0;
-      sumApcTarget += t?.apcTarget ?? 0;
-    });
-
-    const targetNetSales = sumDailySpdTarget * workingDays;
-    const targetSpd = sumDailySpdTarget / storeCount;
-    const targetStd = sumDailyStdTarget / storeCount;
-    const targetApc =
-      sumDailyStdTarget > 0
-        ? sumDailySpdTarget / sumDailyStdTarget
-        : sumApcTarget / storeCount;
+    const { targetNetSales, targetSpd, targetStd, targetApc } = resolvePeriodTargetMetrics(
+      effectiveBranches,
+      effectiveStartISO,
+      effectiveEndISO,
+      workingDays,
+      storeCount
+    );
 
     const lyStartISO = shiftYearISO(effectiveStartISO, -1);
     const lyEndISO = shiftYearISO(effectiveEndISO, -1);
@@ -3583,6 +3691,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     calendarComparisonMode,
     hijriCalendarMap,
     refreshVersion,
+    masterTargetVersion,
   ]);
 
   const branchPerformance = useMemo<BranchPerformanceSummary[]>(() => {
@@ -3952,6 +4061,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     calendarComparisonMode,
     hijriCalendarMap,
     refreshVersion,
+    masterTargetVersion,
   ]);
 
   // CRUD Implementations
