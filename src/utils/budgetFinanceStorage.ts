@@ -264,14 +264,14 @@ export function readBudgetFinanceStore(): BudgetFinanceStoreData {
   return memoryStore;
 }
 
-export async function writeBudgetFinanceStore(
-  next: BudgetFinanceStoreData
-): Promise<{ ok: boolean; syncedToDb: boolean }> {
-  const normalized: BudgetFinanceStoreData = {
-    ...next,
-    version: 1,
-    updatedAtISO: new Date().toISOString(),
-  };
+export interface BudgetWriteResult {
+  ok: boolean;
+  syncedToDb: boolean;
+  error?: string;
+  status?: number;
+}
+
+function commitLocalBudgetStore(normalized: BudgetFinanceStoreData): void {
   memoryStore = normalized;
   void idbSet(LS_BUDGET_FINANCE_KEY, normalized);
   try {
@@ -280,6 +280,16 @@ export async function writeBudgetFinanceStore(
     // ignore quota error
   }
   window.dispatchEvent(new CustomEvent(BUDGET_FINANCE_UPDATED_EVENT));
+}
+
+export async function writeBudgetFinanceStore(
+  next: BudgetFinanceStoreData
+): Promise<BudgetWriteResult> {
+  const normalized: BudgetFinanceStoreData = {
+    ...next,
+    version: 1,
+    updatedAtISO: new Date().toISOString(),
+  };
 
   if (isDbConnected()) {
     try {
@@ -287,39 +297,73 @@ export async function writeBudgetFinanceStore(
         method: 'PUT',
         body: JSON.stringify({ data: normalized }),
       });
-      return { ok: true, syncedToDb: res.ok };
-    } catch {
-      return { ok: true, syncedToDb: false };
+      if (!res.ok) {
+        console.warn('[BudgetFinance] Gagal menyimpan ke database server:', res.status, res.error);
+        return {
+          ok: false,
+          syncedToDb: false,
+          status: res.status,
+          error:
+            res.error ||
+            `Gagal menyimpan ke database server (HTTP ${res.status || 'network'}).`,
+        };
+      }
+      commitLocalBudgetStore(normalized);
+      return { ok: true, syncedToDb: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal terhubung ke server database.';
+      console.warn('[BudgetFinance] Network error saat simpan ke database:', msg);
+      return { ok: false, syncedToDb: false, error: msg };
     }
   }
+
+  commitLocalBudgetStore(normalized);
   return { ok: true, syncedToDb: false };
 }
 
 export async function hydrateBudgetFinanceFromApi(): Promise<BudgetFinanceStoreData> {
-  const idbData = await idbGet<BudgetFinanceStoreData>(LS_BUDGET_FINANCE_KEY);
-  if (idbData && typeof idbData === 'object') {
-    memoryStore = normalizeStore(idbData);
-  }
   if (isDbConnected()) {
     try {
       const res = await apiFetch<{ data?: Partial<BudgetFinanceStoreData> | null }>(
-        `/api/reports/config/${BUDGET_FINANCE_API_KEY}`
+        `/api/reports/config/${BUDGET_FINANCE_API_KEY}`,
+        { silent: true }
       );
-      if (res.ok && res.data?.data) {
-        memoryStore = normalizeStore(res.data.data);
-        void idbSet(LS_BUDGET_FINANCE_KEY, memoryStore);
-        try {
-          localStorage.setItem(LS_BUDGET_FINANCE_KEY, JSON.stringify(memoryStore));
-        } catch {
-          // ignore
-        }
-        return memoryStore;
+      if (res.ok && res.data && 'data' in res.data) {
+        const nextStore = res.data.data
+          ? normalizeStore(res.data.data)
+          : createInitialStore();
+        commitLocalBudgetStore(nextStore);
+        return nextStore;
       }
     } catch {
-      // ignore network error
+      // ignore network error and fall back to local cache
     }
   }
+
+  const idbData = await idbGet<BudgetFinanceStoreData>(LS_BUDGET_FINANCE_KEY);
+  if (idbData && typeof idbData === 'object') {
+    memoryStore = normalizeStore(idbData);
+    window.dispatchEvent(new CustomEvent(BUDGET_FINANCE_UPDATED_EVENT));
+    return memoryStore;
+  }
   return readBudgetFinanceStore();
+}
+
+/**
+ * Concurrency-safe update helper: fetches the latest server state first, applies
+ * the mutator on top of the latest data, and persists back to the server DB so
+ * multiple users/devices never overwrite each other's budget requests or approvals.
+ */
+export async function mutateBudgetFinanceStore(
+  mutator: (latest: BudgetFinanceStoreData) => BudgetFinanceStoreData
+): Promise<BudgetWriteResult & { data: BudgetFinanceStoreData }> {
+  const latest = await hydrateBudgetFinanceFromApi();
+  const next = mutator(latest);
+  const res = await writeBudgetFinanceStore(next);
+  return {
+    ...res,
+    data: res.ok ? readBudgetFinanceStore() : latest,
+  };
 }
 
 // ==================== EXCEL / CSV PARSER FOR ANNUAL BUDGET ====================

@@ -185,7 +185,29 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
   if (!raw || typeof raw !== 'object') return null;
   const p = raw as Partial<UserPermissions>;
   const hasNavIds = Array.isArray(p.allowedNavIds);
-  const explicitViewOnly = p.accessMode === 'view_only';
+
+  // Sanitize granular per-menu CRUD permissions (menuActions)
+  let sanitizedMenuActions: UserPermissions['menuActions'] | undefined;
+  let hasMenuWrite = false;
+  if (p.menuActions && typeof p.menuActions === 'object' && !Array.isArray(p.menuActions)) {
+    const cleaned: NonNullable<UserPermissions['menuActions']> = {};
+    for (const [navId, rawAct] of Object.entries(p.menuActions)) {
+      if (!navId || !rawAct || typeof rawAct !== 'object') continue;
+      const act = rawAct as { view?: unknown; edit?: unknown; delete?: unknown };
+      const edit = Boolean(act.edit);
+      const del = Boolean(act.delete);
+      const view = Boolean(act.view) || edit || del;
+      cleaned[navId] = { view, edit: view && edit, delete: view && del };
+      if (cleaned[navId].edit || cleaned[navId].delete) {
+        hasMenuWrite = true;
+      }
+    }
+    if (Object.keys(cleaned).length > 0) {
+      sanitizedMenuActions = cleaned;
+    }
+  }
+
+  const explicitViewOnly = p.accessMode === 'view_only' && !hasMenuWrite;
   const canImport = explicitViewOnly ? false : Boolean(p.canImport);
   const canEditMaster = explicitViewOnly ? false : Boolean(p.canEditMaster);
   const canClearData = explicitViewOnly ? false : Boolean(p.canClearData);
@@ -196,7 +218,12 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
       : canManageUsers || canEditMaster;
   const canManageChatbotApi =
     typeof p.canManageChatbotApi === 'boolean' ? p.canManageChatbotApi : canManageUsers;
-  const hasAnyWrite = canImport || canEditMaster || canClearData || canManageUsers;
+  const budgetReportScope =
+    p.budgetReportScope === 'full' || p.budgetReportScope === 'weekly_only'
+      ? p.budgetReportScope
+      : undefined;
+  const hasAnyWrite =
+    canImport || canEditMaster || canClearData || canManageUsers || hasMenuWrite;
   const accessMode = explicitViewOnly || !hasAnyWrite ? 'view_only' : 'edit';
   return {
     allowedMenus: Array.isArray(p.allowedMenus)
@@ -205,6 +232,7 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
         ? []
         : ['sales-perform'],
     ...(hasNavIds ? { allowedNavIds: Array.from(new Set(p.allowedNavIds)) } : {}),
+    ...(sanitizedMenuActions ? { menuActions: sanitizedMenuActions } : {}),
     allowedBranchIds: Array.isArray(p.allowedBranchIds) ? p.allowedBranchIds : [],
     accessMode,
     canExport: Boolean(p.canExport),
@@ -214,6 +242,7 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
     canManageUsers,
     canProductViewPriceSim,
     canManageChatbotApi,
+    ...(budgetReportScope ? { budgetReportScope } : {}),
   };
 }
 
@@ -2988,10 +3017,42 @@ export function registerApiRoutes(app: Express): void {
     }
   });
 
-  app.put('/api/reports/config/:key', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
+  const canWriteReportConfigKey = (user: PublicAuthUser | undefined, key: string): boolean => {
+    const p = user?.permissions;
+    if (!p) return false;
+    const hasMenuWrite =
+      Boolean(p.menuActions) &&
+      Object.values(p.menuActions!).some((a) => Boolean(a && (a.edit || a.delete)));
+    const hasLegacyWrite = Boolean(
+      p.canEditMaster || p.canImport || p.canClearData || p.canManageUsers
+    );
+    if (hasMenuWrite || (p.accessMode !== 'view_only' && hasLegacyWrite)) {
+      return true;
+    }
+    // Budget & Finance operational workflow (Pengajuan, Monitoring, LPJ):
+    // allow users granted access to those submenus unless explicitly marked view-only in menuActions
+    if (key === 'budget_finance_v2') {
+      const bfNavIds = ['bf-weekly', 'bf-lpj', 'bf-disbursement', 'bf-master'];
+      if (p.menuActions && bfNavIds.some((id) => Boolean(p.menuActions?.[id]))) {
+        return bfNavIds.some((id) => Boolean(p.menuActions?.[id]?.edit || p.menuActions?.[id]?.delete));
+      }
+      if (Array.isArray(p.allowedNavIds)) {
+        return bfNavIds.some((id) => p.allowedNavIds!.includes(id));
+      }
+    }
+    return false;
+  };
+
+  app.put('/api/reports/config/:key', requireAuth, async (req: AuthenticatedRequest, res) => {
     const key = String(req.params.key || '');
     if (!ALLOWED_REPORT_CONFIG_KEYS.has(key)) {
       return res.status(400).json({ error: 'Kunci konfigurasi report tidak valid.' });
+    }
+    if (!canWriteReportConfigKey(req.authUser, key)) {
+      return res.status(403).json({
+        error:
+          'Akun Anda memiliki hak akses Hanya Lihat (View Only). Perubahan atau pengajuan data tidak diizinkan.',
+      });
     }
     try {
       const data = (req.body as { data?: unknown })?.data ?? null;

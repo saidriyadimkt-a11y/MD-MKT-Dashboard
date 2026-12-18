@@ -475,10 +475,14 @@ export function requireManageUsers(req: AuthenticatedRequest, res: Response, nex
 
 export function requireWriteAccess(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const p = req.authUser?.permissions;
+  const hasMenuWrite =
+    Boolean(p?.menuActions) &&
+    Object.values(p!.menuActions!).some((a) => Boolean(a && (a.edit || a.delete)));
+  const hasLegacyWrite = Boolean(
+    p && (p.canEditMaster || p.canImport || p.canClearData || p.canManageUsers)
+  );
   const isViewOnly =
-    !p ||
-    p.accessMode === 'view_only' ||
-    (!p.canEditMaster && !p.canImport && !p.canClearData && !p.canManageUsers);
+    !p || (!hasMenuWrite && (p.accessMode === 'view_only' || !hasLegacyWrite));
   if (isViewOnly) {
     return res.status(403).json({
       error:
