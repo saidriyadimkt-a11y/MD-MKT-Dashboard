@@ -39,33 +39,60 @@ export const RETURN_MONITORING_UPDATED_EVENT = 'mdmkt:return-monitoring-updated'
 
 let memoryStore: ReturnMonitoringStoreData | null = null;
 
+function cleanInlineText(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function normalizeReturnIssue(raw: unknown): string {
-  const s = String(raw ?? '').trim().toUpperCase();
+  const s = cleanInlineText(raw).toUpperCase();
   return s || 'LAINNYA';
 }
 
 export function normalizeReturnSupplier(raw: unknown): string {
-  const s = String(raw ?? '').trim();
-  return s || 'Belum Ada Supplier';
+  const s = cleanInlineText(raw);
+  return s && s !== '-' ? s : 'Belum Ada Supplier';
 }
 
 export function normalizeItemOrigin(raw: unknown): string {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return '-';
+  const trimmed = cleanInlineText(raw);
+  if (!trimmed || trimmed === '-') return '-';
   const upper = trimmed.toUpperCase();
-  if (upper === 'DC' || upper === 'UUB') return canonicalizeSiteName(trimmed) === 'UUB' ? 'DC' : upper;
+  if (upper === 'DC' || upper.startsWith('DC ')) return upper;
+  if (upper === 'ALL OT' || upper === 'ALL OUTLET') return 'ALL OT';
   const canon = canonicalizeSiteName(trimmed);
-  if (canon === 'UUB') return 'DC';
+  if (canon === 'UUB') return 'UUB';
   return upper.replace(/^OUTLET\s+/i, '').trim() || upper;
 }
 
-export function isReturnMusnah(status: string): boolean {
-  const s = String(status || '').toLowerCase();
-  return s.includes('musnah') || s.includes('tidak bisa return') || s.includes('write-off');
+export function isReturnMusnah(
+  status: string,
+  roNumber?: string,
+  actualReturnDate?: string
+): boolean {
+  const s = cleanInlineText(status).toLowerCase();
+  if (s.includes('musnah') || s.includes('tidak bisa return') || s.includes('write-off')) {
+    return true;
+  }
+  // Keep "Kembali ke Stock" out of Musnah even when RO Number says MUSNAH (cleaned/repaired items)
+  if (s.includes('kembali ke stock') || s.includes('kembali ke stok')) {
+    return false;
+  }
+  const actual = cleanInlineText(actualReturnDate).toLowerCase();
+  if (actual.includes('musnah')) {
+    return true;
+  }
+  const ro = cleanInlineText(roNumber).toLowerCase();
+  if (s.includes('selesai') && ro.includes('musnah')) {
+    return true;
+  }
+  return false;
 }
 
 export function classifyReturnStatusGroup(status: string): ReturnStatusGroup {
-  const s = String(status || '').toLowerCase().trim();
+  const s = cleanInlineText(status).toLowerCase();
   if (
     s.includes('selesai') ||
     s.includes('kembali ke stock') ||
@@ -89,7 +116,7 @@ export function classifyReturnStatusGroup(status: string): ReturnStatusGroup {
 }
 
 export function isSlaOverdue(sla: string): boolean {
-  const s = String(sla || '').toLowerCase();
+  const s = cleanInlineText(sla).toLowerCase();
   return s.includes('overdue') || s.includes('lewat') || s.includes('late') || s.includes('terlambat');
 }
 
@@ -97,26 +124,82 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function parseExcelDateToISO(raw: unknown): string {
+const MONTH_TOKEN_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  januari: 1,
+  feb: 2,
+  february: 2,
+  februari: 2,
+  mar: 3,
+  march: 3,
+  maret: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  mei: 5,
+  jun: 6,
+  june: 6,
+  juni: 6,
+  jul: 7,
+  july: 7,
+  juli: 7,
+  aug: 8,
+  august: 8,
+  agu: 8,
+  agt: 8,
+  ags: 8,
+  agustus: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  okt: 10,
+  oktober: 10,
+  nov: 11,
+  november: 11,
+  nop: 11,
+  dec: 12,
+  december: 12,
+  des: 12,
+  desember: 12,
+};
+
+function parseExcelDateToISO(raw: unknown, preserveSpecialToken = false): string {
   if (raw === null || raw === undefined) return '';
   if (raw instanceof Date && !Number.isNaN(raw.getTime())) {
     return `${raw.getFullYear()}-${pad2(raw.getMonth() + 1)}-${pad2(raw.getDate())}`;
   }
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 20000 && raw < 80000) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1000 && raw < 100000) {
     const parsed = XLSX.SSF.parse_date_code(raw);
     if (parsed && parsed.y && parsed.m && parsed.d) {
       return `${parsed.y}-${pad2(parsed.m)}-${pad2(parsed.d)}`;
     }
   }
-  const str = String(raw).trim();
-  if (!str || str === '-' || str === '--') return '';
+  const str = cleanInlineText(raw);
+  if (!str || str === '-' || str === '--' || str.startsWith('#')) return '';
 
-  const isoMatch = str.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  // ISO: YYYY-MM-DD or YYYY/MM/DD
+  const isoMatch = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
   if (isoMatch) {
     return `${isoMatch[1]}-${pad2(Number(isoMatch[2]))}-${pad2(Number(isoMatch[3]))}`;
   }
 
-  const dmyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
+  // Named month: "5 Dec 25", "20-Aug-2026", "05 Oct 2026"
+  const namedMatch = str.match(/^(\d{1,2})[\s\-/.]+([a-zA-Z]{3,9})[\s\-/.]+(\d{2,4})$/);
+  if (namedMatch) {
+    const d = Number(namedMatch[1]);
+    const m = MONTH_TOKEN_MAP[namedMatch[2].toLowerCase()];
+    let y = Number(namedMatch[3]);
+    if (y < 100) y += 2000;
+    if (m && d >= 1 && d <= 31) {
+      return `${y}-${pad2(m)}-${pad2(d)}`;
+    }
+  }
+
+  // Numeric DMY: "16-11-26", "05/10/2026"
+  const dmyMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})$/);
   if (dmyMatch) {
     const d = Number(dmyMatch[1]);
     const m = Number(dmyMatch[2]);
@@ -127,37 +210,116 @@ function parseExcelDateToISO(raw: unknown): string {
     }
   }
 
-  const dt = new Date(str);
-  if (!Number.isNaN(dt.getTime())) {
-    return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+  if (preserveSpecialToken) {
+    return str.toUpperCase();
   }
-  return str;
+
+  // Safe fallback for other recognizable date strings containing digits
+  if (/\d/.test(str)) {
+    const dt = new Date(str);
+    if (!Number.isNaN(dt.getTime())) {
+      return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+    }
+  }
+  return '';
 }
 
 function normalizeHeaderCell(val: unknown): string {
-  return String(val ?? '')
+  return cleanInlineText(val)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .trim();
 }
 
+function parseExcelNumber(val: unknown): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  const raw = cleanInlineText(val);
+  if (!raw || raw === '-' || raw.startsWith('#')) return Number.NaN;
+  // Strip unit suffix like "Hari", "pcs"
+  const token = raw.replace(/\s*(hari|hr|days?|pcs?)\s*$/i, '').trim();
+  if (!token) return Number.NaN;
+  // Handle comma thousands separator e.g. "2,154"
+  const normalized = /^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(token)
+    ? token.replace(/,/g, '')
+    : token.replace(/[^\d.-]/g, '');
+  if (!normalized || normalized === '-' || normalized === '.') return Number.NaN;
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+function diffDaysISO(startISO: string, endISO: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startISO) || !/^\d{4}-\d{2}-\d{2}$/.test(endISO)) {
+    return null;
+  }
+  const s = new Date(`${startISO}T00:00:00Z`).getTime();
+  const e = new Date(`${endISO}T00:00:00Z`).getTime();
+  if (Number.isNaN(s) || Number.isNaN(e)) return null;
+  return Math.round((e - s) / 86_400_000);
+}
+
 export function parseReturnExcelBuffer(buffer: ArrayBuffer): ReturnRecord[] {
-  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+  // Use cellDates: false so Excel serial dates are decoded via SSF with zero timezone drift
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: false });
   const monitoringSheet =
-    wb.SheetNames.find((s) => s.trim().toLowerCase() === 'monitoring') || wb.SheetNames[0];
+    wb.SheetNames.find((s) => s.trim().toLowerCase() === 'monitoring') ||
+    wb.SheetNames.find((s) => !s.trim().toLowerCase().includes('pivot')) ||
+    wb.SheetNames[0];
   if (!monitoringSheet) return [];
 
+  // Optional fallback lookup from "Master Item" sheet when Item Name is blank
+  const masterItemNames = new Map<string, string>();
+  const masterSheetName = wb.SheetNames.find((s) => s.trim().toLowerCase() === 'master item');
+  if (masterSheetName && wb.Sheets[masterSheetName]) {
+    const mMatrix = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[masterSheetName], {
+      header: 1,
+      defval: '',
+      raw: true,
+    });
+    let mHeaderIdx = -1;
+    let mCodeCol = 0;
+    let mNameCol = 1;
+    for (let r = 0; r < Math.min(mMatrix.length, 10); r++) {
+      const norm = (mMatrix[r] || []).map(normalizeHeaderCell);
+      const ci = norm.findIndex((c) => c === 'itemcode' || c === 'item code' || c === 'sku');
+      const ni = norm.findIndex((c) => c === 'itemname' || c === 'item name' || c === 'nama item');
+      if (ci !== -1 && ni !== -1) {
+        mHeaderIdx = r;
+        mCodeCol = ci;
+        mNameCol = ni;
+        break;
+      }
+    }
+    if (mHeaderIdx !== -1) {
+      for (let r = mHeaderIdx + 1; r < mMatrix.length; r++) {
+        const row = mMatrix[r] || [];
+        const rawCode = row[mCodeCol];
+        const code =
+          typeof rawCode === 'number' && Number.isFinite(rawCode)
+            ? String(Math.round(rawCode))
+            : cleanInlineText(rawCode);
+        const name = cleanInlineText(row[mNameCol]);
+        if (code && name && !masterItemNames.has(code)) {
+          masterItemNames.set(code, name);
+        }
+      }
+    }
+  }
+
   const ws = wb.Sheets[monitoringSheet];
-  const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
+  const matrix = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '', raw: true });
   if (!matrix.length) return [];
 
-  // Auto-detect header row (supports header in Row 2 with Column A empty)
+  // Auto-detect header row (supports Row 1 A1:Q1 and Row 2 with Column A empty)
   let headerRowIdx = -1;
   for (let r = 0; r < Math.min(matrix.length, 15); r++) {
     const row = matrix[r] || [];
     const normCells = row.map(normalizeHeaderCell);
-    const hasItemCode = normCells.some((c) => c === 'item code' || c === 'sku' || c === 'plu');
-    const hasItemName = normCells.some((c) => c === 'item name' || c === 'nama item');
+    const hasItemCode = normCells.some(
+      (c) => c === 'item code' || c === 'itemcode' || c === 'sku' || c === 'plu'
+    );
+    const hasItemName = normCells.some(
+      (c) => c === 'item name' || c === 'itemname' || c === 'nama item'
+    );
     if (hasItemCode && hasItemName) {
       headerRowIdx = r;
       break;
@@ -182,8 +344,8 @@ export function parseReturnExcelBuffer(buffer: ArrayBuffer): ReturnRecord[] {
   };
 
   const colIdx = {
-    itemCode: findCol(['item code', 'sku', 'plu']),
-    itemName: findCol(['item name', 'nama item']),
+    itemCode: findCol(['item code', 'itemcode', 'sku', 'plu']),
+    itemName: findCol(['item name', 'itemname', 'nama item']),
     qty: findCol(['qty', 'quantity']),
     supplier: findCol(['supplier', 'nama supplier']),
     issue: findCol(['issue', 'alasan']),
@@ -203,30 +365,52 @@ export function parseReturnExcelBuffer(buffer: ArrayBuffer): ReturnRecord[] {
 
   const getCell = (row: unknown[], idx: number): unknown => (idx >= 0 ? row[idx] : '');
   const cleanStr = (val: unknown): string => {
-    const s = String(val ?? '').trim();
-    return s === '-' ? '' : s;
+    const s = cleanInlineText(val);
+    if (!s || s === '-' || s === '--' || s.startsWith('#')) return '';
+    return s;
   };
-  const parseNum = (val: unknown): number => {
-    if (typeof val === 'number' && Number.isFinite(val)) return val;
-    const cleaned = String(val ?? '')
-      .replace(/[^\d.-]/g, '')
-      .trim();
-    return Number(cleaned) || 0;
+  const cleanItemCode = (val: unknown): string => {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return String(Math.round(val));
+    }
+    return cleanStr(val);
   };
 
+  const batchTs = Date.now();
   const records: ReturnRecord[] = [];
   for (let r = headerRowIdx + 1; r < matrix.length; r++) {
     const row = matrix[r] || [];
-    const itemCode = cleanStr(getCell(row, colIdx.itemCode));
-    const itemName = cleanStr(getCell(row, colIdx.itemName));
+    const itemCode = cleanItemCode(getCell(row, colIdx.itemCode));
+    const rawItemName = cleanStr(getCell(row, colIdx.itemName));
+    const itemName = rawItemName || (itemCode ? masterItemNames.get(itemCode) || '' : '');
     if (!itemCode && !itemName) continue;
 
-    const qty = Math.max(0, Math.round(parseNum(getCell(row, colIdx.qty))));
-    const entryDateISO = parseExcelDateToISO(getCell(row, colIdx.entryDate));
-    const agingRaw = parseNum(getCell(row, colIdx.aging));
+    const qtyNum = parseExcelNumber(getCell(row, colIdx.qty));
+    const qty = Number.isFinite(qtyNum) ? Math.max(0, Math.round(qtyNum)) : 0;
+    const entryDateISO = parseExcelDateToISO(getCell(row, colIdx.entryDate), false);
+    const supplierConfirmDate = parseExcelDateToISO(
+      getCell(row, colIdx.supplierConfirmDate),
+      false
+    );
+    const planReturnDate = parseExcelDateToISO(getCell(row, colIdx.planReturnDate), false);
+    const actualReturnDate = parseExcelDateToISO(getCell(row, colIdx.actualReturnDate), true);
+
+    const agingParsed = parseExcelNumber(getCell(row, colIdx.aging));
+    let agingDays = 0;
+    if (Number.isFinite(agingParsed)) {
+      // Guard against Excel TODAY() - empty_cell (~46000+ days) when Entry Date is empty
+      if (!entryDateISO && agingParsed > 30000) {
+        agingDays = 0;
+      } else {
+        agingDays = Math.max(0, Math.round(agingParsed));
+      }
+    } else if (entryDateISO && /^\d{4}-\d{2}-\d{2}$/.test(actualReturnDate)) {
+      const diff = diffDaysISO(entryDateISO, actualReturnDate);
+      agingDays = diff !== null ? Math.max(0, diff) : 0;
+    }
 
     records.push({
-      id: `ret-${Date.now()}-${r}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `ret-${batchTs}-${r}`,
       itemCode: itemCode || '-',
       itemName: itemName || itemCode || '-',
       qty,
@@ -236,12 +420,12 @@ export function parseReturnExcelBuffer(buffer: ArrayBuffer): ReturnRecord[] {
       itemOrigin: normalizeItemOrigin(getCell(row, colIdx.itemOrigin)),
       entryDateISO: entryDateISO || '',
       roNumber: cleanStr(getCell(row, colIdx.roNumber)),
-      supplierConfirmDate: parseExcelDateToISO(getCell(row, colIdx.supplierConfirmDate)),
-      planReturnDate: parseExcelDateToISO(getCell(row, colIdx.planReturnDate)),
-      actualReturnDate: parseExcelDateToISO(getCell(row, colIdx.actualReturnDate)),
+      supplierConfirmDate,
+      planReturnDate,
+      actualReturnDate,
       status: cleanStr(getCell(row, colIdx.status)) || 'Menunggu Konfirmasi Supplier',
       currentPic: cleanStr(getCell(row, colIdx.currentPic)).toUpperCase() || 'MD',
-      agingDays: Math.max(0, Math.round(agingRaw)),
+      agingDays,
       sla: cleanStr(getCell(row, colIdx.sla)) || 'On SLA',
       notes: cleanStr(getCell(row, colIdx.notes)),
     });

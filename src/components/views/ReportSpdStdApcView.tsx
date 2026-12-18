@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Percent,
   TrendingUp,
   Users,
   ShoppingCart,
@@ -33,6 +34,7 @@ import {
   resolvePerfNetSales,
   resolveTransactionNetSalesDpp,
 } from '../../utils/salesDedup';
+import { computeWeightedGmPct, resolveLineNsAndGp } from '../../utils/gmMetrics';
 import {
   OutletComparisonMetric,
   SpdComparisonItem,
@@ -103,7 +105,14 @@ function lookupMasterTargetSpdStdApcForRange(
   branch: { id: string; code?: string; name: string },
   startISO: string,
   endISO: string
-): { targetSpd: number; targetStd: number; targetApc: number } | null {
+): {
+  targetSpd: number;
+  targetStd: number;
+  targetApc: number;
+  targetGmPct: number;
+  sumNs: number;
+  sumGp: number;
+} | null {
   if (!startISO || !endISO || startISO > endISO) return null;
   const startY = Number(startISO.slice(0, 4));
   const startM = Number(startISO.slice(5, 7));
@@ -115,6 +124,7 @@ function lookupMasterTargetSpdStdApcForRange(
   const targetCodeNorm = normalizeStoreMatchKey(branch.code ?? '');
 
   let sumNs = 0;
+  let sumGp = 0;
   let sumStruk = 0;
   let sumJhk = 0;
   let matchedAny = false;
@@ -148,11 +158,12 @@ function lookupMasterTargetSpdStdApcForRange(
           }
         }
       }
-      if (cell && (cell.ns > 0 || cell.struk > 0)) {
+      if (cell && (cell.ns > 0 || cell.struk > 0 || cell.gp > 0)) {
         const storeCnt = Number.isFinite(cell.storeCount) && cell.storeCount > 0 ? cell.storeCount : 1;
         const hk = Number.isFinite(cell.hk) && cell.hk > 0 ? cell.hk : daysInMo;
         const jhk = storeCnt * hk;
         sumNs += Math.max(0, Number(cell.ns) || 0) * weightFrac;
+        sumGp += (Number(cell.gp) || 0) * weightFrac;
         sumStruk += Math.max(0, Number(cell.struk) || 0) * weightFrac;
         sumJhk += jhk * weightFrac;
         matchedAny = true;
@@ -170,10 +181,14 @@ function lookupMasterTargetSpdStdApcForRange(
   const targetSpd = sumNs / sumJhk;
   const targetStd = sumStruk / sumJhk;
   const targetApc = sumStruk > 0 ? sumNs / sumStruk : 0;
+  const targetGmPct = sumNs > 0 ? (sumGp / sumNs) * 100 : 0;
   return {
     targetSpd: Number.isFinite(targetSpd) ? targetSpd : 0,
     targetStd: Number.isFinite(targetStd) ? targetStd : 0,
     targetApc: Number.isFinite(targetApc) ? targetApc : 0,
+    targetGmPct: Number.isFinite(targetGmPct) ? targetGmPct : 0,
+    sumNs,
+    sumGp,
   };
 }
 
@@ -1896,6 +1911,150 @@ export const ReportSpdStdApcView: React.FC = () => {
     pushToast('Report SPD, STD, APC berhasil diekspor ke CSV');
   };
 
+  const gmKpiSummary = useMemo(() => {
+    const { startISO, endISO } = chartPeriodMeta;
+    const activeBranches = filterBranchesBySelection(reportBranches, filters.selectedBranchId);
+    const branchIdSet = new Set(activeBranches.map((b) => b.id));
+    if (branchIdSet.size === 0 || !startISO || !endISO) {
+      return {
+        actualGmPct: 0,
+        targetGmPct: 0,
+        lmGmPct: 0,
+        lyGmPct: 0,
+        gmDiffLm: null as number | null,
+        gmDiffLy: null as number | null,
+      };
+    }
+
+    const lmStartISO = shiftMonthDateISO(startISO, -1);
+    const lmEndISO = shiftMonthDateISO(endISO, -1);
+    const lyStartISO = shiftYearDateISO(startISO, -1);
+    const lyEndISO = shiftYearDateISO(endISO, -1);
+
+    const lyHijriSet = new Set<string>();
+    if (calendarComparisonMode === 'hijriyah') {
+      const [sy, sm, sd] = startISO.split('-').map(Number);
+      const [ey, em, ed] = endISO.split('-').map(Number);
+      if (sy && sm && sd && ey && em && ed) {
+        const cur = new Date(Date.UTC(sy, sm - 1, sd));
+        const end = new Date(Date.UTC(ey, em - 1, ed));
+        let guard = 0;
+        while (cur <= end && guard < 400) {
+          guard++;
+          const iso = `${cur.getUTCFullYear()}-${String(cur.getUTCMonth() + 1).padStart(2, '0')}-${String(
+            cur.getUTCDate()
+          ).padStart(2, '0')}`;
+          lyHijriSet.add(resolveMappedLyDate(iso, hijriCalendarMap, 'hijriyah'));
+          cur.setUTCDate(cur.getUTCDate() + 1);
+        }
+      }
+    }
+
+    const inLy = (iso: string) =>
+      calendarComparisonMode === 'hijriyah'
+        ? lyHijriSet.has(iso)
+        : iso >= lyStartISO && iso <= lyEndISO;
+
+    const dedupedPerfs = buildCanonicalDailyPerfRecords(dailyPerfRecords, transactions, {
+      loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
+    });
+    const dedupedTxs = deduplicateTransactions(transactions);
+
+    const aggWindow = (matchDate: (iso: string) => boolean) => {
+      let perfNs = 0;
+      let perfGp = 0;
+      let hasPerfGp = false;
+      for (const r of dedupedPerfs) {
+        if (!branchIdSet.has(r.branchId) || !matchDate(r.dateISO)) continue;
+        const ns = resolvePerfNetSales(r);
+        const gp = Number(r.grossProfitActual ?? 0);
+        if (ns > 0 && gp !== 0) {
+          perfNs += ns;
+          perfGp += gp;
+          hasPerfGp = true;
+        }
+      }
+      if (hasPerfGp && perfNs > 0) {
+        return computeWeightedGmPct(perfGp, perfNs);
+      }
+
+      let txNs = 0;
+      let txGp = 0;
+      for (const tx of dedupedTxs) {
+        if (tx.status === 'Retur' || !branchIdSet.has(tx.branchId) || !matchDate(tx.dateISO)) continue;
+        for (const it of tx.items) {
+          const resolved = resolveItemHierarchy(
+            it.itemCode,
+            it.productName,
+            it.unitPrice,
+            it,
+            tx.dateISO
+          );
+          const { ns, gp } = resolveLineNsAndGp(it, resolved.costPrice, Boolean(resolved.hasDailyCost));
+          txNs += ns;
+          txGp += gp;
+        }
+      }
+      return txNs > 0 ? computeWeightedGmPct(txGp, txNs) : 0;
+    };
+
+    const actualGmPct = aggWindow((iso) => iso >= startISO && iso <= endISO);
+    const lmGmPct = aggWindow((iso) => iso >= lmStartISO && iso <= lmEndISO);
+    let lyGmPct = aggWindow(inLy);
+
+    if (lyGmPct <= 0 && histBaselines.length > 0) {
+      const scopedHist = histBaselines.filter((h) => branchIdSet.has(h.branchId));
+      const lyNs = scopedHist.reduce((s, h) => s + (h.mtdLy1Ns || 0), 0);
+      const lyGp = scopedHist.reduce((s, h) => s + (h.mtdLy1Gp || 0), 0);
+      if (lyNs > 0 && lyGp !== 0) {
+        lyGmPct = computeWeightedGmPct(lyGp, lyNs);
+      }
+    }
+
+    // Target GM% from Master Target (weighted sumGp / sumNs across active branches)
+    let tgtNsSum = 0;
+    let tgtGpSum = 0;
+    const targetByBranchId = new Map(targets.map((t) => [t.branchId, t]));
+    const endMonthKey = endISO.slice(0, 7);
+    for (const branch of activeBranches) {
+      const hit = lookupMasterTargetSpdStdApcForRange(masterTargetStore, branch, startISO, endISO);
+      if (hit && hit.sumNs > 0 && hit.sumGp !== 0) {
+        tgtNsSum += hit.sumNs;
+        tgtGpSum += hit.sumGp;
+        continue;
+      }
+      const mt = targetByBranchId.get(branch.id)?.monthlyTargets?.[endMonthKey];
+      if (mt && mt.targetNs > 0 && mt.targetGp !== 0) {
+        tgtNsSum += mt.targetNs;
+        tgtGpSum += mt.targetGp;
+      }
+    }
+    const targetGmPct = tgtNsSum > 0 ? computeWeightedGmPct(tgtGpSum, tgtNsSum) : 0;
+
+    return {
+      actualGmPct,
+      targetGmPct,
+      lmGmPct,
+      lyGmPct,
+      gmDiffLm: actualGmPct > 0 && lmGmPct > 0 ? actualGmPct - lmGmPct : null,
+      gmDiffLy: actualGmPct > 0 && lyGmPct > 0 ? actualGmPct - lyGmPct : null,
+    };
+  }, [
+    chartPeriodMeta,
+    reportBranches,
+    filters.selectedBranchId,
+    calendarComparisonMode,
+    hijriCalendarMap,
+    dailyPerfRecords,
+    transactions,
+    isTransactionsPartial,
+    loadedTxFromDateISO,
+    resolveItemHierarchy,
+    histBaselines,
+    masterTargetStore,
+    targets,
+  ]);
+
   const renderGrowth = (val: number | null | undefined) => {
     if (val === null || val === undefined) {
       return <span className="text-slate-400">-</span>;
@@ -1960,82 +2119,105 @@ export const ReportSpdStdApcView: React.FC = () => {
         title="KPI SPD, STD, APC & Pencapaian Target"
         subtitle="Ringkasan performa harian per toko beserta Growth LM dan LY"
       >
-      {/* 4 Retail Metric Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5">
+      {/* 5 Retail Metric Cards (1 Row on Desktop: SPD, STD, APC, GM%, Pencapaian Target SPD) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-            <span>SPD (Sales Per Day)</span>
-            <TrendingUp className="w-4 h-4 text-[#F9A602]" />
+            <span className="truncate">SPD (Sales Per Day)</span>
+            <TrendingUp className="w-4 h-4 text-[#F9A602] shrink-0" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono-num">
+          <div className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white font-mono-num tracking-tight whitespace-nowrap">
             {formatIDR(kpiSummary.spd)}
           </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
-            <div>Target: {formatIDR(effectiveKpiTargetSpd)}</div>
-            <div className="flex items-center gap-3">
+          <div className="text-[11px] text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div className="truncate">Target: {formatIDR(effectiveKpiTargetSpd)}</div>
+            <div className="flex items-center gap-2 whitespace-nowrap">
               <span>LM : {kpiSummary.lmSpd > 0 ? formatIDR(kpiSummary.lmSpd) : '-'}</span>
               {kpiSummary.spdGrowthLmPct !== null && renderGrowth(kpiSummary.spdGrowthLmPct)}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 whitespace-nowrap">
               <span>LY : {kpiSummary.lySpd > 0 ? formatIDR(kpiSummary.lySpd) : '-'}</span>
               {kpiSummary.spdGrowthLyPct !== null && renderGrowth(kpiSummary.spdGrowthLyPct)}
             </div>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-            <span>STD (Struk Per Day)</span>
-            <Users className="w-4 h-4 text-violet-500" />
+            <span className="truncate">STD (Struk Per Day)</span>
+            <Users className="w-4 h-4 text-violet-500 shrink-0" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono-num">
+          <div className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white font-mono-num tracking-tight whitespace-nowrap">
             {kpiSummary.std.toFixed(1)}{' '}
-            <span className="text-sm font-normal text-slate-400">struk/hr/toko</span>
+            <span className="text-xs font-normal text-slate-400">struk/hr/toko</span>
           </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
-            <div>
+          <div className="text-[11px] text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div className="truncate">
               {effectiveKpiTargetStd > 0
-                ? `Target: ${effectiveKpiTargetStd.toFixed(1)} · Total ${kpiSummary.totalTransactions.toLocaleString('id-ID')} struk`
+                ? `Target: ${effectiveKpiTargetStd.toFixed(1)} · ${kpiSummary.totalTransactions.toLocaleString('id-ID')} struk`
                 : `Total ${kpiSummary.totalTransactions.toLocaleString('id-ID')} struk`}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 whitespace-nowrap">
               <span>LM : {kpiSummary.lmStd > 0 ? kpiSummary.lmStd.toFixed(1) : '-'}</span>
               {kpiSummary.stdGrowthLmPct !== null && renderGrowth(kpiSummary.stdGrowthLmPct)}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 whitespace-nowrap">
               <span>LY : {kpiSummary.lyStd > 0 ? kpiSummary.lyStd.toFixed(1) : '-'}</span>
               {kpiSummary.stdGrowthLyPct !== null && renderGrowth(kpiSummary.stdGrowthLyPct)}
             </div>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-            <span>APC (Avg Purchase)</span>
-            <ShoppingCart className="w-4 h-4 text-sky-500" />
+            <span className="truncate">APC (Avg Purchase)</span>
+            <ShoppingCart className="w-4 h-4 text-sky-500 shrink-0" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono-num">
+          <div className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white font-mono-num tracking-tight whitespace-nowrap">
             {formatIDR(kpiSummary.apc)}
           </div>
-          <div className="text-xs text-slate-400 mt-1.5 font-mono-num space-y-0.5">
-            <div>Target: {formatIDR(effectiveKpiTargetApc)}</div>
-            <div className="flex items-center gap-3">
+          <div className="text-[11px] text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div className="truncate">Target: {formatIDR(effectiveKpiTargetApc)}</div>
+            <div className="flex items-center gap-2 whitespace-nowrap">
               <span>LM : {kpiSummary.lmApc > 0 ? formatIDR(kpiSummary.lmApc) : '-'}</span>
               {kpiSummary.apcGrowthLmPct !== null && renderGrowth(kpiSummary.apcGrowthLmPct)}
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 whitespace-nowrap">
               <span>LY : {kpiSummary.lyApc > 0 ? formatIDR(kpiSummary.lyApc) : '-'}</span>
               {kpiSummary.apcGrowthLyPct !== null && renderGrowth(kpiSummary.apcGrowthLyPct)}
             </div>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5">
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4">
           <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-            <span>Pencapaian Target SPD</span>
-            <Target className="w-4 h-4 text-emerald-500" />
+            <span className="truncate">GM% (Gross Margin)</span>
+            <Percent className="w-4 h-4 text-indigo-500 shrink-0" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono-num">
+          <div className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white font-mono-num tracking-tight whitespace-nowrap">
+            {gmKpiSummary.actualGmPct.toFixed(2)}%
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1.5 font-mono-num space-y-0.5">
+            <div className="truncate">
+              Target: {gmKpiSummary.targetGmPct > 0 ? `${gmKpiSummary.targetGmPct.toFixed(2)}%` : '-'}
+            </div>
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <span>LM : {gmKpiSummary.lmGmPct > 0 ? `${gmKpiSummary.lmGmPct.toFixed(2)}%` : '-'}</span>
+              {gmKpiSummary.gmDiffLm !== null && renderGrowth(gmKpiSummary.gmDiffLm)}
+            </div>
+            <div className="flex items-center gap-2 whitespace-nowrap">
+              <span>LY : {gmKpiSummary.lyGmPct > 0 ? `${gmKpiSummary.lyGmPct.toFixed(2)}%` : '-'}</span>
+              {gmKpiSummary.gmDiffLy !== null && renderGrowth(gmKpiSummary.gmDiffLy)}
+            </div>
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4">
+          <div className="flex items-center justify-between text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
+            <span className="truncate">Pencapaian Target SPD</span>
+            <Target className="w-4 h-4 text-emerald-500 shrink-0" />
+          </div>
+          <div className="text-xl xl:text-2xl font-bold text-slate-900 dark:text-white font-mono-num tracking-tight whitespace-nowrap">
             {overallAch.toFixed(1)}%
           </div>
           <div className="w-full h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 mt-3 overflow-hidden">

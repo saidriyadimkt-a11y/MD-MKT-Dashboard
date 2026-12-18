@@ -60,10 +60,19 @@ import {
   resolveRoleCategoryGroup,
 } from '../../utils/tagProductRules';
 import {
-  ColumnFilterOption,
-  ColumnSortDirection,
-  ColumnSortFilterHeader,
-} from '../common/ColumnSortFilterHeader';
+  ExcelHeaderFilter,
+  ExcelSortState,
+  FREEZE_TD_LEFT,
+  FREEZE_TD_LEFT_EDGE,
+  FREEZE_TD_RIGHT,
+  FREEZE_TH_BASE,
+  FREEZE_TH_CORNER_LEFT,
+  FREEZE_TH_CORNER_RIGHT,
+  FreezeTableContainer,
+  buildColumnFilterOptions,
+  matchColumnFilterValue,
+} from '../common/ExcelHeaderFilter';
+import { ExcelFilterOption } from '../common/ExcelFilterPopover';
 
 type MasterTab = 'produk' | 'cabang' | 'target' | 'import';
 
@@ -307,10 +316,62 @@ export const MasterView: React.FC = () => {
     return { all: branches.length, toko, warehouse };
   }, [branches]);
 
-  const filteredBranches = useMemo(() => {
+  const [branchColFilters, setBranchColFilters] = useState<Record<string, string[]>>({});
+  const [branchSort, setBranchSort] = useState<ExcelSortState>(null);
+
+  const baseBranchesByCat = useMemo(() => {
     if (branchCategoryFilter === 'ALL') return branches;
     return branches.filter((b) => (b.category ?? 'Toko') === branchCategoryFilter);
   }, [branches, branchCategoryFilter]);
+
+  const filteredBranches = useMemo(() => {
+    const getBranchCat = (b: Branch) => (b.category === 'Warehouse' ? 'Warehouse' : 'Toko');
+    const getBranchKlas = (b: Branch) =>
+      getBranchCat(b) === 'Warehouse' ? 'DC / Gudang' : b.storeType;
+    const getBranchStatus = (b: Branch) => (b.status === 'aktif' ? 'Aktif' : 'Nonaktif');
+
+    const rows = baseBranchesByCat.filter((b) => {
+      if (!matchColumnFilterValue(b.code, branchColFilters.code)) return false;
+      if (!matchColumnFilterValue(b.name, branchColFilters.name)) return false;
+      if (!matchColumnFilterValue(getBranchCat(b), branchColFilters.category)) return false;
+      if (!matchColumnFilterValue(b.city, branchColFilters.city)) return false;
+      if (!matchColumnFilterValue(getBranchKlas(b), branchColFilters.storeType)) return false;
+      if (!matchColumnFilterValue(b.manager, branchColFilters.manager)) return false;
+      if (!matchColumnFilterValue(getBranchStatus(b), branchColFilters.status)) return false;
+      return true;
+    });
+
+    if (!branchSort) return rows;
+    const mult = branchSort.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      const getVal = (x: Branch) => {
+        if (branchSort.col === 'code') return x.code || '';
+        if (branchSort.col === 'name') return x.name || '';
+        if (branchSort.col === 'category') return getBranchCat(x);
+        if (branchSort.col === 'city') return x.city || '';
+        if (branchSort.col === 'storeType') return getBranchKlas(x);
+        if (branchSort.col === 'manager') return x.manager || '';
+        if (branchSort.col === 'status') return getBranchStatus(x);
+        return '';
+      };
+      return getVal(a).localeCompare(getVal(b), 'id', { numeric: true }) * mult;
+    });
+  }, [baseBranchesByCat, branchColFilters, branchSort]);
+
+  const hasActiveBranchFilters = useMemo(
+    () =>
+      Object.values(branchColFilters).some((v) => v && v.length > 0) || branchSort !== null,
+    [branchColFilters, branchSort]
+  );
+
+  const setBranchColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setBranchColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+  };
 
   const effectiveImportBranchId = useMemo(() => {
     if (defaultImportBranchId && allBranches.some((b) => b.id === defaultImportBranchId)) {
@@ -345,10 +406,7 @@ export const MasterView: React.FC = () => {
   }, [activeScope, activeCacheKey, cachedPayload]);
 
   const [prodLocalSearch, setProdLocalSearch] = useState<string>('');
-  const [prodSort, setProdSort] = useState<{
-    key: ProductColumnKey;
-    direction: 'asc' | 'desc';
-  } | null>(null);
+  const [prodSort, setProdSort] = useState<ExcelSortState>(null);
   const [prodColumnFilters, setProdColumnFilters] = useState<
     Partial<Record<ProductColumnKey, string[]>>
   >({});
@@ -383,54 +441,68 @@ export const MasterView: React.FC = () => {
     return entries;
   }, [prodColumnFilters]);
 
-  // Cascading Excel-like unique options per column (filtered by all OTHER active column filters)
-  const productColumnOptions = useMemo<Record<ProductColumnKey, ColumnFilterOption[]>>(() => {
-    const emptyMap = {} as Record<ProductColumnKey, ColumnFilterOption[]>;
-    for (const k of PRODUCT_COLUMN_KEYS) {
-      emptyMap[k] = [];
-    }
-    if (activeTab !== 'produk') return emptyMap;
-
-    for (const targetCol of PRODUCT_COLUMN_KEYS) {
-      const counts = new Map<string, number>();
-      for (const p of baseSearchedProducts) {
-        let matchesOther = true;
-        for (const [filterKey, filterSet] of activeColFilterSets) {
-          if (filterKey === targetCol) continue;
-          if (!filterSet.has(getProductColumnValue(p, filterKey))) {
-            matchesOther = false;
-            break;
-          }
+  // Lazy cascading Excel-like unique options per column (computed only when popover opens)
+  const getProductColumnOptions = (targetCol: ProductColumnKey): ExcelFilterOption[] => {
+    if (activeTab !== 'produk') return [];
+    const counts = new Map<string, { label: string; count: number; searchText: string }>();
+    for (const p of baseSearchedProducts) {
+      let matchesOther = true;
+      for (const [filterKey, filterSet] of activeColFilterSets) {
+        if (filterKey === targetCol) continue;
+        if (!filterSet.has(getProductColumnValue(p, filterKey))) {
+          matchesOther = false;
+          break;
         }
-        if (!matchesOther) continue;
-        const val = getProductColumnValue(p, targetCol);
-        counts.set(val, (counts.get(val) ?? 0) + 1);
       }
-
-      // Ensure currently selected values remain visible in the list even if count = 0
-      const currentlySelected = prodColumnFilters[targetCol] ?? [];
-      for (const sel of currentlySelected) {
-        if (!counts.has(sel)) counts.set(sel, 0);
-      }
-
-      const opts: ColumnFilterOption[] = Array.from(counts.entries()).map(([value, count]) => ({
-        value,
-        label: targetCol === 'costPrice' ? formatIDR(Number(value) || 0) : value,
-        count,
-      }));
-
-      if (targetCol === 'costPrice') {
-        opts.sort((a, b) => (Number(a.value) || 0) - (Number(b.value) || 0));
+      if (!matchesOther) continue;
+      const val = getProductColumnValue(p, targetCol);
+      const existing = counts.get(val);
+      if (existing) {
+        existing.count += 1;
       } else {
-        opts.sort((a, b) =>
-          a.label.localeCompare(b.label, 'id', { numeric: true, sensitivity: 'base' })
-        );
+        const label =
+          targetCol === 'costPrice'
+            ? formatIDR(Number(val) || 0)
+            : targetCol === 'sku'
+              ? `${val} — ${p.name}`
+              : targetCol === 'name'
+                ? `${p.sku || p.itemCode} — ${val}`
+                : val;
+        counts.set(val, {
+          label,
+          count: 1,
+          searchText: `${val} ${label} ${p.sku || p.itemCode} ${p.name}`,
+        });
       }
-      emptyMap[targetCol] = opts;
     }
 
-    return emptyMap;
-  }, [activeTab, baseSearchedProducts, activeColFilterSets, prodColumnFilters]);
+    const currentlySelected = prodColumnFilters[targetCol] ?? [];
+    for (const sel of currentlySelected) {
+      if (!counts.has(sel)) {
+        counts.set(sel, {
+          label: targetCol === 'costPrice' ? formatIDR(Number(sel) || 0) : sel,
+          count: 0,
+          searchText: sel,
+        });
+      }
+    }
+
+    const opts = Array.from(counts.entries()).map(([value, info]) => ({
+      value,
+      label: info.label,
+      rightText: info.count.toLocaleString('id-ID'),
+      searchText: info.searchText,
+    }));
+
+    if (targetCol === 'costPrice') {
+      opts.sort((a, b) => (Number(a.value) || 0) - (Number(b.value) || 0));
+    } else {
+      opts.sort((a, b) =>
+        a.label.localeCompare(b.label, 'id', { numeric: true, sensitivity: 'base' })
+      );
+    }
+    return opts;
+  };
 
   const filteredProducts = useMemo(() => {
     if (activeTab !== 'produk') return [];
@@ -444,8 +516,8 @@ export const MasterView: React.FC = () => {
           );
 
     if (prodSort) {
-      const { key, direction } = prodSort;
-      const mult = direction === 'asc' ? 1 : -1;
+      const key = prodSort.col as ProductColumnKey;
+      const mult = prodSort.dir === 'asc' ? 1 : -1;
       list = [...list].sort((a, b) => {
         if (key === 'costPrice') {
           return ((a.costPrice || 0) - (b.costPrice || 0)) * mult;
@@ -459,18 +531,10 @@ export const MasterView: React.FC = () => {
     return list;
   }, [activeTab, baseSearchedProducts, activeColFilterSets, prodSort]);
 
-  const handleProductSortChange = (col: ProductColumnKey, dir: ColumnSortDirection) => {
-    if (!dir) {
-      setProdSort((prev) => (prev?.key === col ? null : prev));
-    } else {
-      setProdSort({ key: col, direction: dir });
-    }
-  };
-
-  const handleProductColFilter = (col: ProductColumnKey, values: string[]) => {
+  const handleProductColFilter = (col: ProductColumnKey, values: string[], isAll = false) => {
     setProdColumnFilters((prev) => {
       const next = { ...prev };
-      if (values.length === 0) {
+      if (isAll || values.length === 0) {
         delete next[col];
       } else {
         next[col] = values;
@@ -494,6 +558,17 @@ export const MasterView: React.FC = () => {
   const [prodPage, setProdPage] = useState<number>(1);
   const [targetPage, setTargetPage] = useState<number>(1);
   const [targetSearch, setTargetSearch] = useState<string>('');
+  const [monthlyTargetColFilters, setMonthlyTargetColFilters] = useState<Record<string, string[]>>({});
+  const [monthlyTargetSort, setMonthlyTargetSort] = useState<ExcelSortState>(null);
+  const [itemTargetColFilters, setItemTargetColFilters] = useState<Record<string, string[]>>({});
+  const [itemTargetSort, setItemTargetSort] = useState<ExcelSortState>(null);
+  const [previewColFilters, setPreviewColFilters] = useState<Record<string, string[]>>({});
+  const [previewSort, setPreviewSort] = useState<ExcelSortState>(null);
+
+  useEffect(() => {
+    setPreviewColFilters({});
+    setPreviewSort(null);
+  }, [importPreview]);
 
   useEffect(() => {
     setProdPage(1);
@@ -501,14 +576,19 @@ export const MasterView: React.FC = () => {
 
   useEffect(() => {
     setTargetPage(1);
-  }, [filters.searchQuery, targetSearch, products.length]);
+  }, [filters.searchQuery, targetSearch, itemTargetColFilters, itemTargetSort, products.length]);
 
   const paginatedProducts = useMemo(() => {
     const start = (prodPage - 1) * MASTER_PAGE_SIZE;
     return filteredProducts.slice(start, start + MASTER_PAGE_SIZE);
   }, [filteredProducts, prodPage]);
 
-  const filteredTargetProducts = useMemo(() => {
+  const itemTargetByCodeMap = useMemo(
+    () => new Map(itemTargets.map((t) => [t.itemCode, t])),
+    [itemTargets]
+  );
+
+  const baseTargetProducts = useMemo(() => {
     if (activeTab !== 'target') return [];
     const q = (targetSearch.trim() || filters.searchQuery.trim()).toLowerCase();
     if (!q) return products;
@@ -516,20 +596,118 @@ export const MasterView: React.FC = () => {
       (p) =>
         p.name.toLowerCase().includes(q) ||
         p.itemCode.toLowerCase().includes(q) ||
+        p.sku.toLowerCase().includes(q) ||
         p.subdept.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q)
     );
   }, [activeTab, products, targetSearch, filters.searchQuery]);
+
+  const getItemTargetMetrics = (prod: Product) => {
+    const draft = itemTargetDrafts[prod.itemCode] ?? itemTargetByCodeMap.get(prod.itemCode);
+    const targetNs = draft?.targetNs ?? 0;
+    const targetGmPct = draft?.targetGmPct ?? 0;
+    const targetGp = draft?.targetGp ?? Math.round((targetNs * targetGmPct) / 100);
+    return { targetNs, targetGmPct, targetGp };
+  };
+
+  const filteredTargetProducts = useMemo(() => {
+    if (activeTab !== 'target') return [];
+    const rows = baseTargetProducts.filter((prod) => {
+      const m = getItemTargetMetrics(prod);
+      if (!matchColumnFilterValue(prod.sku || prod.itemCode, itemTargetColFilters.sku)) return false;
+      if (!matchColumnFilterValue(prod.name, itemTargetColFilters.name)) return false;
+      if (!matchColumnFilterValue(m.targetNs, itemTargetColFilters.targetNs)) return false;
+      if (!matchColumnFilterValue(m.targetGmPct, itemTargetColFilters.targetGmPct)) return false;
+      if (!matchColumnFilterValue(m.targetGp, itemTargetColFilters.targetGp)) return false;
+      return true;
+    });
+
+    if (!itemTargetSort) return rows;
+    const mult = itemTargetSort.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      if (itemTargetSort.col === 'sku') {
+        return (a.sku || a.itemCode).localeCompare(b.sku || b.itemCode, 'id', { numeric: true }) * mult;
+      }
+      if (itemTargetSort.col === 'name') {
+        return a.name.localeCompare(b.name, 'id', { numeric: true }) * mult;
+      }
+      const ma = getItemTargetMetrics(a);
+      const mb = getItemTargetMetrics(b);
+      if (itemTargetSort.col === 'targetNs') return (ma.targetNs - mb.targetNs) * mult;
+      if (itemTargetSort.col === 'targetGmPct') return (ma.targetGmPct - mb.targetGmPct) * mult;
+      if (itemTargetSort.col === 'targetGp') return (ma.targetGp - mb.targetGp) * mult;
+      return 0;
+    });
+  }, [
+    activeTab,
+    baseTargetProducts,
+    itemTargetColFilters,
+    itemTargetSort,
+    itemTargetDrafts,
+    itemTargetByCodeMap,
+  ]);
+
+  const hasActiveItemTargetFilters = useMemo(
+    () =>
+      Object.values(itemTargetColFilters).some((v) => v && v.length > 0) || itemTargetSort !== null,
+    [itemTargetColFilters, itemTargetSort]
+  );
+
+  const setItemTargetColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setItemTargetColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+  };
 
   const paginatedTargetProducts = useMemo(() => {
     const start = (targetPage - 1) * MASTER_PAGE_SIZE;
     return filteredTargetProducts.slice(start, start + MASTER_PAGE_SIZE);
   }, [filteredTargetProducts, targetPage]);
 
-  const itemTargetByCodeMap = useMemo(
-    () => new Map(itemTargets.map((t) => [t.itemCode, t])),
-    [itemTargets]
+  const filteredPreviewRows = useMemo(() => {
+    if (!importPreview) return [];
+    const activeEntries = Object.entries(previewColFilters).filter(
+      ([, vals]) => vals && vals.length > 0
+    );
+    let rows =
+      activeEntries.length === 0
+        ? importPreview.previewRows
+        : importPreview.previewRows.filter((row) =>
+            activeEntries.every(([colIdxStr, allowed]) =>
+              matchColumnFilterValue(row[Number(colIdxStr)], allowed)
+            )
+          );
+
+    if (previewSort) {
+      const cIdx = Number(previewSort.col);
+      const mult = previewSort.dir === 'asc' ? 1 : -1;
+      rows = [...rows].sort((a, b) => {
+        const av = a[cIdx] ?? '';
+        const bv = b[cIdx] ?? '';
+        if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * mult;
+        return String(av).localeCompare(String(bv), 'id', { numeric: true }) * mult;
+      });
+    }
+    return rows;
+  }, [importPreview, previewColFilters, previewSort]);
+
+  const hasActivePreviewFilters = useMemo(
+    () =>
+      Object.values(previewColFilters).some((v) => v && v.length > 0) || previewSort !== null,
+    [previewColFilters, previewSort]
   );
+
+  const setPreviewColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setPreviewColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+  };
 
   const explicitPerfCount = useMemo(() => {
     if (activeScope !== 'sales' && activeScope !== 'all') return 0;
@@ -1767,15 +1945,15 @@ export const MasterView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setProdSort(null)}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FDF9EC] dark:bg-indigo-950/50 border border-[#E8E2CC] dark:border-indigo-500/30 text-[#5C4E0E] dark:text-indigo-200 font-medium hover:opacity-80"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 text-[#5C4E0E] dark:text-[#FACC15] font-medium hover:opacity-80 cursor-pointer"
                 >
                   <span>
-                    Urut: {PRODUCT_COLUMN_LABELS[prodSort.key]} (
-                    {prodSort.key === 'costPrice'
-                      ? prodSort.direction === 'asc'
-                        ? 'Terkecil → Besar'
-                        : 'Terbesar → Kecil'
-                      : prodSort.direction === 'asc'
+                    Urut: {PRODUCT_COLUMN_LABELS[prodSort.col as ProductColumnKey] ?? prodSort.col} (
+                    {prodSort.col === 'costPrice'
+                      ? prodSort.dir === 'asc'
+                        ? 'Terkecil → Terbesar'
+                        : 'Terbesar → Terkecil'
+                      : prodSort.dir === 'asc'
                         ? 'A → Z'
                         : 'Z → A'}
                     )
@@ -1787,8 +1965,8 @@ export const MasterView: React.FC = () => {
                 <button
                   key={colKey}
                   type="button"
-                  onClick={() => handleProductColFilter(colKey, [])}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 font-medium hover:opacity-80"
+                  onClick={() => handleProductColFilter(colKey, [], true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[#5C4E0E] dark:text-slate-200 font-medium hover:opacity-80 cursor-pointer"
                 >
                   <span>
                     {PRODUCT_COLUMN_LABELS[colKey]}: {valSet.size} dipilih
@@ -1799,97 +1977,128 @@ export const MasterView: React.FC = () => {
             </div>
           )}
 
-          <div className="overflow-auto max-h-[68vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
-            <table className="w-full text-left border-separate border-spacing-0 text-xs sm:text-sm">
+          <FreezeTableContainer maxHeightClass="max-h-[calc(100vh-280px)]">
+            <table className="w-full text-left border-separate border-spacing-0 text-xs sm:text-sm min-w-[1100px]">
               <thead>
-                <tr className="text-xs font-semibold text-[#5C4E0E] dark:text-slate-300">
-                  <ColumnSortFilterHeader
-                    label="SKU"
-                    className="sticky top-0 left-0 z-30 w-[132px] min-w-[132px] max-w-[132px] bg-[#F1ECDA] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'sku' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('sku', dir)}
-                    options={productColumnOptions.sku}
-                    selectedValues={prodColumnFilters.sku ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('sku', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Product Name"
-                    className="sticky top-0 left-[132px] z-30 min-w-[230px] max-w-[260px] bg-[#F1ECDA] dark:bg-slate-800 border-b border-r-2 border-[#D4CCB0] dark:border-slate-700 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.16)] dark:shadow-[4px_0_8px_-4px_rgba(0,0,0,0.45)]"
-                    sortDirection={prodSort?.key === 'name' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('name', dir)}
-                    options={productColumnOptions.name}
-                    selectedValues={prodColumnFilters.name ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('name', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Dept"
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'dept' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('dept', dir)}
-                    options={productColumnOptions.dept}
-                    selectedValues={prodColumnFilters.dept ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('dept', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Subdept"
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'subdept' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('subdept', dir)}
-                    options={productColumnOptions.subdept}
-                    selectedValues={prodColumnFilters.subdept ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('subdept', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Category"
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'category' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('category', dir)}
-                    options={productColumnOptions.category}
-                    selectedValues={prodColumnFilters.category ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('category', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Subcategory"
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'subcategory' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('subcategory', dir)}
-                    options={productColumnOptions.subcategory}
-                    selectedValues={prodColumnFilters.subcategory ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('subcategory', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="HPP"
-                    align="right"
-                    isNumeric
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'costPrice' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('costPrice', dir)}
-                    options={productColumnOptions.costPrice}
-                    selectedValues={prodColumnFilters.costPrice ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('costPrice', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Tag"
-                    align="center"
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'tag' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('tag', dir)}
-                    options={productColumnOptions.tag}
-                    selectedValues={prodColumnFilters.tag ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('tag', vals)}
-                  />
-                  <ColumnSortFilterHeader
-                    label="Status"
-                    align="center"
-                    className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700"
-                    sortDirection={prodSort?.key === 'status' ? prodSort.direction : null}
-                    onSortChange={(dir) => handleProductSortChange('status', dir)}
-                    options={productColumnOptions.status}
-                    selectedValues={prodColumnFilters.status ?? []}
-                    onApplyFilter={(vals) => handleProductColFilter('status', vals)}
-                  />
+                <tr className="text-xs">
+                  <th
+                    className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[132px] min-w-[132px] max-w-[132px] py-2.5 px-3`}
+                  >
+                    <ExcelHeaderFilter
+                      label="SKU"
+                      colKey="sku"
+                      getOptions={() => getProductColumnOptions('sku')}
+                      selectedValues={prodColumnFilters.sku ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('sku', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari SKU..."
+                    />
+                  </th>
+                  <th
+                    className={`${FREEZE_TH_CORNER_LEFT} left-[132px] w-[248px] min-w-[248px] max-w-[248px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                  >
+                    <ExcelHeaderFilter
+                      label="Product Name"
+                      colKey="name"
+                      getOptions={() => getProductColumnOptions('name')}
+                      selectedValues={prodColumnFilters.name ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('name', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari nama produk..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[130px]`}>
+                    <ExcelHeaderFilter
+                      label="Dept"
+                      colKey="dept"
+                      getOptions={() => getProductColumnOptions('dept')}
+                      selectedValues={prodColumnFilters.dept ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('dept', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari dept..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[155px]`}>
+                    <ExcelHeaderFilter
+                      label="Subdept"
+                      colKey="subdept"
+                      getOptions={() => getProductColumnOptions('subdept')}
+                      selectedValues={prodColumnFilters.subdept ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('subdept', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari subdept..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[155px]`}>
+                    <ExcelHeaderFilter
+                      label="Category"
+                      colKey="category"
+                      getOptions={() => getProductColumnOptions('category')}
+                      selectedValues={prodColumnFilters.category ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('category', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari category..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[155px]`}>
+                    <ExcelHeaderFilter
+                      label="Subcategory"
+                      colKey="subcategory"
+                      getOptions={() => getProductColumnOptions('subcategory')}
+                      selectedValues={prodColumnFilters.subcategory ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('subcategory', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari subcategory..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[125px]`}>
+                    <ExcelHeaderFilter
+                      label="HPP"
+                      colKey="costPrice"
+                      align="right"
+                      isNumeric
+                      getOptions={() => getProductColumnOptions('costPrice')}
+                      selectedValues={prodColumnFilters.costPrice ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('costPrice', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari HPP..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[100px]`}>
+                    <ExcelHeaderFilter
+                      label="Tag"
+                      colKey="tag"
+                      align="center"
+                      getOptions={() => getProductColumnOptions('tag')}
+                      selectedValues={prodColumnFilters.tag ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('tag', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari tag..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[105px]`}>
+                    <ExcelHeaderFilter
+                      label="Status"
+                      colKey="status"
+                      align="center"
+                      getOptions={() => getProductColumnOptions('status')}
+                      selectedValues={prodColumnFilters.status ?? []}
+                      onApplyFilter={(vals, isAll) => handleProductColFilter('status', vals, isAll)}
+                      sortState={prodSort}
+                      onSortChange={setProdSort}
+                      searchPlaceholder="Cari status..."
+                    />
+                  </th>
                   {canEditMaster && (
-                    <th className="sticky top-0 z-20 bg-[#F1ECDA] dark:bg-slate-800 border-b border-[#E8E2CC] dark:border-slate-700 py-2.5 px-3 text-right whitespace-nowrap">
+                    <th className={`${FREEZE_TH_CORNER_RIGHT} w-[84px] min-w-[84px] py-2.5 px-3 text-right`}>
                       Aksi
                     </th>
                   )}
@@ -1907,90 +2116,96 @@ export const MasterView: React.FC = () => {
                   </tr>
                 ) : (
                   paginatedProducts.map((p) => {
-                  const roleGrp = resolveRoleCategoryGroup(p.tag, tagRules);
-                  const prodStatus = p.status === 'Inactive' ? 'Inactive' : 'Active';
-                  return (
-                    <tr
-                      key={p.id}
-                      className="group hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors"
-                    >
-                      <td className="sticky left-0 z-10 w-[132px] min-w-[132px] max-w-[132px] bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 border-b border-r border-slate-100 dark:border-slate-800/80 py-2.5 px-3 font-mono-num font-bold text-[#F9A602] dark:text-indigo-400 whitespace-nowrap truncate">
-                        {p.sku || p.itemCode}
-                      </td>
-                      <td className="sticky left-[132px] z-10 min-w-[230px] max-w-[260px] bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800 border-b border-r-2 border-b-slate-100 dark:border-b-slate-800/80 border-r-[#E8E2CC] dark:border-r-slate-700 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.12)] dark:shadow-[4px_0_8px_-4px_rgba(0,0,0,0.4)] py-2.5 px-3">
-                        <div className="font-semibold text-slate-800 dark:text-slate-100 truncate max-w-[240px]">
-                          {p.name}
-                        </div>
-                        <div className="text-[11px] text-slate-400 font-mono-num">
-                          {p.baseUom}
-                          {p.sellPrice > 0 ? ` · HJ ${formatIDR(p.sellPrice)}` : ''}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {p.dept}
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {p.subdept}
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {p.category}
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {p.subcategory}
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-right font-mono-num text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
-                        {formatIDR(p.costPrice)}
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-center whitespace-nowrap">
-                        <div className="font-mono-num text-xs font-bold text-[#5C4E0E] dark:text-amber-300">
-                          {p.tag || '-'}
-                        </div>
-                        {roleGrp && (
-                          <div className="text-[10px] text-[#7A6A22] dark:text-slate-400">
-                            {roleGrp}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-center whitespace-nowrap">
-                        <span
-                          className={`text-xs font-semibold ${
-                            prodStatus === 'Active'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-rose-600 dark:text-rose-400'
-                          }`}
+                    const roleGrp = resolveRoleCategoryGroup(p.tag, tagRules);
+                    const prodStatus = p.status === 'Inactive' ? 'Inactive' : 'Active';
+                    return (
+                      <tr
+                        key={p.id}
+                        className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
+                      >
+                        <td
+                          className={`${FREEZE_TD_LEFT} left-0 w-[132px] min-w-[132px] max-w-[132px] py-2.5 px-3 font-mono-num font-bold text-[#5C4E0E] dark:text-[#F59E0B] whitespace-nowrap truncate`}
                         >
-                          {prodStatus}
-                        </span>
-                      </td>
-                      {canEditMaster && (
-                        <td className="py-2.5 px-3 border-b border-slate-100 dark:border-slate-800/80 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => openEditProduct(p)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#F9A602] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
-                              title="Edit Master Produk"
-                            >
-                              <Pencil className="w-4 h-4" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => deleteProduct(p.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                              title="Hapus Produk"
-                            >
-                              <Trash2 className="w-4 h-4" />
-                            </button>
+                          {p.sku || p.itemCode}
+                        </td>
+                        <td
+                          className={`${FREEZE_TD_LEFT_EDGE} left-[132px] w-[248px] min-w-[248px] max-w-[248px] py-2.5 px-3`}
+                        >
+                          <div className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {p.name}
+                          </div>
+                          <div className="text-[11px] text-slate-400 font-mono-num truncate">
+                            {p.baseUom}
+                            {p.sellPrice > 0 ? ` · HJ ${formatIDR(p.sellPrice)}` : ''}
                           </div>
                         </td>
-                      )}
-                    </tr>
-                  );
-                })
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                          {p.dept}
+                        </td>
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {p.subdept}
+                        </td>
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-xs text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {p.category}
+                        </td>
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {p.subcategory}
+                        </td>
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-right font-mono-num text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                          {formatIDR(p.costPrice)}
+                        </td>
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-center whitespace-nowrap">
+                          <div className="font-mono-num text-xs font-bold text-[#5C4E0E] dark:text-amber-300">
+                            {p.tag || '-'}
+                          </div>
+                          {roleGrp && (
+                            <div className="text-[10px] text-[#7A6A22] dark:text-slate-400">
+                              {roleGrp}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-center whitespace-nowrap">
+                          <span
+                            className={`text-xs font-semibold ${
+                              prodStatus === 'Active'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {prodStatus}
+                          </span>
+                        </td>
+                        {canEditMaster && (
+                          <td
+                            className={`${FREEZE_TD_RIGHT} w-[84px] min-w-[84px] py-2.5 px-3 text-right whitespace-nowrap`}
+                          >
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openEditProduct(p)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-[#F9A602] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
+                                title="Edit Master Produk"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteProduct(p.id)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                title="Hapus Produk"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
-          </div>
+          </FreezeTableContainer>
           <TablePagination
             currentPage={prodPage}
             totalItems={filteredProducts.length}
@@ -2072,38 +2287,152 @@ export const MasterView: React.FC = () => {
                 <Download className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602]" />
                 <span>Unduh Template (.xlsx)</span>
               </button>
+              {hasActiveBranchFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBranchColFilters({});
+                    setBranchSort(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors cursor-pointer"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset Filter</span>
+                </button>
+              )}
             </div>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <FreezeTableContainer maxHeightClass="max-h-[calc(100vh-280px)]">
+            <table className="w-full text-left border-separate border-spacing-0 min-w-[920px] text-xs sm:text-sm">
               <thead>
-                <tr className="border-b border-[#E8E2CC] dark:border-slate-800 bg-[#DDD5B8]/40 dark:bg-slate-800/60 text-xs font-semibold text-[#5C4E0E] dark:text-slate-300">
-                  <th className="py-2.5 px-3">Kode</th>
-                  <th className="py-2.5 px-3">Toko</th>
-                  <th className="py-2.5 px-3">Kategori</th>
-                  <th className="py-2.5 px-3">Kota</th>
-                  <th className="py-2.5 px-3">Klasifikasi (MTD/YTD)</th>
-                  <th className="py-2.5 px-3">PIC / Kepala</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  {canEditMaster && <th className="py-2.5 px-3 text-right">Aksi</th>}
+                <tr className="text-xs">
+                  <th
+                    className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[100px] min-w-[100px] max-w-[100px] py-2.5 px-3`}
+                  >
+                    <ExcelHeaderFilter
+                      label="Kode"
+                      colKey="code"
+                      getOptions={() => buildColumnFilterOptions(baseBranchesByCat, (b) => b.code)}
+                      selectedValues={branchColFilters.code ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('code', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari kode..."
+                    />
+                  </th>
+                  <th
+                    className={`${FREEZE_TH_CORNER_LEFT} left-[100px] w-[200px] min-w-[200px] max-w-[200px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                  >
+                    <ExcelHeaderFilter
+                      label="Toko"
+                      colKey="name"
+                      getOptions={() => buildColumnFilterOptions(baseBranchesByCat, (b) => b.name)}
+                      selectedValues={branchColFilters.name ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('name', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari toko..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[125px]`}>
+                    <ExcelHeaderFilter
+                      label="Kategori"
+                      colKey="category"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseBranchesByCat, (b) =>
+                          b.category === 'Warehouse' ? 'Warehouse' : 'Toko'
+                        )
+                      }
+                      selectedValues={branchColFilters.category ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('category', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari kategori..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[130px]`}>
+                    <ExcelHeaderFilter
+                      label="Kota"
+                      colKey="city"
+                      getOptions={() => buildColumnFilterOptions(baseBranchesByCat, (b) => b.city)}
+                      selectedValues={branchColFilters.city ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('city', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari kota..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[165px]`}>
+                    <ExcelHeaderFilter
+                      label="Klasifikasi (MTD/YTD)"
+                      colKey="storeType"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseBranchesByCat, (b) =>
+                          b.category === 'Warehouse' ? 'DC / Gudang' : b.storeType
+                        )
+                      }
+                      selectedValues={branchColFilters.storeType ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('storeType', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari klasifikasi..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[155px]`}>
+                    <ExcelHeaderFilter
+                      label="PIC / Kepala"
+                      colKey="manager"
+                      getOptions={() => buildColumnFilterOptions(baseBranchesByCat, (b) => b.manager)}
+                      selectedValues={branchColFilters.manager ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('manager', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari PIC..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[110px]`}>
+                    <ExcelHeaderFilter
+                      label="Status"
+                      colKey="status"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseBranchesByCat, (b) =>
+                          b.status === 'aktif' ? 'Aktif' : 'Nonaktif'
+                        )
+                      }
+                      selectedValues={branchColFilters.status ?? []}
+                      onApplyFilter={(vals, isAll) => setBranchColFilter('status', vals, isAll)}
+                      sortState={branchSort}
+                      onSortChange={setBranchSort}
+                      searchPlaceholder="Cari status..."
+                    />
+                  </th>
+                  {canEditMaster && (
+                    <th className={`${FREEZE_TH_CORNER_RIGHT} w-[88px] min-w-[88px] py-2.5 px-3 text-right`}>
+                      Aksi
+                    </th>
+                  )}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E8E2CC]/70 dark:divide-slate-800/80 text-sm">
+              <tbody className="text-sm">
                 {filteredBranches.map((b) => {
                   const cat: BranchCategory = b.category === 'Warehouse' ? 'Warehouse' : 'Toko';
                   return (
                     <tr
                       key={b.id}
-                      className="hover:bg-[#FDF9EC]/70 dark:hover:bg-slate-800/40 transition-colors"
+                      className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
                     >
-                      <td className="py-3 px-3 font-mono-num font-semibold text-[#5C4E0E] dark:text-slate-300">
+                      <td
+                        className={`${FREEZE_TD_LEFT} left-0 w-[100px] min-w-[100px] max-w-[100px] py-3 px-3 font-mono-num font-semibold text-[#5C4E0E] dark:text-[#F59E0B] whitespace-nowrap truncate`}
+                      >
                         {b.code}
                       </td>
-                      <td className="py-3 px-3 font-semibold text-slate-900 dark:text-white">
+                      <td
+                        className={`${FREEZE_TD_LEFT_EDGE} left-[100px] w-[200px] min-w-[200px] max-w-[200px] py-3 px-3 font-semibold text-slate-900 dark:text-white truncate`}
+                      >
                         {b.name}
                       </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
+                      <td className="py-3 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                         <span
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs font-semibold ${
                             cat === 'Warehouse'
@@ -2119,8 +2448,10 @@ export const MasterView: React.FC = () => {
                           <span>{cat}</span>
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">{b.city}</td>
-                      <td className="py-3 px-3 text-xs font-semibold">
+                      <td className="py-3 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {b.city}
+                      </td>
+                      <td className="py-3 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-xs font-semibold whitespace-nowrap">
                         <span
                           className={
                             b.storeType === 'New Store'
@@ -2131,8 +2462,10 @@ export const MasterView: React.FC = () => {
                           {cat === 'Warehouse' ? 'DC / Gudang' : b.storeType}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">{b.manager}</td>
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {b.manager}
+                      </td>
+                      <td className="py-3 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                         <span
                           className={`text-xs font-semibold ${
                             b.status === 'aktif'
@@ -2144,12 +2477,14 @@ export const MasterView: React.FC = () => {
                         </span>
                       </td>
                       {canEditMaster && (
-                        <td className="py-3 px-3 text-right whitespace-nowrap">
+                        <td
+                          className={`${FREEZE_TD_RIGHT} w-[88px] min-w-[88px] py-3 px-3 text-right whitespace-nowrap`}
+                        >
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
                               onClick={() => openEditBranch(b)}
-                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#F9A602] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors"
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-[#F9A602] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
                               title="Edit Toko / Warehouse"
                             >
                               <Pencil className="w-4 h-4" />
@@ -2157,7 +2492,7 @@ export const MasterView: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => deleteBranch(b.id)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
                               title="Hapus Toko / Warehouse"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -2174,13 +2509,13 @@ export const MasterView: React.FC = () => {
                       colSpan={canEditMaster ? 8 : 7}
                       className="py-8 text-center text-xs text-[#7A6A22] dark:text-slate-400"
                     >
-                      Belum ada data untuk kategori {branchCategoryFilter}.
+                      Tidak ada data untuk kategori {branchCategoryFilter} yang cocok dengan filter saat ini.
                     </td>
                   </tr>
                 )}
               </tbody>
             </table>
-          </div>
+          </FreezeTableContainer>
         </div>
       )}
 
@@ -2317,97 +2652,233 @@ export const MasterView: React.FC = () => {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4] dark:bg-slate-800/70 text-[#5C4E0E] dark:text-slate-300">
-                    <th className="py-2 px-2.5 sticky left-0 bg-[#FAF5E4] dark:bg-slate-800 z-10 min-w-[130px]">
-                      Toko / Metrik
-                    </th>
-                    {['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'].map(
-                      (lbl, idx) => (
-                        <th key={lbl} className="py-2 px-1.5 text-right min-w-[108px]">
-                          {lbl} {monthlyTargetYear.slice(2)} ({String(idx + 1).padStart(2, '0')})
-                        </th>
-                      )
-                    )}
-                    <th className="py-2 px-2.5 text-right min-w-[120px] font-bold">Total Setahun</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E8E2CC]/70 dark:divide-slate-800">
-                  {branches
-                    .filter((b) => b.category !== 'Warehouse')
-                    .map((b) => {
-                      const draft = getDraftForBranch(b.id);
-                      const months = Array.from({ length: 12 }, (_, idx) => {
-                        const mm = String(idx + 1).padStart(2, '0');
-                        const mKey = `${monthlyTargetYear}-${mm}`;
-                        return { mKey, val: draft.monthlyTargets?.[mKey] ?? { targetNs: 0, targetGp: 0 } };
-                      });
-                      const totalNs = months.reduce((s, m) => s + m.val.targetNs, 0);
-                      const totalGp = months.reduce((s, m) => s + m.val.targetGp, 0);
-                      return (
-                        <React.Fragment key={b.id}>
-                          <tr className="bg-white dark:bg-slate-900">
-                            <td className="py-2 px-2.5 sticky left-0 bg-white dark:bg-slate-900 z-10 font-bold text-slate-900 dark:text-white">
-                              <div>{b.name}</div>
-                              <div className="text-[10px] font-semibold text-[#F9A602]">Target NS (Rp)</div>
-                            </td>
-                            {months.map(({ mKey, val }) => (
-                              <td key={`${mKey}-ns`} className="py-1.5 px-1 text-right">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={1000000}
-                                  disabled={!canEditMaster}
-                                  value={val.targetNs || ''}
-                                  placeholder="0"
-                                  onChange={(e) =>
-                                    updateMonthlyTargetField(b.id, mKey, 'targetNs', Number(e.target.value) || 0)
-                                  }
-                                  className="w-24 px-2 py-1 text-right text-[11px] font-mono-num rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-60"
-                                />
-                              </td>
-                            ))}
-                            <td className="py-2 px-2.5 text-right font-mono-num font-bold text-slate-900 dark:text-white">
-                              {formatIDR(totalNs)}
-                            </td>
-                          </tr>
-                          <tr className="bg-[#FAF5E4]/35 dark:bg-slate-800/30">
-                            <td className="py-1.5 px-2.5 sticky left-0 bg-[#FAF5E4] dark:bg-slate-900/95 z-10 text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                              ↳ Target GP (Rp)
-                            </td>
-                            {months.map(({ mKey, val }) => (
-                              <td key={`${mKey}-gp`} className="py-1.5 px-1 text-right">
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={1000000}
-                                  disabled={!canEditMaster}
-                                  value={val.targetGp || ''}
-                                  placeholder="0"
-                                  onChange={(e) =>
-                                    updateMonthlyTargetField(b.id, mKey, 'targetGp', Number(e.target.value) || 0)
-                                  }
-                                  className="w-24 px-2 py-1 text-right text-[11px] font-mono-num rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 disabled:opacity-60"
-                                />
-                              </td>
-                            ))}
-                            <td className="py-1.5 px-2.5 text-right font-mono-num font-semibold text-emerald-700 dark:text-emerald-300">
-                              {formatIDR(totalGp)}
-                              {totalNs > 0 && (
-                                <span className="block text-[10px] text-slate-500">
-                                  GM {((totalGp / totalNs) * 100).toFixed(2)}%
-                                </span>
-                              )}
-                            </td>
-                          </tr>
-                        </React.Fragment>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
+            {(() => {
+              const storeBranches = branches.filter((b) => b.category !== 'Warehouse');
+              const setMonthlyFilter = (col: string, vals: string[], isAll: boolean) => {
+                setMonthlyTargetColFilters((prev) => {
+                  const next = { ...prev };
+                  if (isAll || vals.length === 0) delete next[col];
+                  else next[col] = vals;
+                  return next;
+                });
+              };
+              const getBranchAnnualNs = (bId: string) => {
+                const draft = getDraftForBranch(bId);
+                return Array.from({ length: 12 }, (_, idx) => {
+                  const mm = String(idx + 1).padStart(2, '0');
+                  return draft.monthlyTargets?.[`${monthlyTargetYear}-${mm}`]?.targetNs ?? 0;
+                }).reduce((s, v) => s + v, 0);
+              };
+              const visibleStoreBranches = storeBranches
+                .filter((b) => {
+                  if (!matchColumnFilterValue(b.name, monthlyTargetColFilters.branch)) return false;
+                  if (!matchColumnFilterValue(getBranchAnnualNs(b.id), monthlyTargetColFilters.total)) {
+                    return false;
+                  }
+                  for (let idx = 0; idx < 12; idx++) {
+                    const mCol = `m${idx + 1}`;
+                    const allowed = monthlyTargetColFilters[mCol];
+                    if (allowed && allowed.length > 0) {
+                      const mm = String(idx + 1).padStart(2, '0');
+                      const val =
+                        getDraftForBranch(b.id).monthlyTargets?.[`${monthlyTargetYear}-${mm}`]?.targetNs ?? 0;
+                      if (!matchColumnFilterValue(val, allowed)) return false;
+                    }
+                  }
+                  return true;
+                })
+                .sort((a, b) => {
+                  if (!monthlyTargetSort) return 0;
+                  const mult = monthlyTargetSort.dir === 'asc' ? 1 : -1;
+                  if (monthlyTargetSort.col === 'branch') {
+                    return a.name.localeCompare(b.name, 'id', { numeric: true }) * mult;
+                  }
+                  if (monthlyTargetSort.col === 'total') {
+                    return (getBranchAnnualNs(a.id) - getBranchAnnualNs(b.id)) * mult;
+                  }
+                  if (monthlyTargetSort.col.startsWith('m')) {
+                    const mm = String(Number(monthlyTargetSort.col.slice(1))).padStart(2, '0');
+                    const av =
+                      getDraftForBranch(a.id).monthlyTargets?.[`${monthlyTargetYear}-${mm}`]?.targetNs ?? 0;
+                    const bv =
+                      getDraftForBranch(b.id).monthlyTargets?.[`${monthlyTargetYear}-${mm}`]?.targetNs ?? 0;
+                    return (av - bv) * mult;
+                  }
+                  return 0;
+                });
+              const hasMonthlyFilters =
+                Object.values(monthlyTargetColFilters).some((v) => v && v.length > 0) ||
+                monthlyTargetSort !== null;
+
+              return (
+                <>
+                  {hasMonthlyFilters && (
+                    <div className="mb-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMonthlyTargetColFilters({});
+                          setMonthlyTargetSort(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Reset Filter</span>
+                      </button>
+                    </div>
+                  )}
+                  <FreezeTableContainer maxHeightClass="max-h-[440px]">
+                    <table className="w-full text-left border-separate border-spacing-0 text-xs min-w-[1480px]">
+                      <thead>
+                        <tr>
+                          <th
+                            className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[160px] min-w-[160px] max-w-[160px] py-2.5 px-2.5 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                          >
+                            <ExcelHeaderFilter
+                              label="Toko / Metrik"
+                              colKey="branch"
+                              getOptions={() => buildColumnFilterOptions(storeBranches, (b) => b.name)}
+                              selectedValues={monthlyTargetColFilters.branch ?? []}
+                              onApplyFilter={(vals, isAll) => setMonthlyFilter('branch', vals, isAll)}
+                              sortState={monthlyTargetSort}
+                              onSortChange={setMonthlyTargetSort}
+                              searchPlaceholder="Cari toko..."
+                            />
+                          </th>
+                          {['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'].map(
+                            (lbl, idx) => {
+                              const mm = String(idx + 1).padStart(2, '0');
+                              const mCol = `m${idx + 1}`;
+                              return (
+                                <th key={lbl} className={`${FREEZE_TH_BASE} py-2.5 px-2 min-w-[118px]`}>
+                                  <ExcelHeaderFilter
+                                    label={`${lbl} ${monthlyTargetYear.slice(2)} (${mm})`}
+                                    colKey={mCol}
+                                    align="right"
+                                    isNumeric
+                                    getOptions={() =>
+                                      buildColumnFilterOptions(
+                                        storeBranches,
+                                        (b) =>
+                                          getDraftForBranch(b.id).monthlyTargets?.[`${monthlyTargetYear}-${mm}`]
+                                            ?.targetNs ?? 0,
+                                        { isNumeric: true, formatLabel: (v) => formatIDR(Number(v) || 0) }
+                                      )
+                                    }
+                                    selectedValues={monthlyTargetColFilters[mCol] ?? []}
+                                    onApplyFilter={(vals, isAll) => setMonthlyFilter(mCol, vals, isAll)}
+                                    sortState={monthlyTargetSort}
+                                    onSortChange={setMonthlyTargetSort}
+                                    searchPlaceholder="Cari nilai NS..."
+                                  />
+                                </th>
+                              );
+                            }
+                          )}
+                          <th className={`${FREEZE_TH_BASE} py-2.5 px-2.5 min-w-[140px] font-bold`}>
+                            <ExcelHeaderFilter
+                              label="Total Setahun"
+                              colKey="total"
+                              align="right"
+                              isNumeric
+                              getOptions={() =>
+                                buildColumnFilterOptions(storeBranches, (b) => getBranchAnnualNs(b.id), {
+                                  isNumeric: true,
+                                  formatLabel: (v) => formatIDR(Number(v) || 0),
+                                })
+                              }
+                              selectedValues={monthlyTargetColFilters.total ?? []}
+                              onApplyFilter={(vals, isAll) => setMonthlyFilter('total', vals, isAll)}
+                              sortState={monthlyTargetSort}
+                              onSortChange={setMonthlyTargetSort}
+                              searchPlaceholder="Cari total NS..."
+                            />
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleStoreBranches.map((b) => {
+                          const draft = getDraftForBranch(b.id);
+                          const months = Array.from({ length: 12 }, (_, idx) => {
+                            const mm = String(idx + 1).padStart(2, '0');
+                            const mKey = `${monthlyTargetYear}-${mm}`;
+                            return { mKey, val: draft.monthlyTargets?.[mKey] ?? { targetNs: 0, targetGp: 0 } };
+                          });
+                          const totalNs = months.reduce((s, m) => s + m.val.targetNs, 0);
+                          const totalGp = months.reduce((s, m) => s + m.val.targetGp, 0);
+                          return (
+                            <React.Fragment key={b.id}>
+                              <tr className="group bg-white dark:bg-[#0B1021]">
+                                <td
+                                  className={`${FREEZE_TD_LEFT_EDGE} left-0 w-[160px] min-w-[160px] max-w-[160px] py-2 px-2.5 font-bold text-slate-900 dark:text-white`}
+                                >
+                                  <div className="truncate">{b.name}</div>
+                                  <div className="text-[10px] font-semibold text-[#F9A602]">Target NS (Rp)</div>
+                                </td>
+                                {months.map(({ mKey, val }) => (
+                                  <td
+                                    key={`${mKey}-ns`}
+                                    className="py-1.5 px-1 text-right border-b border-r border-[#E8E2CC] dark:border-[#1E293B]"
+                                  >
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={1000000}
+                                      disabled={!canEditMaster}
+                                      value={val.targetNs || ''}
+                                      placeholder="0"
+                                      onChange={(e) =>
+                                        updateMonthlyTargetField(b.id, mKey, 'targetNs', Number(e.target.value) || 0)
+                                      }
+                                      className="w-24 px-2 py-1 text-right text-[11px] font-mono-num rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-60"
+                                    />
+                                  </td>
+                                ))}
+                                <td className="py-2 px-2.5 text-right border-b border-[#E8E2CC] dark:border-[#1E293B] font-mono-num font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                                  {formatIDR(totalNs)}
+                                </td>
+                              </tr>
+                              <tr className="bg-[#FAF5E4] dark:bg-[#111827]">
+                                <td className="sticky left-0 z-20 w-[160px] min-w-[160px] max-w-[160px] py-1.5 px-2.5 bg-[#FAF5E4] dark:bg-[#111827] border-b border-r border-[#C9BE98] dark:border-[#263044] shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)] text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                  ↳ Target GP (Rp)
+                                </td>
+                                {months.map(({ mKey, val }) => (
+                                  <td
+                                    key={`${mKey}-gp`}
+                                    className="py-1.5 px-1 text-right border-b border-r border-[#E8E2CC] dark:border-[#1E293B]"
+                                  >
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step={1000000}
+                                      disabled={!canEditMaster}
+                                      value={val.targetGp || ''}
+                                      placeholder="0"
+                                      onChange={(e) =>
+                                        updateMonthlyTargetField(b.id, mKey, 'targetGp', Number(e.target.value) || 0)
+                                      }
+                                      className="w-24 px-2 py-1 text-right text-[11px] font-mono-num rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-emerald-800 dark:text-emerald-300 disabled:opacity-60"
+                                    />
+                                  </td>
+                                ))}
+                                <td className="py-1.5 px-2.5 text-right border-b border-[#E8E2CC] dark:border-[#1E293B] font-mono-num font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap">
+                                  {formatIDR(totalGp)}
+                                  {totalNs > 0 && (
+                                    <span className="block text-[10px] text-slate-500">
+                                      GM {((totalGp / totalNs) * 100).toFixed(2)}%
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </FreezeTableContainer>
+                </>
+              );
+            })()}
           </div>
 
           {/* Target per Item & GM% */}
@@ -2424,6 +2895,19 @@ export const MasterView: React.FC = () => {
                   placeholder="Cari SKU / Nama / Category..."
                   className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 w-56"
                 />
+                {hasActiveItemTargetFilters && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setItemTargetColFilters({});
+                      setItemTargetSort(null);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Reset Filter</span>
+                  </button>
+                )}
                 {canImport && (
                   <button
                     type="button"
@@ -2439,81 +2923,192 @@ export const MasterView: React.FC = () => {
               </div>
             </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <FreezeTableContainer maxHeightClass="max-h-[calc(100vh-280px)]">
+              <table className="w-full text-left border-separate border-spacing-0 text-xs sm:text-sm min-w-[920px]">
                 <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 text-xs text-slate-400">
-                    <th className="py-2.5 pr-3">SKU</th>
-                    <th className="py-2.5 px-3">Produk &amp; Subdept</th>
-                    <th className="py-2.5 px-3 text-right">Target NS (Rp)</th>
-                    <th className="py-2.5 px-3 text-right">Target GM%</th>
-                    <th className="py-2.5 px-3 text-right">Target GP (Otomatis)</th>
-                    {canEditMaster && <th className="py-2.5 pl-3 text-right">Aksi</th>}
+                  <tr className="text-xs">
+                    <th
+                      className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[124px] min-w-[124px] max-w-[124px] py-2.5 px-3`}
+                    >
+                      <ExcelHeaderFilter
+                        label="SKU"
+                        colKey="sku"
+                        getOptions={() =>
+                          buildColumnFilterOptions(baseTargetProducts, (p) => p.sku || p.itemCode)
+                        }
+                        selectedValues={itemTargetColFilters.sku ?? []}
+                        onApplyFilter={(vals, isAll) => setItemTargetColFilter('sku', vals, isAll)}
+                        sortState={itemTargetSort}
+                        onSortChange={setItemTargetSort}
+                        searchPlaceholder="Cari SKU..."
+                      />
+                    </th>
+                    <th
+                      className={`${FREEZE_TH_CORNER_LEFT} left-[124px] w-[250px] min-w-[250px] max-w-[250px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                    >
+                      <ExcelHeaderFilter
+                        label="Produk & Subdept"
+                        colKey="name"
+                        getOptions={() => buildColumnFilterOptions(baseTargetProducts, (p) => p.name)}
+                        selectedValues={itemTargetColFilters.name ?? []}
+                        onApplyFilter={(vals, isAll) => setItemTargetColFilter('name', vals, isAll)}
+                        sortState={itemTargetSort}
+                        onSortChange={setItemTargetSort}
+                        searchPlaceholder="Cari produk..."
+                      />
+                    </th>
+                    <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[170px]`}>
+                      <ExcelHeaderFilter
+                        label="Target NS (Rp)"
+                        colKey="targetNs"
+                        align="right"
+                        isNumeric
+                        getOptions={() =>
+                          buildColumnFilterOptions(
+                            baseTargetProducts,
+                            (p) => getItemTargetMetrics(p).targetNs,
+                            { isNumeric: true, formatLabel: (v) => formatIDR(Number(v) || 0) }
+                          )
+                        }
+                        selectedValues={itemTargetColFilters.targetNs ?? []}
+                        onApplyFilter={(vals, isAll) => setItemTargetColFilter('targetNs', vals, isAll)}
+                        sortState={itemTargetSort}
+                        onSortChange={setItemTargetSort}
+                        searchPlaceholder="Cari Target NS..."
+                      />
+                    </th>
+                    <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[130px]`}>
+                      <ExcelHeaderFilter
+                        label="Target GM%"
+                        colKey="targetGmPct"
+                        align="right"
+                        isNumeric
+                        getOptions={() =>
+                          buildColumnFilterOptions(
+                            baseTargetProducts,
+                            (p) => getItemTargetMetrics(p).targetGmPct,
+                            { isNumeric: true, formatLabel: (v) => `${v}%` }
+                          )
+                        }
+                        selectedValues={itemTargetColFilters.targetGmPct ?? []}
+                        onApplyFilter={(vals, isAll) =>
+                          setItemTargetColFilter('targetGmPct', vals, isAll)
+                        }
+                        sortState={itemTargetSort}
+                        onSortChange={setItemTargetSort}
+                        searchPlaceholder="Cari GM%..."
+                      />
+                    </th>
+                    <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[165px]`}>
+                      <ExcelHeaderFilter
+                        label="Target GP (Otomatis)"
+                        colKey="targetGp"
+                        align="right"
+                        isNumeric
+                        getOptions={() =>
+                          buildColumnFilterOptions(
+                            baseTargetProducts,
+                            (p) => getItemTargetMetrics(p).targetGp,
+                            { isNumeric: true, formatLabel: (v) => formatIDR(Number(v) || 0) }
+                          )
+                        }
+                        selectedValues={itemTargetColFilters.targetGp ?? []}
+                        onApplyFilter={(vals, isAll) => setItemTargetColFilter('targetGp', vals, isAll)}
+                        sortState={itemTargetSort}
+                        onSortChange={setItemTargetSort}
+                        searchPlaceholder="Cari Target GP..."
+                      />
+                    </th>
+                    {canEditMaster && (
+                      <th className={`${FREEZE_TH_CORNER_RIGHT} w-[88px] min-w-[88px] py-2.5 px-3 text-right`}>
+                        Aksi
+                      </th>
+                    )}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {paginatedTargetProducts.map((prod) => {
-                    const draft = getItemTargetDraft(prod);
-                    return (
-                      <tr key={prod.id}>
-                        <td className="py-2.5 pr-3 font-mono-num font-semibold text-[#F9A602]">
-                          {prod.sku || prod.itemCode}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <div className="font-medium text-slate-800 dark:text-slate-100">
-                            {prod.name}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {prod.subdept} · {prod.category}
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <input
-                            type="number"
-                            min={0}
-                            step={500000}
-                            disabled={!canEditMaster}
-                            value={draft.targetNs}
-                            onChange={(e) =>
-                              updateItemTargetDraft(prod, 'targetNs', Number(e.target.value))
-                            }
-                            className="w-36 px-2.5 py-1 text-right text-xs font-mono-num rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-60"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <input
-                            type="number"
-                            min={0}
-                            max={99}
-                            step={0.5}
-                            disabled={!canEditMaster}
-                            value={draft.targetGmPct}
-                            onChange={(e) =>
-                              updateItemTargetDraft(prod, 'targetGmPct', Number(e.target.value))
-                            }
-                            className="w-20 px-2.5 py-1 text-right text-xs font-mono-num rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-60"
-                          />
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono-num text-xs font-semibold text-slate-700 dark:text-slate-200">
-                          {formatIDR(draft.targetGp)}
-                        </td>
-                        {canEditMaster && (
-                          <td className="py-2.5 pl-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() => upsertItemTarget(draft)}
-                              className="px-3 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100"
-                            >
-                              Simpan
-                            </button>
+                <tbody>
+                  {paginatedTargetProducts.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={canEditMaster ? 6 : 5}
+                        className="py-10 text-center text-xs text-slate-400"
+                      >
+                        Tidak ada item target yang cocok dengan filter saat ini.
+                      </td>
+                    </tr>
+                  ) : (
+                    paginatedTargetProducts.map((prod) => {
+                      const draft = getItemTargetDraft(prod);
+                      return (
+                        <tr
+                          key={prod.id}
+                          className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
+                        >
+                          <td
+                            className={`${FREEZE_TD_LEFT} left-0 w-[124px] min-w-[124px] max-w-[124px] py-2.5 px-3 font-mono-num font-semibold text-[#5C4E0E] dark:text-[#F59E0B] whitespace-nowrap truncate`}
+                          >
+                            {prod.sku || prod.itemCode}
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })}
+                          <td
+                            className={`${FREEZE_TD_LEFT_EDGE} left-[124px] w-[250px] min-w-[250px] max-w-[250px] py-2.5 px-3`}
+                          >
+                            <div className="font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {prod.name}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {prod.subdept} · {prod.category}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right border-b border-r border-[#E8E2CC] dark:border-[#1E293B]">
+                            <input
+                              type="number"
+                              min={0}
+                              step={500000}
+                              disabled={!canEditMaster}
+                              value={draft.targetNs}
+                              onChange={(e) =>
+                                updateItemTargetDraft(prod, 'targetNs', Number(e.target.value))
+                              }
+                              className="w-36 px-2.5 py-1 text-right text-xs font-mono-num rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-60"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3 text-right border-b border-r border-[#E8E2CC] dark:border-[#1E293B]">
+                            <input
+                              type="number"
+                              min={0}
+                              max={99}
+                              step={0.5}
+                              disabled={!canEditMaster}
+                              value={draft.targetGmPct}
+                              onChange={(e) =>
+                                updateItemTargetDraft(prod, 'targetGmPct', Number(e.target.value))
+                              }
+                              className="w-20 px-2.5 py-1 text-right text-xs font-mono-num rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white disabled:opacity-60"
+                            />
+                          </td>
+                          <td className="py-2.5 px-3 text-right border-b border-r border-[#E8E2CC] dark:border-[#1E293B] font-mono-num text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {formatIDR(draft.targetGp)}
+                          </td>
+                          {canEditMaster && (
+                            <td
+                              className={`${FREEZE_TD_RIGHT} w-[88px] min-w-[88px] py-2.5 px-3 text-right whitespace-nowrap`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => upsertItemTarget(draft)}
+                                className="px-3 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-400 text-xs font-semibold hover:bg-indigo-100 cursor-pointer"
+                              >
+                                Simpan
+                              </button>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
                 </tbody>
               </table>
-            </div>
+            </FreezeTableContainer>
             <TablePagination
               currentPage={targetPage}
               totalItems={filteredTargetProducts.length}
@@ -2806,33 +3401,99 @@ export const MasterView: React.FC = () => {
                   </div>
                 )}
 
-                <div className="overflow-x-auto bg-white dark:bg-slate-900 rounded-xl border border-slate-200/80 dark:border-slate-700">
-                  <table className="w-full text-left border-collapse text-xs">
+                {hasActivePreviewFilters && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPreviewColFilters({});
+                        setPreviewSort(null);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset Filter Preview</span>
+                    </button>
+                  </div>
+                )}
+
+                <FreezeTableContainer maxHeightClass="max-h-[420px]">
+                  <table className="w-full text-left border-separate border-spacing-0 text-xs">
                     <thead>
-                      <tr className="border-b border-slate-100 dark:border-slate-800 text-slate-400">
-                        {importPreview.previewHeaders.map((h) => (
-                          <th key={h} className="py-2 px-3 whitespace-nowrap">
-                            {h}
-                          </th>
-                        ))}
+                      <tr>
+                        {importPreview.previewHeaders.map((h, hIdx) => {
+                          const colKey = String(hIdx);
+                          const isFirst = hIdx === 0;
+                          const isNumericCol =
+                            importPreview.previewRows.length > 0 &&
+                            importPreview.previewRows.every(
+                              (row) => row[hIdx] === '' || typeof row[hIdx] === 'number'
+                            );
+                          return (
+                            <th
+                              key={`${h}-${hIdx}`}
+                              className={
+                                isFirst
+                                  ? `${FREEZE_TH_CORNER_LEFT} left-0 w-[160px] min-w-[160px] max-w-[200px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`
+                                  : `${FREEZE_TH_BASE} py-2.5 px-3 min-w-[125px]`
+                              }
+                            >
+                              <ExcelHeaderFilter
+                                label={h}
+                                colKey={colKey}
+                                isNumeric={isNumericCol}
+                                getOptions={() =>
+                                  buildColumnFilterOptions(
+                                    importPreview.previewRows,
+                                    (row) => row[hIdx],
+                                    { isNumeric: isNumericCol }
+                                  )
+                                }
+                                selectedValues={previewColFilters[colKey] ?? []}
+                                onApplyFilter={(vals, isAll) => setPreviewColFilter(colKey, vals, isAll)}
+                                sortState={previewSort}
+                                onSortChange={setPreviewSort}
+                                searchPlaceholder={`Cari ${h}...`}
+                              />
+                            </th>
+                          );
+                        })}
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {importPreview.previewRows.map((r, rIdx) => (
-                        <tr key={rIdx}>
-                          {r.map((cell, cIdx) => (
-                            <td
-                              key={cIdx}
-                              className="py-2 px-3 text-slate-700 dark:text-slate-200 whitespace-nowrap"
-                            >
-                              {cell}
-                            </td>
-                          ))}
+                    <tbody>
+                      {filteredPreviewRows.length === 0 ? (
+                        <tr>
+                          <td
+                            colSpan={Math.max(1, importPreview.previewHeaders.length)}
+                            className="py-8 text-center text-slate-400"
+                          >
+                            Tidak ada baris preview yang cocok dengan filter saat ini.
+                          </td>
                         </tr>
-                      ))}
+                      ) : (
+                        filteredPreviewRows.map((r, rIdx) => (
+                          <tr
+                            key={rIdx}
+                            className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
+                          >
+                            {r.map((cell, cIdx) => (
+                              <td
+                                key={cIdx}
+                                className={
+                                  cIdx === 0
+                                    ? `${FREEZE_TD_LEFT_EDGE} left-0 w-[160px] min-w-[160px] max-w-[200px] py-2 px-3 font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap truncate`
+                                    : 'py-2 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 whitespace-nowrap'
+                                }
+                              >
+                                {cell}
+                              </td>
+                            ))}
+                          </tr>
+                        ))
+                      )}
                     </tbody>
                   </table>
-                </div>
+                </FreezeTableContainer>
               </div>
             )}
           </div>

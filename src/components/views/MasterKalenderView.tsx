@@ -27,6 +27,18 @@ import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import {
+  ExcelHeaderFilter,
+  ExcelSortState,
+  FREEZE_TD_LEFT_EDGE,
+  FREEZE_TD_RIGHT,
+  FREEZE_TH_BASE,
+  FREEZE_TH_CORNER_LEFT,
+  FREEZE_TH_CORNER_RIGHT,
+  FreezeTableContainer,
+  buildColumnFilterOptions,
+  matchColumnFilterValue,
+} from '../common/ExcelHeaderFilter';
+import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
   monthYearToRangeISO,
@@ -138,6 +150,8 @@ export const MasterKalenderView: React.FC = () => {
   const [filterMonthHijri, setFilterMonthHijri] = useState<string[]>([]);
   const [filterEvent, setFilterEvent] = useState<string[]>([]);
   const [filterFlag, setFilterFlag] = useState<string[]>([]);
+  const [calColFilters, setCalColFilters] = useState<Record<string, string[]>>({});
+  const [calSort, setCalSort] = useState<ExcelSortState>(null);
   const [pageSize, setPageSize] = useState<number>(50);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
@@ -175,7 +189,10 @@ export const MasterKalenderView: React.FC = () => {
     return Array.from(yrs).sort();
   }, [hijriCalendar]);
 
-  const filteredEntries = useMemo(() => {
+  const getCalendarStatusLabel = (e: HijriCalendarEntry): string =>
+    e.isEdgeCase29 ? '30→29 Otomatis' : e.isManualOverride ? 'Manual / Import' : 'Ummul Qura';
+
+  const baseFilteredEntries = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return hijriCalendar.filter((e) => {
       if (filterYear !== 'all' && e.masehiISO.slice(0, 4) !== filterYear) return false;
@@ -216,6 +233,59 @@ export const MasterKalenderView: React.FC = () => {
     filterEvent,
     filterFlag,
   ]);
+
+  const filteredEntries = useMemo(() => {
+    const rows = baseFilteredEntries.filter((e) => {
+      if (!matchColumnFilterValue(e.masehiISO, calColFilters.masehi)) return false;
+      if (!matchColumnFilterValue(e.hijriFormatted, calColFilters.hijri)) return false;
+      if (!matchColumnFilterValue(`Hari ${e.hijriDay} · ${e.hijriMonthName}`, calColFilters.hariBulan)) {
+        return false;
+      }
+      if (!matchColumnFilterValue(e.lyMasehiISO, calColFilters.lyMasehi)) return false;
+      if (!matchColumnFilterValue(e.diffDays, calColFilters.diffDays)) return false;
+      if (!matchColumnFilterValue(e.eventMusiman, calColFilters.event)) return false;
+      if (!matchColumnFilterValue(getCalendarStatusLabel(e), calColFilters.status)) return false;
+      return true;
+    });
+
+    if (!calSort) return rows;
+    const mult = calSort.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      if (calSort.col === 'masehi') return a.masehiISO.localeCompare(b.masehiISO) * mult;
+      if (calSort.col === 'hijri') {
+        const ak = a.hijriYear * 10000 + a.hijriMonth * 100 + a.hijriDay;
+        const bk = b.hijriYear * 10000 + b.hijriMonth * 100 + b.hijriDay;
+        return (ak - bk) * mult;
+      }
+      if (calSort.col === 'hariBulan') {
+        const ak = a.hijriMonth * 100 + a.hijriDay;
+        const bk = b.hijriMonth * 100 + b.hijriDay;
+        return (ak - bk) * mult;
+      }
+      if (calSort.col === 'lyMasehi') return a.lyMasehiISO.localeCompare(b.lyMasehiISO) * mult;
+      if (calSort.col === 'diffDays') return (a.diffDays - b.diffDays) * mult;
+      if (calSort.col === 'event') return a.eventMusiman.localeCompare(b.eventMusiman, 'id') * mult;
+      if (calSort.col === 'status') {
+        return getCalendarStatusLabel(a).localeCompare(getCalendarStatusLabel(b), 'id') * mult;
+      }
+      return 0;
+    });
+  }, [baseFilteredEntries, calColFilters, calSort]);
+
+  const hasActiveCalHeaderFilters = useMemo(
+    () => Object.values(calColFilters).some((v) => v && v.length > 0) || calSort !== null,
+    [calColFilters, calSort]
+  );
+
+  const setCalColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setCalColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+    setCurrentPage(1);
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredEntries.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -1084,7 +1154,8 @@ export const MasterKalenderView: React.FC = () => {
               filterMonthMasehi !== 'all' ||
               filterMonthHijri.length > 0 ||
               filterEvent.length > 0 ||
-              filterFlag.length > 0) && (
+              filterFlag.length > 0 ||
+              hasActiveCalHeaderFilters) && (
               <button
                 type="button"
                 onClick={() => {
@@ -1094,9 +1165,11 @@ export const MasterKalenderView: React.FC = () => {
                   setFilterMonthHijri([]);
                   setFilterEvent([]);
                   setFilterFlag([]);
+                  setCalColFilters({});
+                  setCalSort(null);
                   setCurrentPage(1);
                 }}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#5E5CE6] hover:underline"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors cursor-pointer"
               >
                 <Filter className="w-3 h-3" />
                 <span>Reset Filter</span>
@@ -1105,231 +1178,353 @@ export const MasterKalenderView: React.FC = () => {
           </div>
         </div>
 
-        {/* Responsive Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[960px]">
-            <thead>
-              <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-800/70 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                <th className="py-3 px-4">Tanggal_Masehi (PK)</th>
-                <th className="py-3 px-4">Tanggal_Hijriyah</th>
-                <th className="py-3 px-4">Hari &amp; Bulan Hijriyah</th>
-                <th className="py-3 px-4">Tanggal_Pembanding_LY</th>
-                <th className="py-3 px-4 text-right">Selisih_Hari</th>
-                <th className="py-3 px-4">Event_Musiman</th>
-                <th className="py-3 px-4">Status / Flag</th>
-                {canEdit && <th className="py-3 px-4 text-right">Penyesuaian / Edit</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-              {pagedEntries.length === 0 ? (
-                <tr>
-                  <td colSpan={canEdit ? 8 : 7} className="py-10 text-center text-slate-500">
-                    Tidak ada baris kalender yang sesuai dengan filter pencarian.
-                  </td>
-                </tr>
-              ) : (
-                pagedEntries.map((row) => {
-                  const isEditing = editingISO === row.masehiISO && editDraft !== null;
-                  return (
-                    <tr
-                      key={row.masehiISO}
-                      className={`transition-colors ${
-                        row.isEdgeCase29
-                          ? 'bg-amber-50/40 dark:bg-amber-950/15'
-                          : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/35'
-                      }`}
+        {/* Freeze Panes Table with Header Excel Filter/Sort */}
+        <div className="p-3">
+          <FreezeTableContainer maxHeightClass="max-h-[calc(100vh-280px)]">
+            <table className="w-full text-left border-separate border-spacing-0 min-w-[1060px]">
+              <thead>
+                <tr className="text-[11px] uppercase tracking-wider">
+                  <th
+                    className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[180px] min-w-[180px] max-w-[180px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                  >
+                    <ExcelHeaderFilter
+                      label="Tanggal_Masehi (PK)"
+                      colKey="masehi"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseFilteredEntries, (e) => e.masehiISO, {
+                          formatLabel: (iso) => `${formatMasehiDisplay(String(iso))} (${iso})`,
+                        })
+                      }
+                      selectedValues={calColFilters.masehi ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('masehi', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari tanggal masehi..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[165px]`}>
+                    <ExcelHeaderFilter
+                      label="Tanggal_Hijriyah"
+                      colKey="hijri"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseFilteredEntries, (e) => e.hijriFormatted)
+                      }
+                      selectedValues={calColFilters.hijri ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('hijri', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari tanggal hijriyah..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[175px]`}>
+                    <ExcelHeaderFilter
+                      label="Hari & Bulan Hijriyah"
+                      colKey="hariBulan"
+                      getOptions={() =>
+                        buildColumnFilterOptions(
+                          baseFilteredEntries,
+                          (e) => `Hari ${e.hijriDay} · ${e.hijriMonthName}`
+                        )
+                      }
+                      selectedValues={calColFilters.hariBulan ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('hariBulan', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari hari / bulan..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[180px]`}>
+                    <ExcelHeaderFilter
+                      label="Tanggal_Pembanding_LY"
+                      colKey="lyMasehi"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseFilteredEntries, (e) => e.lyMasehiISO, {
+                          formatLabel: (iso) => `${formatMasehiDisplay(String(iso))} (${iso})`,
+                        })
+                      }
+                      selectedValues={calColFilters.lyMasehi ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('lyMasehi', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari tanggal LY..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[120px]`}>
+                    <ExcelHeaderFilter
+                      label="Selisih_Hari"
+                      colKey="diffDays"
+                      align="right"
+                      isNumeric
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseFilteredEntries, (e) => e.diffDays, {
+                          isNumeric: true,
+                          formatLabel: (v) => `${Number(v) > 0 ? `+${v}` : v} hr`,
+                        })
+                      }
+                      selectedValues={calColFilters.diffDays ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('diffDays', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari selisih hari..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[145px]`}>
+                    <ExcelHeaderFilter
+                      label="Event_Musiman"
+                      colKey="event"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseFilteredEntries, (e) => e.eventMusiman)
+                      }
+                      selectedValues={calColFilters.event ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('event', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari event..."
+                    />
+                  </th>
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[145px]`}>
+                    <ExcelHeaderFilter
+                      label="Status / Flag"
+                      colKey="status"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseFilteredEntries, (e) =>
+                          getCalendarStatusLabel(e)
+                        )
+                      }
+                      selectedValues={calColFilters.status ?? []}
+                      onApplyFilter={(vals, isAll) => setCalColFilter('status', vals, isAll)}
+                      sortState={calSort}
+                      onSortChange={setCalSort}
+                      searchPlaceholder="Cari status..."
+                    />
+                  </th>
+                  {canEdit && (
+                    <th
+                      className={`${FREEZE_TH_CORNER_RIGHT} w-[180px] min-w-[180px] py-2.5 px-3 text-right`}
                     >
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        <div className="font-mono-num font-bold text-slate-900 dark:text-white">
-                          {formatMasehiDisplay(row.masehiISO)}
-                        </div>
-                        <div className="text-[11px] font-mono-num text-slate-400">
-                          {row.masehiISO}
-                        </div>
-                      </td>
-
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        {isEditing ? (
-                          <div className="flex items-center gap-1">
-                            <input
-                              type="number"
-                              min={1}
-                              max={30}
-                              value={editDraft.hijriDay}
-                              onChange={(e) =>
-                                setEditDraft({ ...editDraft, hijriDay: Number(e.target.value) })
-                              }
-                              className="w-12 px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 font-mono-num text-xs"
-                            />
-                            <select
-                              value={editDraft.hijriMonth}
-                              onChange={(e) =>
-                                setEditDraft({ ...editDraft, hijriMonth: Number(e.target.value) })
-                              }
-                              className="px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
-                            >
-                              {HIJRI_MONTH_NAMES.map((mName, idx) => (
-                                <option key={mName} value={idx + 1}>
-                                  {mName}
-                                </option>
-                              ))}
-                            </select>
-                            <input
-                              type="number"
-                              min={1350}
-                              max={1600}
-                              value={editDraft.hijriYear}
-                              onChange={(e) =>
-                                setEditDraft({ ...editDraft, hijriYear: Number(e.target.value) })
-                              }
-                              className="w-16 px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 font-mono-num text-xs"
-                            />
+                      Penyesuaian / Edit
+                    </th>
+                  )}
+                </tr>
+              </thead>
+              <tbody className="text-xs">
+                {pagedEntries.length === 0 ? (
+                  <tr>
+                    <td colSpan={canEdit ? 8 : 7} className="py-10 text-center text-slate-500">
+                      Tidak ada baris kalender yang sesuai dengan filter pencarian.
+                    </td>
+                  </tr>
+                ) : (
+                  pagedEntries.map((row) => {
+                    const isEditing = editingISO === row.masehiISO && editDraft !== null;
+                    const edgeBg = row.isEdgeCase29
+                      ? 'bg-[#FEF7E0] dark:bg-[#1E1A11]'
+                      : 'bg-white dark:bg-[#0B1021]';
+                    return (
+                      <tr
+                        key={row.masehiISO}
+                        className={`group transition-colors ${edgeBg} hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C]`}
+                      >
+                        <td
+                          className={`${FREEZE_TD_LEFT_EDGE} left-0 w-[180px] min-w-[180px] max-w-[180px] py-2.5 px-3 whitespace-nowrap ${
+                            row.isEdgeCase29 ? 'bg-[#FEF7E0] dark:bg-[#1E1A11]' : ''
+                          }`}
+                        >
+                          <div className="font-mono-num font-bold text-slate-900 dark:text-white">
+                            {formatMasehiDisplay(row.masehiISO)}
                           </div>
-                        ) : (
-                          <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-100">
-                            {row.hijriFormatted}
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        <span className="font-mono-num font-semibold text-[#F9A602] dark:text-indigo-400">
-                          Hari {row.hijriDay}
-                        </span>{' '}
-                        <span className="text-slate-500 dark:text-slate-400">
-                          · {row.hijriMonthName}
-                        </span>
-                      </td>
-
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        {isEditing ? (
-                          <input
-                            type="date"
-                            value={editDraft.lyMasehiISO}
-                            onChange={(e) =>
-                              setEditDraft({ ...editDraft, lyMasehiISO: e.target.value })
-                            }
-                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 font-mono-num text-xs"
-                          />
-                        ) : (
-                          <div>
-                            <div className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
-                              {formatMasehiDisplay(row.lyMasehiISO)}
-                            </div>
-                            <div className="text-[11px] font-mono-num text-slate-400">
-                              {row.lyMasehiISO}
-                            </div>
+                          <div className="text-[11px] font-mono-num text-slate-400">
+                            {row.masehiISO}
                           </div>
-                        )}
-                      </td>
+                        </td>
 
-                      <td className="py-2.5 px-4 text-right whitespace-nowrap font-mono-num">
-                        <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
-                          {row.diffDays > 0 ? `+${row.diffDays}` : row.diffDays} hr
-                        </span>
-                      </td>
-
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        {isEditing ? (
-                          <select
-                            value={editDraft.eventMusiman}
-                            onChange={(e) =>
-                              setEditDraft({ ...editDraft, eventMusiman: e.target.value })
-                            }
-                            className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
-                          >
-                            {SEASONAL_EVENT_OPTIONS.map((ev) => (
-                              <option key={ev} value={ev}>
-                                {ev}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${getEventBadgeClass(
-                              row.eventMusiman
-                            )}`}
-                          >
-                            {row.eventMusiman}
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-2.5 px-4 whitespace-nowrap">
-                        {row.isEdgeCase29 ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[11px] font-semibold">
-                            <AlertTriangle className="w-3 h-3" />
-                            <span>30→29 Otomatis</span>
-                          </span>
-                        ) : row.isManualOverride ? (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 text-[11px] font-semibold">
-                            <span>Manual / Import</span>
-                          </span>
-                        ) : (
-                          <span className="text-[11px] text-slate-400">Ummul Qura</span>
-                        )}
-                      </td>
-
-                      {canEdit && (
-                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                           {isEditing ? (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => saveInlineEdit(row)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold"
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={1}
+                                max={30}
+                                value={editDraft.hijriDay}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, hijriDay: Number(e.target.value) })
+                                }
+                                className="w-12 px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 font-mono-num text-xs"
+                              />
+                              <select
+                                value={editDraft.hijriMonth}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, hijriMonth: Number(e.target.value) })
+                                }
+                                className="px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
                               >
-                                <Check className="w-3 h-3" />
-                                <span>Simpan</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditingISO(null);
-                                  setEditDraft(null);
-                                }}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
+                                {HIJRI_MONTH_NAMES.map((mName, idx) => (
+                                  <option key={mName} value={idx + 1}>
+                                    {mName}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                type="number"
+                                min={1350}
+                                max={1600}
+                                value={editDraft.hijriYear}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, hijriYear: Number(e.target.value) })
+                                }
+                                className="w-16 px-1.5 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 font-mono-num text-xs"
+                              />
                             </div>
                           ) : (
-                            <div className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => adjustHijriCalendarOffset(row.masehiISO, -1)}
-                                title="Geser -1 Hari (Sidang Isbat)"
-                                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                -1 Hr
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => adjustHijriCalendarOffset(row.masehiISO, 1)}
-                                title="Geser +1 Hari (Sidang Isbat)"
-                                className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-                              >
-                                +1 Hr
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => startInlineEdit(row)}
-                                title="Edit baris kalender secara manual"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-[#F9A602] dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                <span>Edit</span>
-                              </button>
+                            <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-100">
+                              {row.hijriFormatted}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                          <span className="font-mono-num font-semibold text-[#F9A602] dark:text-indigo-400">
+                            Hari {row.hijriDay}
+                          </span>{' '}
+                          <span className="text-slate-500 dark:text-slate-400">
+                            · {row.hijriMonthName}
+                          </span>
+                        </td>
+
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                          {isEditing ? (
+                            <input
+                              type="date"
+                              value={editDraft.lyMasehiISO}
+                              onChange={(e) =>
+                                setEditDraft({ ...editDraft, lyMasehiISO: e.target.value })
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 font-mono-num text-xs"
+                            />
+                          ) : (
+                            <div>
+                              <div className="font-mono-num font-semibold text-emerald-700 dark:text-emerald-400">
+                                {formatMasehiDisplay(row.lyMasehiISO)}
+                              </div>
+                              <div className="text-[11px] font-mono-num text-slate-400">
+                                {row.lyMasehiISO}
+                              </div>
                             </div>
                           )}
                         </td>
-                      )}
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-right whitespace-nowrap font-mono-num">
+                          <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
+                            {row.diffDays > 0 ? `+${row.diffDays}` : row.diffDays} hr
+                          </span>
+                        </td>
+
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                          {isEditing ? (
+                            <select
+                              value={editDraft.eventMusiman}
+                              onChange={(e) =>
+                                setEditDraft({ ...editDraft, eventMusiman: e.target.value })
+                              }
+                              className="px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-xs"
+                            >
+                              {SEASONAL_EVENT_OPTIONS.map((ev) => (
+                                <option key={ev} value={ev}>
+                                  {ev}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${getEventBadgeClass(
+                                row.eventMusiman
+                              )}`}
+                            >
+                              {row.eventMusiman}
+                            </span>
+                          )}
+                        </td>
+
+                        <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                          {row.isEdgeCase29 ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300 text-[11px] font-semibold">
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>30→29 Otomatis</span>
+                            </span>
+                          ) : row.isManualOverride ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300 text-[11px] font-semibold">
+                              <span>Manual / Import</span>
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">Ummul Qura</span>
+                          )}
+                        </td>
+
+                        {canEdit && (
+                          <td
+                            className={`${FREEZE_TD_RIGHT} w-[180px] min-w-[180px] py-2.5 px-3 text-right whitespace-nowrap ${
+                              row.isEdgeCase29 ? 'bg-[#FEF7E0] dark:bg-[#1E1A11]' : ''
+                            }`}
+                          >
+                            {isEditing ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => saveInlineEdit(row)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Check className="w-3 h-3" />
+                                  <span>Simpan</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingISO(null);
+                                    setEditDraft(null);
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => adjustHijriCalendarOffset(row.masehiISO, -1)}
+                                  title="Geser -1 Hari (Sidang Isbat)"
+                                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  -1 Hr
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => adjustHijriCalendarOffset(row.masehiISO, 1)}
+                                  title="Geser +1 Hari (Sidang Isbat)"
+                                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-mono-num font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  +1 Hr
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => startInlineEdit(row)}
+                                  title="Edit baris kalender secara manual"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-[#F9A602] dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 cursor-pointer"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>Edit</span>
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </FreezeTableContainer>
         </div>
 
         {/* Pagination Footer */}

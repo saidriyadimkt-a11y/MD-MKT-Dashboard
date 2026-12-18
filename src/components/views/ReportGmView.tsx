@@ -7,6 +7,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   Filter,
@@ -45,6 +46,7 @@ import {
   DualPeriodMetric,
   GM_LEVEL_LABELS,
   GM_MONTH_OPTIONS,
+  GmDetailAggregatedRow,
   GmDetailItemRecord,
   GmDetailLevel,
   GmDetailMonthColumn,
@@ -113,13 +115,290 @@ const DISPLAY_METRIC_OPTIONS: Array<{ id: GmDisplayMetric; label: string }> = [
   { id: 'gm', label: 'GM%' },
 ];
 
-const DETAIL_LEVEL_OPTIONS: Array<{ id: GmDetailLevel; label: string; colTitle: string }> = [
-  { id: 'dept', label: 'Dept', colTitle: 'Department' },
-  { id: 'subdept', label: 'Subdept', colTitle: 'Subdepartment' },
-  { id: 'category', label: 'Category', colTitle: 'Category' },
-  { id: 'subcategory', label: 'Subcategory', colTitle: 'Subcategory' },
-  { id: 'item', label: 'Item Name', colTitle: 'Item Name' },
-];
+type DetailTreeLevel = 'dept' | 'subdept' | 'category' | 'subcategory' | 'item';
+
+interface DetailHierarchyNode {
+  id: string;
+  level: DetailTreeLevel;
+  depth: number; // 0: dept, 1: subdept, 2: category, 3: subcategory, 4: item
+  label: string;
+  itemCode?: string;
+  tag?: string;
+  groupName: string;
+  total: DualPeriodMetric;
+  byMonth: Record<string, DualPeriodMetric>;
+  budgetPct: number;
+  keterangan: GmKeterangan;
+  itemCount: number;
+  children: DetailHierarchyNode[];
+}
+
+interface FlatDetailTreeRow {
+  type: 'node' | 'load-more';
+  key: string;
+  node?: DetailHierarchyNode;
+  parentId?: string;
+  depth: number;
+  remainingCount?: number;
+}
+
+const DETAIL_CHILD_UNIT_LABEL: Record<Exclude<DetailTreeLevel, 'item'>, string> = {
+  dept: 'subdept',
+  subdept: 'cat',
+  category: 'subcat',
+  subcategory: 'item',
+};
+
+function buildDetailHierarchyTree(
+  itemRows: GmDetailAggregatedRow[],
+  fallbackBudget: number
+): DetailHierarchyNode[] {
+  interface MutableNode {
+    id: string;
+    level: DetailTreeLevel;
+    depth: number;
+    label: string;
+    itemCode?: string;
+    tag?: string;
+    tyQty: number;
+    tyNs: number;
+    tyGp: number;
+    lyQty: number;
+    lyNs: number;
+    lyGp: number;
+    byMonth: Map<
+      string,
+      { tyQty: number; tyNs: number; tyGp: number; lyQty: number; lyNs: number; lyGp: number }
+    >;
+    groupScore: Map<string, number>;
+    wBudgetNum: number;
+    wBudgetDen: number;
+    fBudgetSum: number;
+    fBudgetCnt: number;
+    itemCount: number;
+    childrenMap: Map<string, MutableNode>;
+  }
+
+  const makeNode = (
+    id: string,
+    level: DetailTreeLevel,
+    depth: number,
+    label: string,
+    itemCode?: string,
+    tag?: string
+  ): MutableNode => ({
+    id,
+    level,
+    depth,
+    label,
+    itemCode,
+    tag,
+    tyQty: 0,
+    tyNs: 0,
+    tyGp: 0,
+    lyQty: 0,
+    lyNs: 0,
+    lyGp: 0,
+    byMonth: new Map(),
+    groupScore: new Map(),
+    wBudgetNum: 0,
+    wBudgetDen: 0,
+    fBudgetSum: 0,
+    fBudgetCnt: 0,
+    itemCount: 0,
+    childrenMap: new Map(),
+  });
+
+  const accumulate = (target: MutableNode, row: GmDetailAggregatedRow) => {
+    target.tyQty += row.total.ty.qty;
+    target.tyNs += row.total.ty.ns;
+    target.tyGp += row.total.ty.gp;
+    target.lyQty += row.total.ly.qty;
+    target.lyNs += row.total.ly.ns;
+    target.lyGp += row.total.ly.gp;
+    target.itemCount += 1;
+
+    if (row.total.ty.ns > 0) {
+      target.wBudgetNum += row.total.ty.ns * row.budgetPct;
+      target.wBudgetDen += row.total.ty.ns;
+    }
+    target.fBudgetSum += row.budgetPct;
+    target.fBudgetCnt += 1;
+
+    const cleanGroup = row.groupName || 'LAINNYA';
+    const prevScore = target.groupScore.get(cleanGroup) ?? 0;
+    target.groupScore.set(
+      cleanGroup,
+      prevScore + Math.max(0, row.total.ty.ns) + Math.max(0, row.total.ly.ns) * 0.001
+    );
+
+    if (row.byMonth) {
+      const mKeys = Object.keys(row.byMonth);
+      for (let i = 0; i < mKeys.length; i++) {
+        const mc = mKeys[i];
+        const src = row.byMonth[mc];
+        let dest = target.byMonth.get(mc);
+        if (!dest) {
+          dest = { tyQty: 0, tyNs: 0, tyGp: 0, lyQty: 0, lyNs: 0, lyGp: 0 };
+          target.byMonth.set(mc, dest);
+        }
+        dest.tyQty += src.ty.qty;
+        dest.tyNs += src.ty.ns;
+        dest.tyGp += src.ty.gp;
+        dest.lyQty += src.ly.qty;
+        dest.lyNs += src.ly.ns;
+        dest.lyGp += src.ly.gp;
+      }
+    }
+  };
+
+  const deptMap = new Map<string, MutableNode>();
+
+  for (let i = 0; i < itemRows.length; i++) {
+    const row = itemRows[i];
+    const deptLabel = (row.dept || 'TANPA DEPARTMENT').trim();
+    const subdeptLabel = (row.subdept || 'TANPA SUBDEPT').trim();
+    const catLabel = (row.category || 'TANPA CATEGORY').trim();
+    const subcatLabel = (row.subcategory || 'TANPA SUBCATEGORY').trim();
+
+    const dId = `d:${deptLabel}`;
+    let dNode = deptMap.get(dId);
+    if (!dNode) {
+      dNode = makeNode(dId, 'dept', 0, deptLabel);
+      deptMap.set(dId, dNode);
+    }
+    accumulate(dNode, row);
+
+    const sdId = `${dId}>sd:${subdeptLabel}`;
+    let sdNode = dNode.childrenMap.get(sdId);
+    if (!sdNode) {
+      sdNode = makeNode(sdId, 'subdept', 1, subdeptLabel);
+      dNode.childrenMap.set(sdId, sdNode);
+    }
+    accumulate(sdNode, row);
+
+    const cId = `${sdId}>c:${catLabel}`;
+    let cNode = sdNode.childrenMap.get(cId);
+    if (!cNode) {
+      cNode = makeNode(cId, 'category', 2, catLabel);
+      sdNode.childrenMap.set(cId, cNode);
+    }
+    accumulate(cNode, row);
+
+    const scId = `${cId}>sc:${subcatLabel}`;
+    let scNode = cNode.childrenMap.get(scId);
+    if (!scNode) {
+      scNode = makeNode(scId, 'subcategory', 3, subcatLabel);
+      cNode.childrenMap.set(scId, scNode);
+    }
+    accumulate(scNode, row);
+
+    const itId = `${scId}>i:${row.key}`;
+    let itNode = scNode.childrenMap.get(itId);
+    if (!itNode) {
+      itNode = makeNode(itId, 'item', 4, row.label, row.itemCode, row.tag);
+      scNode.childrenMap.set(itId, itNode);
+    }
+    accumulate(itNode, row);
+  }
+
+  const finalize = (m: MutableNode): DetailHierarchyNode => {
+    const tyGmPct = Math.abs(m.tyNs) > 1e-6 ? (m.tyGp / m.tyNs) * 100 : 0;
+    const lyGmPct = Math.abs(m.lyNs) > 1e-6 ? (m.lyGp / m.lyNs) * 100 : 0;
+    const total: DualPeriodMetric = {
+      ty: { qty: m.tyQty, ns: m.tyNs, gp: m.tyGp, gmPct: tyGmPct },
+      ly: { qty: m.lyQty, ns: m.lyNs, gp: m.lyGp, gmPct: lyGmPct },
+    };
+
+    const byMonth: Record<string, DualPeriodMetric> = {};
+    m.byMonth.forEach((v, mc) => {
+      byMonth[mc] = {
+        ty: {
+          qty: v.tyQty,
+          ns: v.tyNs,
+          gp: v.tyGp,
+          gmPct: Math.abs(v.tyNs) > 1e-6 ? (v.tyGp / v.tyNs) * 100 : 0,
+        },
+        ly: {
+          qty: v.lyQty,
+          ns: v.lyNs,
+          gp: v.lyGp,
+          gmPct: Math.abs(v.lyNs) > 1e-6 ? (v.lyGp / v.lyNs) * 100 : 0,
+        },
+      };
+    });
+
+    const budgetPct =
+      m.wBudgetDen > 0
+        ? m.wBudgetNum / m.wBudgetDen
+        : m.fBudgetCnt > 0
+          ? m.fBudgetSum / m.fBudgetCnt
+          : fallbackBudget;
+
+    let dominantGroup = 'LAINNYA';
+    if (m.groupScore.size === 1) {
+      dominantGroup = Array.from(m.groupScore.keys())[0];
+    } else if (m.groupScore.size > 1) {
+      let best = -1;
+      m.groupScore.forEach((sc, gn) => {
+        if (sc > best) {
+          best = sc;
+          dominantGroup = gn;
+        }
+      });
+      if (m.level !== 'item') {
+        dominantGroup = `${dominantGroup} (+${m.groupScore.size - 1})`;
+      }
+    }
+
+    const keterangan: GmKeterangan =
+      Math.abs(m.tyNs) <= 1e-6
+        ? '-'
+        : tyGmPct + 1e-6 >= budgetPct
+          ? 'OK'
+          : 'UNDER TARGET';
+
+    const children = Array.from(m.childrenMap.values())
+      .map(finalize)
+      .sort((a, b) => {
+        if (Math.abs(b.total.ty.ns - a.total.ty.ns) > 0.01) {
+          return b.total.ty.ns - a.total.ty.ns;
+        }
+        if (Math.abs(b.total.ly.ns - a.total.ly.ns) > 0.01) {
+          return b.total.ly.ns - a.total.ly.ns;
+        }
+        return a.label.localeCompare(b.label, 'id');
+      });
+
+    return {
+      id: m.id,
+      level: m.level,
+      depth: m.depth,
+      label: m.label,
+      itemCode: m.itemCode,
+      tag: m.tag,
+      groupName: dominantGroup,
+      total,
+      byMonth,
+      budgetPct,
+      keterangan,
+      itemCount: m.itemCount,
+      children,
+    };
+  };
+
+  return Array.from(deptMap.values())
+    .map(finalize)
+    .sort((a, b) => {
+      if (Math.abs(b.total.ty.ns - a.total.ty.ns) > 0.01) {
+        return b.total.ty.ns - a.total.ty.ns;
+      }
+      if (Math.abs(b.total.ly.ns - a.total.ly.ns) > 0.01) {
+        return b.total.ly.ns - a.total.ly.ns;
+      }
+      return a.label.localeCompare(b.label, 'id');
+    });
+}
 
 interface FlatDisplayRow {
   type: 'node' | 'load-more';
@@ -729,9 +1008,9 @@ export const ReportGmView: React.FC = () => {
   const [storeExpandedQtrs, setStoreExpandedQtrs] = useState<Set<string>>(() => new Set());
   const [storeExpandedMonths, setStoreExpandedMonths] = useState<Set<string>>(() => new Set());
 
-  // Table 3 (Detail per Item / Hierarki) states
+  // Table 3 (Detail GM% Hierarki 5 Level: Dept -> Subdept -> Category -> Subcategory -> Item Name) states
   const ALL_GM_MONTH_CODES = useMemo(() => GM_MONTH_OPTIONS.map((m) => m.code), []);
-  const [detailLevel, setDetailLevel] = useState<GmDetailLevel>('item');
+  const detailLevel: GmDetailLevel = 'item';
   const [detailYear, setDetailYear] = useState<string>(
     () => dateBounds.endISO.slice(0, 4) || String(new Date().getFullYear())
   );
@@ -739,8 +1018,6 @@ export const ReportGmView: React.FC = () => {
     const m = dateBounds.endISO.slice(5, 7);
     return m && /^\d{2}$/.test(m) ? [m] : GM_MONTH_OPTIONS.map((opt) => opt.code);
   });
-  const [monthPickerOpen, setMonthPickerOpen] = useState<boolean>(false);
-  const monthPickerRef = useRef<HTMLDivElement | null>(null);
   const [detailFilters, setDetailFilters] = useState<Record<GmDetailFilterKey, string[]>>({
     group: [],
     dept: [],
@@ -750,29 +1027,10 @@ export const ReportGmView: React.FC = () => {
     item: [],
   });
   const [openDetailFilter, setOpenDetailFilter] = useState<GmDetailFilterKey | null>(null);
-  const [detailVisibleLimit, setDetailVisibleLimit] = useState<number>(INITIAL_DETAIL_ROWS);
+  const [detailExpandedIds, setDetailExpandedIds] = useState<Set<string>>(() => new Set());
+  const [detailChildLimit, setDetailChildLimit] = useState<Record<string, number>>({});
 
   const isAllDetailMonthsSelected = detailMonths.length === ALL_GM_MONTH_CODES.length;
-
-  const toggleDetailMonth = (code: string) => {
-    setDetailMonths((prev) => {
-      if (prev.includes(code)) {
-        // Keep at least 1 month selected so the table always has a valid period
-        if (prev.length <= 1) return prev;
-        return prev.filter((c) => c !== code);
-      }
-      return [...prev, code].sort();
-    });
-  };
-
-  const toggleAllDetailMonths = () => {
-    if (isAllDetailMonthsSelected) {
-      const fallback = dateBounds.endISO.slice(5, 7);
-      setDetailMonths(fallback && /^\d{2}$/.test(fallback) ? [fallback] : ['01']);
-    } else {
-      setDetailMonths([...ALL_GM_MONTH_CODES]);
-    }
-  };
 
   const detailMonthsButtonLabel = useMemo(() => {
     if (isAllDetailMonthsSelected) return 'Semua Bulan (Jan–Des)';
@@ -1095,10 +1353,105 @@ export const ReportGmView: React.FC = () => {
     setOpenDetailFilter(null);
   };
 
-  // Reset pagination when Table 3 filters/level/period change
+  // Build 5-level Hierarchy Tree (Department -> Subdepartment -> Category -> Subcategory -> Item Name)
+  const detailTreeNodes = useMemo<DetailHierarchyNode[]>(
+    () => buildDetailHierarchyTree(detailTable.rows, groupBudgets.LAINNYA),
+    [detailTable.rows, groupBudgets.LAINNYA]
+  );
+
+  // Auto-expand hierarchy down to matching depth when user narrows filters; default shows Department level cleanly
   useEffect(() => {
-    setDetailVisibleLimit(detailMonths.length > 3 ? 50 : INITIAL_DETAIL_ROWS);
-  }, [detailLevel, effectiveDetailYear, detailMonthsKey, detailFilters]);
+    setDetailChildLimit({});
+    const targetDepth =
+      detailFilters.item.length > 0 || detailFilters.subcategory.length > 0
+        ? 4
+        : detailFilters.category.length > 0
+          ? 3
+          : detailFilters.subdept.length > 0
+            ? 2
+            : detailFilters.dept.length > 0
+              ? 1
+              : 0;
+    if (targetDepth === 0) {
+      setDetailExpandedIds(new Set());
+      return;
+    }
+    const ids = new Set<string>();
+    const walk = (list: DetailHierarchyNode[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (n.children.length > 0 && n.depth < targetDepth) {
+          ids.add(n.id);
+          walk(n.children);
+        }
+      }
+    };
+    walk(detailTreeNodes);
+    setDetailExpandedIds(ids);
+  }, [detailTreeNodes, detailFilters]);
+
+  const toggleDetailNode = (nodeId: string) => {
+    setDetailExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeId)) next.delete(nodeId);
+      else next.add(nodeId);
+      return next;
+    });
+  };
+
+  const handleExpandAllDetail = () => {
+    const ids = new Set<string>();
+    const collect = (list: DetailHierarchyNode[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const n = list[i];
+        if (n.children.length > 0) {
+          ids.add(n.id);
+          collect(n.children);
+        }
+      }
+    };
+    collect(detailTreeNodes);
+    setDetailExpandedIds(ids);
+  };
+
+  const handleCollapseAllDetail = () => {
+    setDetailExpandedIds(new Set());
+    setDetailChildLimit({});
+  };
+
+  const handleLoadMoreDetailChildren = (parentId: string) => {
+    setDetailChildLimit((prev) => ({
+      ...prev,
+      [parentId]: (prev[parentId] ?? INITIAL_DETAIL_ROWS) + DETAIL_ROWS_STEP,
+    }));
+  };
+
+  const flatDetailTreeRows = useMemo<FlatDetailTreeRow[]>(() => {
+    const out: FlatDetailTreeRow[] = [];
+    const defaultLimit = detailMonths.length > 3 ? 60 : INITIAL_DETAIL_ROWS;
+    const walk = (list: DetailHierarchyNode[], parentId?: string) => {
+      const limit = parentId ? (detailChildLimit[parentId] ?? defaultLimit) : list.length;
+      const sliced = list.slice(0, limit);
+      for (let i = 0; i < sliced.length; i++) {
+        const n = sliced[i];
+        out.push({ type: 'node', key: n.id, node: n, depth: n.depth });
+        if (n.children.length > 0 && detailExpandedIds.has(n.id)) {
+          walk(n.children, n.id);
+        }
+      }
+      if (parentId && list.length > limit) {
+        out.push({
+          type: 'load-more',
+          key: `more:${parentId}`,
+          parentId,
+          depth: sliced[0]?.depth ?? 1,
+          remainingCount: list.length - limit,
+        });
+      }
+    };
+    walk(detailTreeNodes);
+    return out;
+  }, [detailTreeNodes, detailExpandedIds, detailChildLimit, detailMonths.length]);
 
   // Visible period columns (Table 1 & Table 2) — left-to-right Tahun -> QTR -> Bulan -> Tanggal
   const visibleColumns = useMemo(
@@ -1303,14 +1656,6 @@ export const ReportGmView: React.FC = () => {
     [model.groupConclusions]
   );
 
-  const activeDetailLevelMeta =
-    DETAIL_LEVEL_OPTIONS.find((opt) => opt.id === detailLevel) ?? DETAIL_LEVEL_OPTIONS[4];
-
-  const visibleDetailRows = useMemo(
-    () => detailTable.rows.slice(0, detailVisibleLimit),
-    [detailTable.rows, detailVisibleLimit]
-  );
-
   const activeBranchName = formatBranchSelectionLabel(
     accessibleBranches,
     globalFilters.selectedBranchId,
@@ -1407,7 +1752,7 @@ export const ReportGmView: React.FC = () => {
                     selectedMetric,
                     detailRows: detailTable.rows,
                     detailGrandTotal: detailTable.grandTotal,
-                    detailColTitle: activeDetailLevelMeta.colTitle,
+                    detailColTitle: 'Struktur Produk / Item Name',
                   });
                   pushToast(
                     `Report GM% (${getSelectedMetricLabel(selectedMetric)}) .xlsx berhasil diekspor`
@@ -1776,92 +2121,44 @@ export const ReportGmView: React.FC = () => {
         />
       </div>
 
-      {/* TABLE 3: DETAIL PER ITEM / HIERARKI (Replaces Kesimpulan Pencapaian; Above Rumus & Sumber Data) */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 shadow-xs">
-        {/* Header Bar: Title + Period Selector (Tahun, Bulan) + First-Column Level Selector */}
-        <div className="px-4 py-3 rounded-t-2xl bg-[#FDF9EC] dark:bg-slate-800/70 border-b border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-2.5 no-print">
+      {/* TABLE 3: DETAIL GM% (5-Level Expand/Collapse Hierarchy: Dept -> Subdept -> Category -> Subcategory -> Item Name) */}
+      <div className="bg-white dark:bg-[#0B1021] rounded-2xl border border-[#E8E2CC] dark:border-[#263044] shadow-xs">
+        {/* Header Bar: Clean Title + Expand/Collapse All + Refresh */}
+        <div className="px-4 py-3 rounded-t-2xl bg-[#FDF9EC] dark:bg-[#151C2C] border-b border-[#E8E2CC] dark:border-[#263044] flex flex-wrap items-center justify-between gap-2.5 no-print">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-[#DDD5B8]/80 dark:bg-slate-700 flex items-center justify-center text-[#5C4E0E] dark:text-amber-300">
+            <div className="w-7 h-7 rounded-lg bg-[#DDD5B8]/80 dark:bg-slate-800 border border-[#C9BE98]/60 dark:border-[#263044] flex items-center justify-center text-[#5C4E0E] dark:text-[#F59E0B]">
               <ListFilter className="w-3.5 h-3.5" />
             </div>
-            <div>
-              <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white leading-tight">
-                Detail GM% per {activeDetailLevelMeta.label}
-              </h2>
-            </div>
+            <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white leading-tight">
+              Detail GM%
+            </h2>
           </div>
 
-          {/* Period Selector (Tahun & Bulan) + First-Column Display Selector */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <TableRefreshButton size="xs" onRefresh={handleRefresh} />
-            {/* Tombol Periode (Kalender Terpadu) */}
-            <div className="inline-flex items-center gap-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
-                Periode:
-              </span>
-              {(() => {
-                const yrNum = Number(effectiveDetailYear) || 2026;
-                const sortedM = [...detailMonths].sort();
-                const firstM = Number(sortedM[0]) || 1;
-                const lastM = Number(sortedM[sortedM.length - 1]) || firstM;
-                const range = isAllDetailMonthsSelected
-                  ? yearToRangeISO(yrNum)
-                  : {
-                      startDate: monthYearToRangeISO(yrNum, firstM).startDate,
-                      endDate: monthYearToRangeISO(yrNum, lastM).endDate,
-                    };
-                return (
-                  <SingleCalendarRangePicker
-                    startDate={range.startDate}
-                    endDate={range.endDate}
-                    displayLabel={
-                      isAllDetailMonthsSelected
-                        ? `Semua Bulan · ${yrNum}`
-                        : detailMonths.length > 1
-                          ? `${detailMonthsButtonLabel} · ${yrNum}`
-                          : undefined
-                    }
-                    extraActionLabel="Semua Bulan"
-                    onExtraAction={() => setDetailMonths([...ALL_GM_MONTH_CODES])}
-                    onChangeRange={(startISO, endISO) => {
-                      const { year, months } = extractMonthsInRange(startISO, endISO);
-                      setDetailYear(String(year));
-                      setDetailMonths(months);
-                    }}
-                    buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-[#FAF5E4] dark:hover:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] px-2.5 py-1 text-[11px] font-bold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  />
-                );
-              })()}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
-                Tampilkan Baris per:
-              </span>
-              <div className="inline-flex items-center p-0.5 rounded-xl bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
-                {DETAIL_LEVEL_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setDetailLevel(opt.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                      detailLevel === opt.id
-                        ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white shadow-2xs'
-                        : 'text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-slate-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <button
+              type="button"
+              onClick={handleExpandAllDetail}
+              disabled={detailTreeNodes.length === 0}
+              className="px-2.5 py-1 rounded-xl border border-[#E8E2CC] dark:border-[#263044] bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer"
+            >
+              Buka Semua
+            </button>
+            <button
+              type="button"
+              onClick={handleCollapseAllDetail}
+              disabled={detailExpandedIds.size === 0}
+              className="px-2.5 py-1 rounded-xl border border-[#E8E2CC] dark:border-[#263044] bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 disabled:opacity-40 cursor-pointer"
+            >
+              Tutup Semua
+            </button>
           </div>
         </div>
 
-        {/* Standardized Excel-Style Cascading Product Filter Bar (Group | Department | Subdepartment | Category | Subcategory | Item) */}
-        <div className="no-print px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800/90 border-b border-[#E8E2CC] dark:border-slate-700 flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
-            <Filter className="w-3 h-3 text-[#F9A602]" />
+        {/* Standardized Excel-Style Cascading Product Filter Bar + PERIODE pinned at Far Right (ml-auto) */}
+        <div className="no-print px-3.5 py-2.5 bg-[#FAF6E8]/70 dark:bg-[#111827] border-b border-[#E8E2CC] dark:border-[#263044] flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 mr-0.5">
+            <Filter className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B]" />
             <span>Filter:</span>
           </span>
 
@@ -1888,10 +2185,10 @@ export const ReportGmView: React.FC = () => {
                   onClick={() =>
                     setOpenDetailFilter((prev) => (prev === def.key ? null : def.key))
                   }
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 max-w-[210px] ${
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 max-w-[210px] cursor-pointer ${
                     isActive || isOpen
-                      ? 'border-[#F9A602] bg-indigo-50/90 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-300 font-semibold'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600'
+                      ? 'border-[#5C4E0E] dark:border-[#F59E0B] bg-[#DDD5B8]/60 dark:bg-[#F59E0B]/15 text-[#5C4E0E] dark:text-[#FACC15] font-semibold'
+                      : 'border-[#E8E2CC] dark:border-[#263044] bg-white dark:bg-[#0B1021] text-slate-600 dark:text-slate-300 hover:border-[#C9BE98] dark:hover:border-slate-600'
                   }`}
                   title={`Filter ${def.label} (${options.length} pilihan tersedia)`}
                 >
@@ -1925,18 +2222,57 @@ export const ReportGmView: React.FC = () => {
             <button
               type="button"
               onClick={handleResetDetailFilters}
-              className="inline-flex items-center gap-1 ml-1 text-xs font-semibold text-[#F9A602] dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 ml-1 text-xs font-semibold text-[#5C4E0E] dark:text-[#F59E0B] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
               <span>Reset Filter</span>
             </button>
           )}
+
+          {/* Tombol PERIODE dipindahkan ke sisi paling kanan baris filter */}
+          <div className="inline-flex items-center gap-1.5 ml-auto shrink-0">
+            <span className="text-[11px] font-bold uppercase tracking-wide text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
+              Periode:
+            </span>
+            {(() => {
+              const yrNum = Number(effectiveDetailYear) || 2026;
+              const sortedM = [...detailMonths].sort();
+              const firstM = Number(sortedM[0]) || 1;
+              const lastM = Number(sortedM[sortedM.length - 1]) || firstM;
+              const range = isAllDetailMonthsSelected
+                ? yearToRangeISO(yrNum)
+                : {
+                    startDate: monthYearToRangeISO(yrNum, firstM).startDate,
+                    endDate: monthYearToRangeISO(yrNum, lastM).endDate,
+                  };
+              return (
+                <SingleCalendarRangePicker
+                  startDate={range.startDate}
+                  endDate={range.endDate}
+                  align="right"
+                  displayLabel={
+                    isAllDetailMonthsSelected
+                      ? `Semua Bulan · ${yrNum}`
+                      : detailMonths.length > 1
+                        ? `${detailMonthsButtonLabel} · ${yrNum}`
+                        : undefined
+                  }
+                  extraActionLabel="Semua Bulan"
+                  onExtraAction={() => setDetailMonths([...ALL_GM_MONTH_CODES])}
+                  onChangeRange={(startISO, endISO) => {
+                    const { year, months } = extractMonthsInRange(startISO, endISO);
+                    setDetailYear(String(year));
+                    setDetailMonths(months);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 rounded-xl border border-[#5C4E0E]/60 dark:border-[#F59E0B]/70 bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] px-2.5 py-1.5 text-xs font-bold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
+          </div>
         </div>
 
-        {/* Detail Table */}
+        {/* Detail Hierarchy Table (Freeze Panes: sticky top-0 z-30 & sticky left-0 z-20/z-40) */}
         {(() => {
-          // Build active column groups: when >1 month checked (e.g. Q1 or All 12 months Jan-Des),
-          // display every checked month as its own column group + Total summary column group at the right.
           const detailColumnGroups: Array<{
             key: string;
             groupTitle: string;
@@ -1979,21 +2315,62 @@ export const ReportGmView: React.FC = () => {
             ly: { qty: 0, ns: 0, gp: 0, gmPct: 0 },
           };
 
+          const getRowStyleByDepth = (depth: number) => {
+            if (depth === 0) {
+              return {
+                trBg: 'bg-[#FDF9EC] dark:bg-[#151C2C] hover:bg-[#F5EED6] dark:hover:bg-[#1E293B]',
+                stickyBg:
+                  'bg-[#FDF9EC] dark:bg-[#151C2C] group-hover:bg-[#F5EED6] dark:group-hover:bg-[#1E293B]',
+                labelCls: 'font-bold text-xs text-[#5C4E0E] dark:text-[#FACC15]',
+              };
+            }
+            if (depth === 1) {
+              return {
+                trBg: 'bg-[#FAF6E8]/80 dark:bg-[#111827] hover:bg-[#F3ECD2] dark:hover:bg-[#1A2438]',
+                stickyBg:
+                  'bg-[#FAF6E8] dark:bg-[#111827] group-hover:bg-[#F3ECD2] dark:group-hover:bg-[#1A2438]',
+                labelCls: 'font-semibold text-xs text-[#5C4E0E] dark:text-slate-100',
+              };
+            }
+            if (depth === 2) {
+              return {
+                trBg: 'bg-[#FDFBF4] dark:bg-[#0F172A] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C]',
+                stickyBg:
+                  'bg-[#FDFBF4] dark:bg-[#0F172A] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C]',
+                labelCls: 'font-semibold text-xs text-slate-800 dark:text-slate-100',
+              };
+            }
+            if (depth === 3) {
+              return {
+                trBg: 'bg-white dark:bg-[#0D1424] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C]',
+                stickyBg:
+                  'bg-white dark:bg-[#0D1424] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C]',
+                labelCls: 'font-medium text-xs text-slate-700 dark:text-slate-200',
+              };
+            }
+            return {
+              trBg: 'bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4]/80 dark:hover:bg-[#151C2C]',
+              stickyBg:
+                'bg-white dark:bg-[#0B1021] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C]',
+              labelCls: 'font-medium text-xs text-[#5C4E0E] dark:text-slate-100',
+            };
+          };
+
           return (
-            <div className="overflow-x-auto max-h-[64vh] overflow-y-auto">
-              <table className="w-full border-collapse text-xs">
-                <thead className="sticky top-0 z-20">
+            <div className="overflow-auto max-h-[64vh] rounded-b-2xl">
+              <table className="w-full border-separate border-spacing-0 text-xs">
+                <thead className="sticky top-0 z-30">
                   {showPerMonthColumns && (
-                    <tr className="bg-[#D5CCA8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100">
+                    <tr className="bg-[#D5CCA8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-slate-100">
                       <th
                         rowSpan={headerRowSpan}
-                        className="sticky left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 px-3 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 w-px whitespace-nowrap"
+                        className="sticky left-0 z-40 bg-[#DDD5B8] dark:bg-[#151C2C] px-3 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] min-w-[300px] whitespace-nowrap shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]"
                       >
-                        {activeDetailLevelMeta.colTitle}
+                        Struktur Produk / Item Name
                       </th>
                       <th
                         rowSpan={headerRowSpan}
-                        className="px-2.5 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 bg-[#DDD5B8] dark:bg-slate-800 whitespace-nowrap"
+                        className="px-2.5 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] bg-[#DDD5B8] dark:bg-[#151C2C] whitespace-nowrap"
                       >
                         Role Group
                       </th>
@@ -2001,10 +2378,10 @@ export const ReportGmView: React.FC = () => {
                         <th
                           key={`g1-${grp.key}`}
                           colSpan={10}
-                          className={`px-2.5 py-1.5 text-center font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 whitespace-nowrap ${
+                          className={`px-2.5 py-1.5 text-center font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap ${
                             grp.isTotalGroup
                               ? 'bg-[#CFC49B] dark:bg-indigo-950/80 text-[#4A3E0A] dark:text-indigo-200'
-                              : 'bg-[#E5DEC3] dark:bg-slate-800/95 text-[#5C4E0E] dark:text-slate-100'
+                              : 'bg-[#E5DEC3] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-slate-100'
                           }`}
                         >
                           {grp.groupTitle}
@@ -2012,31 +2389,31 @@ export const ReportGmView: React.FC = () => {
                       ))}
                       <th
                         rowSpan={headerRowSpan}
-                        className="px-3 py-2 text-right font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 bg-[#DDD5B8] dark:bg-slate-800 whitespace-nowrap"
+                        className="px-3 py-2 text-right font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] bg-[#DDD5B8] dark:bg-[#151C2C] whitespace-nowrap"
                       >
                         Budget
                       </th>
                       <th
                         rowSpan={headerRowSpan}
-                        className="px-3 py-2 text-center font-bold border-b border-[#C8BE9B] dark:border-slate-700 bg-[#DDD5B8] dark:bg-slate-800 whitespace-nowrap"
+                        className="px-3 py-2 text-center font-bold border-b border-[#C8BE9B] dark:border-[#263044] bg-[#DDD5B8] dark:bg-[#151C2C] whitespace-nowrap"
                       >
                         Keterangan
                       </th>
                     </tr>
                   )}
 
-                  <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100">
+                  <tr className="bg-[#DDD5B8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-slate-100">
                     {!showPerMonthColumns && (
                       <>
                         <th
                           rowSpan={2}
-                          className="sticky left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 px-3 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 w-px whitespace-nowrap"
+                          className="sticky left-0 z-40 bg-[#DDD5B8] dark:bg-[#151C2C] px-3 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] min-w-[300px] whitespace-nowrap shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]"
                         >
-                          {activeDetailLevelMeta.colTitle}
+                          Struktur Produk / Item Name
                         </th>
                         <th
                           rowSpan={2}
-                          className="px-2.5 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 whitespace-nowrap"
+                          className="px-2.5 py-2 text-left font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] bg-[#DDD5B8] dark:bg-[#151C2C] whitespace-nowrap"
                         >
                           Role Group
                         </th>
@@ -2046,16 +2423,16 @@ export const ReportGmView: React.FC = () => {
                       <React.Fragment key={`g2-${grp.key}`}>
                         <th
                           colSpan={5}
-                          className="px-2 py-1.5 text-center font-semibold text-[#7A6A22] dark:text-slate-300 border-b border-r border-[#D6CEB2] dark:border-slate-700 bg-[#EFE9D5] dark:bg-slate-900/80 whitespace-nowrap"
+                          className="px-2 py-1.5 text-center font-semibold text-[#7A6A22] dark:text-slate-300 border-b border-r border-[#D6CEB2] dark:border-[#263044] bg-[#EFE9D5] dark:bg-[#111827] whitespace-nowrap"
                         >
                           {grp.lyLabel}
                         </th>
                         <th
                           colSpan={5}
-                          className={`px-2 py-1.5 text-center font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 whitespace-nowrap ${
+                          className={`px-2 py-1.5 text-center font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap ${
                             grp.isTotalGroup && showPerMonthColumns
                               ? 'bg-[#D6CCAA] dark:bg-indigo-950/60'
-                              : ''
+                              : 'bg-[#DDD5B8] dark:bg-[#151C2C]'
                           }`}
                         >
                           {grp.tyLabel}
@@ -2066,13 +2443,13 @@ export const ReportGmView: React.FC = () => {
                       <>
                         <th
                           rowSpan={2}
-                          className="px-3 py-2 text-right font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 whitespace-nowrap"
+                          className="px-3 py-2 text-right font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] bg-[#DDD5B8] dark:bg-[#151C2C] whitespace-nowrap"
                         >
                           Budget
                         </th>
                         <th
                           rowSpan={2}
-                          className="px-3 py-2 text-center font-bold border-b border-[#C8BE9B] dark:border-slate-700 whitespace-nowrap"
+                          className="px-3 py-2 text-center font-bold border-b border-[#C8BE9B] dark:border-[#263044] bg-[#DDD5B8] dark:bg-[#151C2C] whitespace-nowrap"
                         >
                           Keterangan
                         </th>
@@ -2080,38 +2457,38 @@ export const ReportGmView: React.FC = () => {
                     )}
                   </tr>
 
-                  <tr className="bg-[#F6F1E1] dark:bg-slate-900 text-[#5C4E0E] dark:text-slate-300 text-[10px] uppercase tracking-wide">
+                  <tr className="bg-[#F6F1E1] dark:bg-[#0F172A] text-[#5C4E0E] dark:text-slate-300 text-[10px] uppercase tracking-wide">
                     {detailColumnGroups.map((grp) => (
                       <React.Fragment key={`g3-${grp.key}`}>
-                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-slate-800 bg-[#FAF7EC] dark:bg-slate-950/60 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] bg-[#FAF7EC] dark:bg-[#0B1021] whitespace-nowrap">
                           Contr.%
                         </th>
-                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-slate-800 bg-[#FAF7EC] dark:bg-slate-950/60 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] bg-[#FAF7EC] dark:bg-[#0B1021] whitespace-nowrap">
                           QTY
                         </th>
-                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-slate-800 bg-[#FAF7EC] dark:bg-slate-950/60 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] bg-[#FAF7EC] dark:bg-[#0B1021] whitespace-nowrap">
                           NS
                         </th>
-                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-slate-800 bg-[#FAF7EC] dark:bg-slate-950/60 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-medium text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] bg-[#FAF7EC] dark:bg-[#0B1021] whitespace-nowrap">
                           GP
                         </th>
-                        <th className="px-2 py-1.5 text-right font-semibold text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#D6CEB2] dark:border-slate-700 bg-[#FAF7EC] dark:bg-slate-950/60 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-semibold text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#D6CEB2] dark:border-[#263044] bg-[#FAF7EC] dark:bg-[#0B1021] whitespace-nowrap">
                           GM%
                         </th>
 
-                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-slate-800 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                           Contr.%
                         </th>
-                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-slate-800 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                           QTY
                         </th>
-                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-slate-800 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                           NS
                         </th>
-                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-slate-800 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-semibold border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
                           GP
                         </th>
-                        <th className="px-2 py-1.5 text-right font-bold border-b border-r border-[#C8BE9B] dark:border-slate-700 whitespace-nowrap">
+                        <th className="px-2 py-1.5 text-right font-bold border-b border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap">
                           GM%
                         </th>
                       </React.Fragment>
@@ -2119,8 +2496,8 @@ export const ReportGmView: React.FC = () => {
                   </tr>
                 </thead>
 
-                <tbody className="divide-y divide-[#EFEAD8] dark:divide-slate-800/80">
-                  {visibleDetailRows.length === 0 ? (
+                <tbody>
+                  {flatDetailTreeRows.length === 0 ? (
                     <tr>
                       <td
                         colSpan={totalTableColSpan}
@@ -2130,147 +2507,212 @@ export const ReportGmView: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    visibleDetailRows.map((row) => (
-                      <tr
-                        key={row.key}
-                        className="bg-white dark:bg-slate-900 hover:bg-[#FDF9EC]/75 dark:hover:bg-slate-800/40 transition-colors"
-                      >
-                        <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 px-3 py-2 border-r border-[#E8E2CC] dark:border-slate-800 w-px whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
-                            <span
-                              className="font-medium text-[#5C4E0E] dark:text-slate-100 max-w-[260px] truncate"
-                              title={row.label}
+                    flatDetailTreeRows.map((fRow) => {
+                      if (fRow.type === 'load-more') {
+                        return (
+                          <tr
+                            key={fRow.key}
+                            className="bg-[#FDF9EC]/80 dark:bg-[#111827] border-b border-[#E8E2CC] dark:border-[#1E293B]"
+                          >
+                            <td
+                              colSpan={totalTableColSpan}
+                              className="px-4 py-2 text-left border-b border-[#E8E2CC] dark:border-[#1E293B]"
+                              style={{ paddingLeft: `${16 + fRow.depth * 16}px` }}
                             >
-                              {row.label}
-                            </span>
-                            {detailLevel === 'item' && row.tag && (
-                              <span className="px-1.5 py-0.2 rounded bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[10px] font-bold text-[#5C4E0E] dark:text-amber-300 shrink-0">
-                                {row.tag}
-                              </span>
-                            )}
-                            {detailLevel === 'item' && row.itemCode && (
-                              <span className="text-[10px] font-mono-num text-[#9C8D4A] dark:text-slate-500 shrink-0">
-                                {row.itemCode}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-
-                        <td className="px-2.5 py-2 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-300 border-r border-[#F2ECD8] dark:border-slate-800 whitespace-nowrap">
-                          {row.groupName}
-                        </td>
-
-                        {detailColumnGroups.map((grp) => {
-                          const cellDual = grp.isTotalGroup
-                            ? row.total
-                            : (grp.monthCode ? row.byMonth?.[grp.monthCode] : undefined) ?? zeroDual;
-                          const gtDual = grp.isTotalGroup
-                            ? detailTable.grandTotal.total
-                            : (grp.monthCode
-                                ? detailTable.grandTotal.byMonth?.[grp.monthCode]
-                                : undefined) ?? zeroDual;
-                          const lyHasData =
-                            Math.abs(cellDual.ly.ns) > 1e-6 || Math.abs(cellDual.ly.qty) > 1e-6;
-                          const tyHasData =
-                            Math.abs(cellDual.ty.ns) > 1e-6 || Math.abs(cellDual.ty.qty) > 1e-6;
-                          const lyContrib = computeContribPct(cellDual.ly.ns, gtDual.ly.ns);
-                          const tyContrib = computeContribPct(cellDual.ty.ns, gtDual.ty.ns);
-                          const tyUnder = tyHasData && cellDual.ty.gmPct + 1e-6 < row.budgetPct;
-                          const totalHighlight =
-                            grp.isTotalGroup && showPerMonthColumns
-                              ? 'bg-[#FDF9EC]/50 dark:bg-indigo-950/15'
-                              : '';
-
-                          return (
-                            <React.Fragment key={`${row.key}-${grp.key}`}>
-                              {/* LY */}
-                              <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/60 dark:bg-slate-950/35 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap">
-                                {formatContribCell(lyContrib, lyHasData)}
-                              </td>
-                              <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/60 dark:bg-slate-950/35 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap">
-                                {formatQtyCell(cellDual.ly.qty)}
-                              </td>
-                              <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/60 dark:bg-slate-950/35 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap">
-                                {formatNsCell(cellDual.ly.ns, unit)}
-                              </td>
-                              <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/60 dark:bg-slate-950/35 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap">
-                                {formatNsCell(cellDual.ly.gp, unit)}
-                              </td>
-                              <td className="px-2 py-2 text-right font-mono-num tabular-nums text-[#5C4E0E] dark:text-slate-300 bg-[#FAF7EC]/60 dark:bg-slate-950/35 border-r border-[#D6CEB2] dark:border-slate-700 whitespace-nowrap">
-                                {formatGmCell(cellDual.ly.gmPct, lyHasData)}
-                              </td>
-
-                              {/* TY */}
-                              <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap ${totalHighlight}`}>
-                                {formatContribCell(tyContrib, tyHasData)}
-                              </td>
-                              <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap ${totalHighlight}`}>
-                                {formatQtyCell(cellDual.ty.qty)}
-                              </td>
-                              <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-slate-900 dark:text-slate-100 border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap ${totalHighlight}`}>
-                                {formatNsCell(cellDual.ty.ns, unit)}
-                              </td>
-                              <td
-                                className={`px-2 py-2 text-right font-mono-num tabular-nums border-r border-[#F2ECD8] dark:border-slate-800/70 whitespace-nowrap ${totalHighlight} ${
-                                  cellDual.ty.gp < 0
-                                    ? 'text-red-600 dark:text-rose-400'
-                                    : 'text-slate-900 dark:text-slate-200'
-                                }`}
+                              <button
+                                type="button"
+                                onClick={() => handleLoadMoreDetailChildren(fRow.parentId!)}
+                                className="text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] hover:underline cursor-pointer"
                               >
-                                {formatNsCell(cellDual.ty.gp, unit)}
-                              </td>
-                              <td
-                                className={`px-2 py-2 text-right font-mono-num tabular-nums font-bold border-r border-[#E8E2CC] dark:border-slate-700 whitespace-nowrap ${totalHighlight} ${
-                                  !tyHasData
-                                    ? 'text-slate-400 dark:text-slate-600'
-                                    : tyUnder
-                                      ? 'text-red-600 dark:text-rose-400'
-                                      : 'text-slate-900 dark:text-emerald-400'
-                                }`}
-                              >
-                                {formatGmCell(cellDual.ty.gmPct, tyHasData)}
-                              </td>
-                            </React.Fragment>
-                          );
-                        })}
+                                + Tampilkan{' '}
+                                {Math.min(DETAIL_ROWS_STEP, fRow.remainingCount ?? 0)} baris
+                                berikutnya ({formatNumber(fRow.remainingCount ?? 0, 0)} tersisa)
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      }
 
-                        <td className="px-3 py-2 text-right font-mono-num tabular-nums font-semibold text-[#5C4E0E] dark:text-slate-200 border-r border-[#E8E2CC] dark:border-slate-800 bg-[#FDF9EC]/40 dark:bg-slate-900/40 whitespace-nowrap">
-                          {formatPercent(row.budgetPct, false, 2)}
-                        </td>
-                        <td className="px-3 py-2 text-center bg-[#FDF9EC]/40 dark:bg-slate-900/40 whitespace-nowrap">
-                          {renderKeteranganBadge(row.keterangan)}
-                        </td>
-                      </tr>
-                    ))
-                  )}
+                      const node = fRow.node!;
+                      const hasChildren = node.children.length > 0;
+                      const isExpanded = detailExpandedIds.has(node.id);
+                      const isItem = node.level === 'item';
+                      const styles = getRowStyleByDepth(node.depth);
+                      const childUnit =
+                        node.level !== 'item'
+                          ? DETAIL_CHILD_UNIT_LABEL[node.level]
+                          : undefined;
 
-                  {detailTable.rows.length > detailVisibleLimit && (
-                    <tr className="bg-[#FDF9EC]/80 dark:bg-slate-900/70">
-                      <td colSpan={totalTableColSpan} className="px-4 py-2.5 text-center">
-                        <button
-                          type="button"
-                          onClick={() => setDetailVisibleLimit((n) => n + DETAIL_ROWS_STEP)}
-                          className="text-xs font-semibold text-[#5C4E0E] dark:text-amber-300 hover:underline"
+                      return (
+                        <tr
+                          key={node.id}
+                          onClick={hasChildren ? () => toggleDetailNode(node.id) : undefined}
+                          className={`group ${styles.trBg} ${
+                            hasChildren ? 'cursor-pointer' : ''
+                          } transition-colors`}
                         >
-                          + Tampilkan{' '}
-                          {Math.min(DETAIL_ROWS_STEP, detailTable.rows.length - detailVisibleLimit)}{' '}
-                          baris berikutnya (
-                          {formatNumber(detailTable.rows.length - detailVisibleLimit, 0)} tersisa)
-                        </button>
-                      </td>
-                    </tr>
+                          {/* Sticky Left Hierarchy Cell */}
+                          <td
+                            className={`sticky left-0 z-20 ${styles.stickyBg} px-3 py-2 border-b border-r border-[#C9BE98] dark:border-[#263044] shadow-[4px_0_8px_-2px_rgba(0,0,0,0.16)] min-w-[300px] whitespace-nowrap transition-colors`}
+                          >
+                            <div
+                              className="inline-flex items-center gap-1.5"
+                              style={{ paddingLeft: `${node.depth * 16}px` }}
+                            >
+                              {hasChildren ? (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleDetailNode(node.id);
+                                  }}
+                                  aria-label={isExpanded ? 'Tutup rincian' : 'Buka rincian'}
+                                  className={`w-4 h-4 rounded inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                                    isExpanded
+                                      ? 'text-[#5C4E0E] dark:text-[#F59E0B]'
+                                      : 'text-[#7A6A22] dark:text-slate-400 group-hover:text-[#5C4E0E] dark:group-hover:text-[#F59E0B]'
+                                  }`}
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="w-4 h-4 inline-flex items-center justify-center shrink-0 text-[10px] text-[#B8AC7E] dark:text-slate-600">
+                                  •
+                                </span>
+                              )}
+
+                              <span
+                                className={`${styles.labelCls} max-w-[260px] truncate`}
+                                title={node.label}
+                              >
+                                {node.label}
+                              </span>
+
+                              {!isItem && childUnit && (
+                                <span className="px-1.5 py-0.2 rounded-md text-[10px] font-mono-num font-medium bg-[#DDD5B8]/60 dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-400 border border-[#C9BE98]/60 dark:border-[#263044] shrink-0">
+                                  {node.children.length} {childUnit}
+                                </span>
+                              )}
+
+                              {isItem && node.tag && (
+                                <span className="px-1.5 py-0.2 rounded bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[10px] font-bold text-[#5C4E0E] dark:text-amber-300 shrink-0">
+                                  {node.tag}
+                                </span>
+                              )}
+                              {isItem && node.itemCode && (
+                                <span className="text-[10px] font-mono-num text-[#9C8D4A] dark:text-slate-500 shrink-0">
+                                  {node.itemCode}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-2.5 py-2 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-300 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                            {node.groupName}
+                          </td>
+
+                          {detailColumnGroups.map((grp) => {
+                            const cellDual = grp.isTotalGroup
+                              ? node.total
+                              : (grp.monthCode ? node.byMonth?.[grp.monthCode] : undefined) ??
+                                zeroDual;
+                            const gtDual = grp.isTotalGroup
+                              ? detailTable.grandTotal.total
+                              : (grp.monthCode
+                                  ? detailTable.grandTotal.byMonth?.[grp.monthCode]
+                                  : undefined) ?? zeroDual;
+                            const lyHasData =
+                              Math.abs(cellDual.ly.ns) > 1e-6 || Math.abs(cellDual.ly.qty) > 1e-6;
+                            const tyHasData =
+                              Math.abs(cellDual.ty.ns) > 1e-6 || Math.abs(cellDual.ty.qty) > 1e-6;
+                            const lyContrib = computeContribPct(cellDual.ly.ns, gtDual.ly.ns);
+                            const tyContrib = computeContribPct(cellDual.ty.ns, gtDual.ty.ns);
+                            const tyUnder = tyHasData && cellDual.ty.gmPct + 1e-6 < node.budgetPct;
+                            const totalHighlight =
+                              grp.isTotalGroup && showPerMonthColumns
+                                ? 'bg-[#FDF9EC]/50 dark:bg-indigo-950/15'
+                                : '';
+                            const parentWeight = node.depth === 0 ? 'font-bold' : node.depth <= 2 ? 'font-semibold' : '';
+
+                            return (
+                              <React.Fragment key={`${node.id}-${grp.key}`}>
+                                {/* LY */}
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/50 dark:bg-slate-950/30 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${parentWeight}`}>
+                                  {formatContribCell(lyContrib, lyHasData)}
+                                </td>
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/50 dark:bg-slate-950/30 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${parentWeight}`}>
+                                  {formatQtyCell(cellDual.ly.qty)}
+                                </td>
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/50 dark:bg-slate-950/30 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${parentWeight}`}>
+                                  {formatNsCell(cellDual.ly.ns, unit)}
+                                </td>
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 bg-[#FAF7EC]/50 dark:bg-slate-950/30 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${parentWeight}`}>
+                                  {formatNsCell(cellDual.ly.gp, unit)}
+                                </td>
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#5C4E0E] dark:text-slate-300 bg-[#FAF7EC]/50 dark:bg-slate-950/30 border-b border-r border-[#D6CEB2] dark:border-[#263044] whitespace-nowrap ${parentWeight}`}>
+                                  {formatGmCell(cellDual.ly.gmPct, lyHasData)}
+                                </td>
+
+                                {/* TY */}
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${totalHighlight} ${parentWeight}`}>
+                                  {formatContribCell(tyContrib, tyHasData)}
+                                </td>
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-slate-700 dark:text-slate-300 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${totalHighlight} ${parentWeight}`}>
+                                  {formatQtyCell(cellDual.ty.qty)}
+                                </td>
+                                <td className={`px-2 py-2 text-right font-mono-num tabular-nums text-slate-900 dark:text-slate-100 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${totalHighlight} ${parentWeight}`}>
+                                  {formatNsCell(cellDual.ty.ns, unit)}
+                                </td>
+                                <td
+                                  className={`px-2 py-2 text-right font-mono-num tabular-nums border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap ${totalHighlight} ${parentWeight} ${
+                                    cellDual.ty.gp < 0
+                                      ? 'text-red-600 dark:text-rose-400'
+                                      : 'text-slate-900 dark:text-slate-200'
+                                  }`}
+                                >
+                                  {formatNsCell(cellDual.ty.gp, unit)}
+                                </td>
+                                <td
+                                  className={`px-2 py-2 text-right font-mono-num tabular-nums font-bold border-b border-r border-[#E8E2CC] dark:border-[#263044] whitespace-nowrap ${totalHighlight} ${
+                                    !tyHasData
+                                      ? 'text-slate-400 dark:text-slate-600'
+                                      : tyUnder
+                                        ? 'text-red-600 dark:text-rose-400'
+                                        : 'text-slate-900 dark:text-emerald-400'
+                                  }`}
+                                >
+                                  {formatGmCell(cellDual.ty.gmPct, tyHasData)}
+                                </td>
+                              </React.Fragment>
+                            );
+                          })}
+
+                          <td className="px-3 py-2 text-right font-mono-num tabular-nums font-semibold text-[#5C4E0E] dark:text-slate-200 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] bg-[#FDF9EC]/30 dark:bg-slate-900/30 whitespace-nowrap">
+                            {formatPercent(node.budgetPct, false, 2)}
+                          </td>
+                          <td className="px-3 py-2 text-center border-b border-[#E8E2CC] dark:border-[#1E293B] bg-[#FDF9EC]/30 dark:bg-slate-900/30 whitespace-nowrap">
+                            {renderKeteranganBadge(node.keterangan)}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
 
-                {/* Sticky Bottom Grand Total Row */}
+                {/* Sticky Bottom Grand Total Row (Always visible even when all parents are collapsed) */}
                 {detailTable.rows.length > 0 && (
-                  <tfoot className="sticky bottom-0 z-20">
-                    <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold border-t-2 border-[#C8BE9B] dark:border-slate-600">
-                      <td className="sticky left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 px-3 py-2.5 text-left border-r border-[#C8BE9B] dark:border-slate-700 w-px whitespace-nowrap">
+                  <tfoot className="sticky bottom-0 z-30">
+                    <tr className="bg-[#DDD5B8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-white font-bold">
+                      <td className="sticky left-0 z-40 bg-[#DDD5B8] dark:bg-[#151C2C] px-3 py-2.5 text-left border-t-2 border-r border-[#C8BE9B] dark:border-[#263044] shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)] whitespace-nowrap">
                         Grand Total
                       </td>
-                      <td className="px-2.5 py-2.5 text-left text-[11px] border-r border-[#C8BE9B]/70 dark:border-slate-700 whitespace-nowrap">
-                        {formatNumber(detailTable.rows.length, 0)} baris
+                      <td className="px-2.5 py-2.5 text-left text-[11px] border-t-2 border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap">
+                        {formatNumber(detailTreeNodes.length, 0)} dept ·{' '}
+                        {formatNumber(detailTable.rows.length, 0)} item
                       </td>
 
                       {detailColumnGroups.map((grp) => {
@@ -2284,46 +2726,46 @@ export const ReportGmView: React.FC = () => {
                         return (
                           <React.Fragment key={`gt-${grp.key}`}>
                             {/* LY */}
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-slate-800/80 border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-[#111827] border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {lyHas ? '100,0%' : '-'}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-slate-800/80 border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-[#111827] border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {formatQtyCell(gtDual.ly.qty)}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-slate-800/80 border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-[#111827] border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {formatNsCell(gtDual.ly.ns, unit)}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-slate-800/80 border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-[#111827] border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {formatNsCell(gtDual.ly.gp, unit)}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-slate-800/80 border-r border-[#C8BE9B] dark:border-slate-600 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums bg-[#E6DFC5] dark:bg-[#111827] border-t-2 border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap">
                               {formatGmCell(gtDual.ly.gmPct, lyHas)}
                             </td>
 
                             {/* TY */}
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {tyHas ? '100,0%' : '-'}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {formatQtyCell(gtDual.ty.qty)}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {formatNsCell(gtDual.ty.ns, unit)}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-r border-[#C8BE9B]/60 dark:border-slate-700 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#C8BE9B]/60 dark:border-[#263044] whitespace-nowrap">
                               {formatNsCell(gtDual.ty.gp, unit)}
                             </td>
-                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-r border-[#C8BE9B] dark:border-slate-600 whitespace-nowrap">
+                            <td className="px-2 py-2.5 text-right font-mono-num tabular-nums border-t-2 border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap">
                               {formatGmCell(gtDual.ty.gmPct, tyHas)}
                             </td>
                           </React.Fragment>
                         );
                       })}
 
-                      <td className="px-3 py-2.5 text-right font-mono-num tabular-nums bg-[#D2C8A5] dark:bg-slate-700 border-r border-[#C8BE9B] dark:border-slate-600 whitespace-nowrap">
+                      <td className="px-3 py-2.5 text-right font-mono-num tabular-nums bg-[#D2C8A5] dark:bg-[#1E293B] border-t-2 border-r border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap">
                         {formatPercent(detailTable.grandTotal.budgetPct, false, 2)}
                       </td>
-                      <td className="px-3 py-2.5 text-center bg-[#D2C8A5] dark:bg-slate-700 whitespace-nowrap">
+                      <td className="px-3 py-2.5 text-center bg-[#D2C8A5] dark:bg-[#1E293B] border-t-2 border-[#C8BE9B] dark:border-[#263044] whitespace-nowrap">
                         {renderKeteranganBadge(detailTable.grandTotal.keterangan)}
                       </td>
                     </tr>

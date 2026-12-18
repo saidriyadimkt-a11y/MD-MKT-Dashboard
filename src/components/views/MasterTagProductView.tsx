@@ -3,6 +3,7 @@ import {
   Check,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   Search,
   Tags,
@@ -11,6 +12,19 @@ import {
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  ExcelHeaderFilter,
+  ExcelSortState,
+  FREEZE_TD_LEFT,
+  FREEZE_TD_LEFT_EDGE,
+  FREEZE_TD_RIGHT,
+  FREEZE_TH_BASE,
+  FREEZE_TH_CORNER_LEFT,
+  FREEZE_TH_CORNER_RIGHT,
+  FreezeTableContainer,
+  buildColumnFilterOptions,
+  matchColumnFilterValue,
+} from '../common/ExcelHeaderFilter';
 import {
   DC_FLAG_LEGEND,
   GroupGmBudgetMap,
@@ -69,6 +83,8 @@ export const MasterTagProductView: React.FC = () => {
   const [editingBudgets, setEditingBudgets] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [tagColFilters, setTagColFilters] = useState<Record<string, string[]>>({});
+  const [tagSort, setTagSort] = useState<ExcelSortState>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<TagProductRule | null>(null);
@@ -120,7 +136,7 @@ export const MasterTagProductView: React.FC = () => {
     });
   }, [activeRules, productCountByTag, groupBudgets]);
 
-  const filteredRules = useMemo(() => {
+  const baseSearchedRules = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return activeRules;
     return activeRules.filter((r) => {
@@ -133,6 +149,69 @@ export const MasterTagProductView: React.FC = () => {
       );
     });
   }, [activeRules, searchQuery]);
+
+  const filteredRules = useMemo(() => {
+    const rows = baseSearchedRules.filter((r) => {
+      const effRole = resolveRoleCategoryGroup(r.tag, activeRules) || '';
+      if (!matchColumnFilterValue(r.tag, tagColFilters.tag)) return false;
+      if (!matchColumnFilterValue(r.description, tagColFilters.description)) return false;
+      if (!matchColumnFilterValue(r.keterangan, tagColFilters.keterangan)) return false;
+      if (!matchColumnFilterValue(effRole, tagColFilters.roleGroup)) return false;
+      for (const f of TOKO_FLAG_LEGEND) {
+        const colKey = `toko_${f.key}`;
+        if (!matchColumnFilterValue(r.toko[f.key] ? 'Aktif' : 'Nonaktif', tagColFilters[colKey])) {
+          return false;
+        }
+      }
+      for (const f of DC_FLAG_LEGEND) {
+        const colKey = `dc_${f.key}`;
+        if (!matchColumnFilterValue(r.dc[f.key] ? 'Aktif' : 'Nonaktif', tagColFilters[colKey])) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    if (!tagSort) return rows;
+    const mult = tagSort.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      if (tagSort.col === 'tag') return a.tag.localeCompare(b.tag, 'id') * mult;
+      if (tagSort.col === 'description') {
+        return a.description.localeCompare(b.description, 'id') * mult;
+      }
+      if (tagSort.col === 'keterangan') {
+        return a.keterangan.localeCompare(b.keterangan, 'id') * mult;
+      }
+      if (tagSort.col === 'roleGroup') {
+        const ra = resolveRoleCategoryGroup(a.tag, activeRules) || '';
+        const rb = resolveRoleCategoryGroup(b.tag, activeRules) || '';
+        return ra.localeCompare(rb, 'id') * mult;
+      }
+      if (tagSort.col.startsWith('toko_')) {
+        const fk = tagSort.col.replace('toko_', '') as keyof TagProductRule['toko'];
+        return ((a.toko[fk] ? 1 : 0) - (b.toko[fk] ? 1 : 0)) * mult;
+      }
+      if (tagSort.col.startsWith('dc_')) {
+        const fk = tagSort.col.replace('dc_', '') as keyof TagProductRule['dc'];
+        return ((a.dc[fk] ? 1 : 0) - (b.dc[fk] ? 1 : 0)) * mult;
+      }
+      return 0;
+    });
+  }, [baseSearchedRules, activeRules, tagColFilters, tagSort]);
+
+  const hasActiveTagFilters = useMemo(
+    () => Object.values(tagColFilters).some((v) => v && v.length > 0) || tagSort !== null,
+    [tagColFilters, tagSort]
+  );
+
+  const setTagColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setTagColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+  };
 
   const handleStartEditMatrix = () => {
     if (!canEditMaster) return;
@@ -429,11 +508,29 @@ export const MasterTagProductView: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white transition-colors whitespace-nowrap"
+              onClick={() => {
+                setSearchQuery('');
+                setTagColFilters({});
+                setTagSort(null);
+              }}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               Semua ({activeRules.length})
             </button>
+
+            {hasActiveTagFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTagColFilters({});
+                  setTagSort(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Filter</span>
+              </button>
+            )}
 
             {canEditMaster &&
               (isEditingMatrix ? (
@@ -478,259 +575,348 @@ export const MasterTagProductView: React.FC = () => {
           </div>
         </div>
 
-        {/* Checklist Matrix Table (Frozen Header & First Column) */}
-        <div className="overflow-auto max-h-[68vh] relative">
-          <table className="w-full text-left border-separate border-spacing-0 text-xs">
-            <thead className="sticky top-0 z-20">
-              <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100">
-                <th
-                  rowSpan={2}
-                  className="sticky left-0 z-30 py-2.5 px-2.5 text-center font-bold bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#CFC49E] dark:border-slate-700 w-10 min-w-[42px]"
-                >
-                  NO
-                </th>
-                <th
-                  rowSpan={2}
-                  className="py-2.5 px-2.5 text-center font-bold bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#CFC49E]/70 dark:border-slate-700 w-12"
-                >
-                  TAG
-                </th>
-                <th
-                  rowSpan={2}
-                  className="py-2.5 px-3 font-bold bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#CFC49E]/70 dark:border-slate-700 min-w-[165px]"
-                >
-                  DESCRIPTION
-                </th>
-                <th
-                  rowSpan={2}
-                  className="py-2.5 px-3 font-bold bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#CFC49E]/70 dark:border-slate-700 min-w-[240px]"
-                >
-                  KETERANGAN
-                </th>
-                <th
-                  rowSpan={2}
-                  className="py-2.5 px-2.5 font-bold bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#CFC49E]/70 dark:border-slate-700 min-w-[155px]"
-                >
-                  ROLE GROUP
-                </th>
-                <th
-                  colSpan={4}
-                  className="py-1.5 px-2 text-center font-bold bg-[#DDD5B8] dark:bg-slate-800 border-r border-b border-[#CFC49E]/70 dark:border-slate-700"
-                >
-                  TOKO / GROSIR
-                </th>
-                <th
-                  colSpan={4}
-                  className="py-1.5 px-2 text-center font-bold bg-[#DDD5B8] dark:bg-slate-800 border-r border-b border-[#CFC49E]/70 dark:border-slate-700"
-                >
-                  DC
-                </th>
-                {canEditMaster && isEditingMatrix && (
+        {/* Checklist Matrix Table (Freeze Panes + Header Excel Filter/Sort) */}
+        <div className="p-3">
+          <FreezeTableContainer maxHeightClass="max-h-[68vh]">
+            <table className="w-full text-left border-separate border-spacing-0 text-xs min-w-[1160px]">
+              <thead>
+                <tr>
                   <th
                     rowSpan={2}
-                    className="py-2.5 px-2.5 text-center font-bold bg-[#DDD5B8] dark:bg-slate-800 border-b border-[#CFC49E] dark:border-slate-700 w-20"
+                    className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[44px] min-w-[44px] max-w-[44px] py-2.5 px-2 text-center font-bold`}
                   >
-                    AKSI
+                    NO
                   </th>
-                )}
-              </tr>
-              <tr className="bg-[#E6DFC7] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200">
-                {TOKO_FLAG_LEGEND.map((f) => (
                   <th
-                    key={`th-toko-${f.key}`}
-                    title={`Toko: ${f.label}`}
-                    className="py-1.5 px-2 text-center font-mono-num font-bold bg-[#E6DFC7] dark:bg-slate-800 border-b border-r border-[#CFC49E]/70 dark:border-slate-700 w-9"
+                    rowSpan={2}
+                    className={`${FREEZE_TH_CORNER_LEFT} left-[44px] w-[76px] min-w-[76px] max-w-[76px] py-2.5 px-2 font-bold`}
                   >
-                    {f.code}
+                    <ExcelHeaderFilter
+                      label="TAG"
+                      colKey="tag"
+                      align="center"
+                      getOptions={() => buildColumnFilterOptions(baseSearchedRules, (r) => r.tag)}
+                      selectedValues={tagColFilters.tag ?? []}
+                      onApplyFilter={(vals, isAll) => setTagColFilter('tag', vals, isAll)}
+                      sortState={tagSort}
+                      onSortChange={setTagSort}
+                      searchPlaceholder="Cari tag..."
+                    />
                   </th>
-                ))}
-                {DC_FLAG_LEGEND.map((f) => (
                   <th
-                    key={`th-dc-${f.key}`}
-                    title={`DC: ${f.label}`}
-                    className="py-1.5 px-2 text-center font-mono-num font-bold bg-[#E6DFC7] dark:bg-slate-800 border-b border-r border-[#CFC49E]/70 dark:border-slate-700 w-9"
+                    rowSpan={2}
+                    className={`${FREEZE_TH_CORNER_LEFT} left-[120px] w-[190px] min-w-[190px] max-w-[190px] py-2.5 px-3 font-bold shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
                   >
-                    {f.code}
+                    <ExcelHeaderFilter
+                      label="DESCRIPTION"
+                      colKey="description"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseSearchedRules, (r) => r.description)
+                      }
+                      selectedValues={tagColFilters.description ?? []}
+                      onApplyFilter={(vals, isAll) => setTagColFilter('description', vals, isAll)}
+                      sortState={tagSort}
+                      onSortChange={setTagSort}
+                      searchPlaceholder="Cari deskripsi..."
+                    />
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {filteredRules.map((rule, idx) => {
-                const roleGrp = resolveRoleCategoryGroup(rule.tag, activeRules);
-                const rowBg =
-                  rule.highlightType === 'primary'
-                    ? 'bg-[#FDF6D3]/70 dark:bg-amber-950/20'
-                    : rule.highlightType === 'grosir'
-                      ? 'bg-[#F8ECD0]/70 dark:bg-orange-950/15'
-                      : 'bg-white dark:bg-slate-900';
-                const stickyFirstColBg =
-                  rule.highlightType === 'primary'
-                    ? 'bg-[#FDF7DC] dark:bg-[#1f1912] group-hover:bg-[#F3EBC8] dark:group-hover:bg-slate-800'
-                    : rule.highlightType === 'grosir'
-                      ? 'bg-[#FAF1DB] dark:bg-[#1f1713] group-hover:bg-[#EFE4C7] dark:group-hover:bg-slate-800'
-                      : 'bg-white dark:bg-slate-900 group-hover:bg-[#F6F2E4] dark:group-hover:bg-slate-800';
-                return (
-                  <tr
-                    key={rule.id}
-                    className={`group ${rowBg} hover:bg-[#DDD5B8]/25 dark:hover:bg-slate-800/60 transition-colors`}
+                  <th
+                    rowSpan={2}
+                    className={`${FREEZE_TH_BASE} py-2.5 px-3 font-bold min-w-[240px]`}
                   >
-                    <td
-                      className={`sticky left-0 z-10 py-2 px-2.5 text-center font-mono-num text-[#7A6A22] dark:text-slate-400 border-b border-r border-[#E8E2CC] dark:border-slate-800 transition-colors ${stickyFirstColBg}`}
+                    <ExcelHeaderFilter
+                      label="KETERANGAN"
+                      colKey="keterangan"
+                      getOptions={() =>
+                        buildColumnFilterOptions(baseSearchedRules, (r) => r.keterangan)
+                      }
+                      selectedValues={tagColFilters.keterangan ?? []}
+                      onApplyFilter={(vals, isAll) => setTagColFilter('keterangan', vals, isAll)}
+                      sortState={tagSort}
+                      onSortChange={setTagSort}
+                      searchPlaceholder="Cari keterangan..."
+                    />
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className={`${FREEZE_TH_BASE} py-2.5 px-2.5 font-bold min-w-[165px]`}
+                  >
+                    <ExcelHeaderFilter
+                      label="ROLE GROUP"
+                      colKey="roleGroup"
+                      getOptions={() =>
+                        buildColumnFilterOptions(
+                          baseSearchedRules,
+                          (r) => resolveRoleCategoryGroup(r.tag, activeRules) || ''
+                        )
+                      }
+                      selectedValues={tagColFilters.roleGroup ?? []}
+                      onApplyFilter={(vals, isAll) => setTagColFilter('roleGroup', vals, isAll)}
+                      sortState={tagSort}
+                      onSortChange={setTagSort}
+                      searchPlaceholder="Cari role group..."
+                    />
+                  </th>
+                  <th
+                    colSpan={4}
+                    className={`${FREEZE_TH_BASE} py-1.5 px-2 text-center font-bold`}
+                  >
+                    TOKO / GROSIR
+                  </th>
+                  <th
+                    colSpan={4}
+                    className={`${FREEZE_TH_BASE} py-1.5 px-2 text-center font-bold`}
+                  >
+                    DC
+                  </th>
+                  {canEditMaster && isEditingMatrix && (
+                    <th
+                      rowSpan={2}
+                      className={`${FREEZE_TH_CORNER_RIGHT} w-[80px] min-w-[80px] py-2.5 px-2.5 text-center font-bold`}
                     >
-                      {idx + 1}
-                    </td>
-                    <td className="py-2 px-2.5 text-center font-mono-num font-bold text-[#5C4E0E] dark:text-amber-300 border-b border-r border-[#E8E2CC]/70 dark:border-slate-800">
-                      {rule.tag}
-                    </td>
-                    <td className="py-2 px-3 font-semibold text-[#3E3407] dark:text-slate-100 border-b border-r border-[#E8E2CC]/70 dark:border-slate-800 whitespace-nowrap">
-                      {rule.description}
-                    </td>
-                    <td className="py-2 px-3 text-[#5C4E0E]/90 dark:text-slate-300 border-b border-r border-[#E8E2CC]/70 dark:border-slate-800">
-                      {rule.keterangan}
-                    </td>
-                    <td className="py-1.5 px-2 border-b border-r border-[#E8E2CC]/70 dark:border-slate-800 whitespace-nowrap">
-                      {isEditingMatrix && canEditMaster ? (
-                        <select
-                          value={roleGrp}
-                          onChange={(e) =>
-                            handleChangeInlineRoleGroup(
-                              rule.id,
-                              e.target.value as RoleCategoryGroup
+                      AKSI
+                    </th>
+                  )}
+                </tr>
+                <tr>
+                  {TOKO_FLAG_LEGEND.map((f) => {
+                    const colKey = `toko_${f.key}`;
+                    return (
+                      <th
+                        key={`th-toko-${f.key}`}
+                        title={`Toko: ${f.label}`}
+                        className="sticky top-[31px] z-30 py-1.5 px-1.5 text-center font-mono-num font-bold bg-[#E6DFC7] dark:bg-[#1A2438] text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98] dark:border-[#263044] min-w-[54px]"
+                      >
+                        <ExcelHeaderFilter
+                          label={f.code}
+                          colKey={colKey}
+                          align="center"
+                          getOptions={() =>
+                            buildColumnFilterOptions(baseSearchedRules, (r) =>
+                              r.toko[f.key] ? 'Aktif' : 'Nonaktif'
                             )
                           }
-                          aria-label={`Role Group untuk tag ${rule.tag}`}
-                          className="w-full px-2 py-1 text-[11px] font-semibold rounded-lg border border-[#CFC49E] dark:border-slate-600 bg-white dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/40"
-                        >
-                          <option value="">- (Tanpa Group)</option>
-                          {ROLE_CATEGORY_GROUPS.map((g) => (
-                            <option key={g} value={g}>
-                              {g}
-                            </option>
-                          ))}
-                        </select>
-                      ) : roleGrp ? (
-                        <span className="font-semibold text-[11px] text-[#5C4E0E] dark:text-indigo-300">
-                          {roleGrp}
-                        </span>
-                      ) : (
-                        <span className="text-[11px] text-slate-400 dark:text-slate-500">-</span>
-                      )}
-                    </td>
-
-                    {/* TOKO / GROSIR: O, P, J, R */}
-                    {TOKO_FLAG_LEGEND.map((f) => {
-                      const checked = rule.toko[f.key];
-                      return (
-                        <td
-                          key={`${rule.id}-toko-${f.key}`}
-                          className={`p-1 text-center border-b border-r border-[#E8E2CC]/70 dark:border-slate-800 ${
-                            checked ? 'bg-rose-100/80 dark:bg-rose-950/45' : ''
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            disabled={!canEditMaster || !isEditingMatrix}
-                            onClick={() => handleToggleFlag(rule.id, 'toko', f.key)}
-                            title={
-                              isEditingMatrix
-                                ? `Klik untuk ubah Toko ${f.code} (${f.label})`
-                                : `Toko ${f.code} (${f.label}): ${checked ? 'Aktif' : 'Nonaktif'}`
-                            }
-                            aria-label={`Toko ${f.code} untuk tag ${rule.tag}`}
-                            className={`w-7 h-7 mx-auto rounded-md flex items-center justify-center transition-colors ${
-                              checked
-                                ? 'text-rose-700 dark:text-rose-300 font-bold'
-                                : isEditingMatrix
-                                  ? 'text-slate-300 dark:text-slate-600 hover:text-[#5C4E0E] dark:hover:text-slate-300'
-                                  : 'text-transparent'
-                            } ${
-                              canEditMaster && isEditingMatrix
-                                ? 'cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 ring-1 ring-inset ring-transparent hover:ring-[#CFC49E]'
-                                : 'cursor-default'
-                            }`}
-                          >
-                            {checked ? <Check className="w-4 h-4 stroke-[2.5]" /> : isEditingMatrix ? '·' : ''}
-                          </button>
-                        </td>
-                      );
-                    })}
-
-                    {/* DC: O, P, T, R */}
-                    {DC_FLAG_LEGEND.map((f) => {
-                      const checked = rule.dc[f.key];
-                      return (
-                        <td
-                          key={`${rule.id}-dc-${f.key}`}
-                          className={`p-1 text-center border-b border-r border-[#E8E2CC]/70 dark:border-slate-800 ${
-                            checked ? 'bg-rose-100/80 dark:bg-rose-950/45' : ''
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            disabled={!canEditMaster || !isEditingMatrix}
-                            onClick={() => handleToggleFlag(rule.id, 'dc', f.key)}
-                            title={
-                              isEditingMatrix
-                                ? `Klik untuk ubah DC ${f.code} (${f.label})`
-                                : `DC ${f.code} (${f.label}): ${checked ? 'Aktif' : 'Nonaktif'}`
-                            }
-                            aria-label={`DC ${f.code} untuk tag ${rule.tag}`}
-                            className={`w-7 h-7 mx-auto rounded-md flex items-center justify-center transition-colors ${
-                              checked
-                                ? 'text-rose-700 dark:text-rose-300 font-bold'
-                                : isEditingMatrix
-                                  ? 'text-slate-300 dark:text-slate-600 hover:text-[#5C4E0E] dark:hover:text-slate-300'
-                                  : 'text-transparent'
-                            } ${
-                              canEditMaster && isEditingMatrix
-                                ? 'cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 ring-1 ring-inset ring-transparent hover:ring-[#CFC49E]'
-                                : 'cursor-default'
-                            }`}
-                          >
-                            {checked ? <Check className="w-4 h-4 stroke-[2.5]" /> : isEditingMatrix ? '·' : ''}
-                          </button>
-                        </td>
-                      );
-                    })}
-
-                    {canEditMaster && isEditingMatrix && (
-                      <td className="py-1.5 px-2 text-center whitespace-nowrap border-b border-[#E8E2CC]/70 dark:border-slate-800">
-                        <div className="inline-flex items-center gap-0.5">
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(rule)}
-                            className="p-1.5 rounded-lg text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-indigo-400 hover:bg-[#DDD5B8]/50 dark:hover:bg-slate-800"
-                            title="Edit Detail Tag"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRule(rule)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40"
-                            title="Hapus Tag"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-              {filteredRules.length === 0 && (
-                <tr>
-                  <td
-                    colSpan={canEditMaster && isEditingMatrix ? 14 : 13}
-                    className="py-10 text-center text-xs text-[#7A6A22] dark:text-slate-400 border-b border-[#E8E2CC]/70 dark:border-slate-800"
-                  >
-                    Tidak ada Tag Produk yang cocok dengan filter pencarian.
-                  </td>
+                          selectedValues={tagColFilters[colKey] ?? []}
+                          onApplyFilter={(vals, isAll) => setTagColFilter(colKey, vals, isAll)}
+                          sortState={tagSort}
+                          onSortChange={setTagSort}
+                          searchPlaceholder={`Filter Toko ${f.code}...`}
+                        />
+                      </th>
+                    );
+                  })}
+                  {DC_FLAG_LEGEND.map((f) => {
+                    const colKey = `dc_${f.key}`;
+                    return (
+                      <th
+                        key={`th-dc-${f.key}`}
+                        title={`DC: ${f.label}`}
+                        className="sticky top-[31px] z-30 py-1.5 px-1.5 text-center font-mono-num font-bold bg-[#E6DFC7] dark:bg-[#1A2438] text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98] dark:border-[#263044] min-w-[54px]"
+                      >
+                        <ExcelHeaderFilter
+                          label={f.code}
+                          colKey={colKey}
+                          align="center"
+                          getOptions={() =>
+                            buildColumnFilterOptions(baseSearchedRules, (r) =>
+                              r.dc[f.key] ? 'Aktif' : 'Nonaktif'
+                            )
+                          }
+                          selectedValues={tagColFilters[colKey] ?? []}
+                          onApplyFilter={(vals, isAll) => setTagColFilter(colKey, vals, isAll)}
+                          sortState={tagSort}
+                          onSortChange={setTagSort}
+                          searchPlaceholder={`Filter DC ${f.code}...`}
+                        />
+                      </th>
+                    );
+                  })}
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {filteredRules.map((rule, idx) => {
+                  const roleGrp = resolveRoleCategoryGroup(rule.tag, activeRules);
+                  const rowBg =
+                    rule.highlightType === 'primary'
+                      ? 'bg-[#FDF6D3] dark:bg-[#1E1A11]'
+                      : rule.highlightType === 'grosir'
+                        ? 'bg-[#F8ECD0] dark:bg-[#1D1611]'
+                        : 'bg-white dark:bg-[#0B1021]';
+                  const stickyCellBg =
+                    rule.highlightType === 'primary'
+                      ? 'bg-[#FDF7DC] dark:bg-[#1E1A11] group-hover:bg-[#F3EBC8] dark:group-hover:bg-[#262015]'
+                      : rule.highlightType === 'grosir'
+                        ? 'bg-[#FAF1DB] dark:bg-[#1D1611] group-hover:bg-[#EFE4C7] dark:group-hover:bg-[#261D15]'
+                        : 'bg-white dark:bg-[#0F172A] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C]';
+                  return (
+                    <tr
+                      key={rule.id}
+                      className={`group ${rowBg} hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors`}
+                    >
+                      <td
+                        className={`${FREEZE_TD_LEFT} left-0 w-[44px] min-w-[44px] max-w-[44px] py-2 px-2 text-center font-mono-num text-[#7A6A22] dark:text-slate-400 transition-colors ${stickyCellBg}`}
+                      >
+                        {idx + 1}
+                      </td>
+                      <td
+                        className={`${FREEZE_TD_LEFT} left-[44px] w-[76px] min-w-[76px] max-w-[76px] py-2 px-2 text-center font-mono-num font-bold text-[#5C4E0E] dark:text-[#F59E0B] transition-colors ${stickyCellBg}`}
+                      >
+                        {rule.tag}
+                      </td>
+                      <td
+                        className={`${FREEZE_TD_LEFT_EDGE} left-[120px] w-[190px] min-w-[190px] max-w-[190px] py-2 px-3 font-semibold text-[#3E3407] dark:text-slate-100 whitespace-nowrap truncate transition-colors ${stickyCellBg}`}
+                        title={rule.description}
+                      >
+                        {rule.description}
+                      </td>
+                      <td className="py-2 px-3 text-[#5C4E0E]/90 dark:text-slate-300 border-b border-r border-[#E8E2CC] dark:border-[#1E293B]">
+                        {rule.keterangan}
+                      </td>
+                      <td className="py-1.5 px-2 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                        {isEditingMatrix && canEditMaster ? (
+                          <select
+                            value={roleGrp}
+                            onChange={(e) =>
+                              handleChangeInlineRoleGroup(
+                                rule.id,
+                                e.target.value as RoleCategoryGroup
+                              )
+                            }
+                            aria-label={`Role Group untuk tag ${rule.tag}`}
+                            className="w-full px-2 py-1 text-[11px] font-semibold rounded-lg border border-[#CFC49E] dark:border-slate-600 bg-white dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/40"
+                          >
+                            <option value="">- (Tanpa Group)</option>
+                            {ROLE_CATEGORY_GROUPS.map((g) => (
+                              <option key={g} value={g}>
+                                {g}
+                              </option>
+                            ))}
+                          </select>
+                        ) : roleGrp ? (
+                          <span className="font-semibold text-[11px] text-[#5C4E0E] dark:text-indigo-300">
+                            {roleGrp}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400 dark:text-slate-500">-</span>
+                        )}
+                      </td>
+
+                      {/* TOKO / GROSIR: O, P, J, R */}
+                      {TOKO_FLAG_LEGEND.map((f) => {
+                        const checked = rule.toko[f.key];
+                        return (
+                          <td
+                            key={`${rule.id}-toko-${f.key}`}
+                            className={`p-1 text-center border-b border-r border-[#E8E2CC] dark:border-[#1E293B] ${
+                              checked ? 'bg-rose-100/80 dark:bg-rose-950/45' : ''
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={!canEditMaster || !isEditingMatrix}
+                              onClick={() => handleToggleFlag(rule.id, 'toko', f.key)}
+                              title={
+                                isEditingMatrix
+                                  ? `Klik untuk ubah Toko ${f.code} (${f.label})`
+                                  : `Toko ${f.code} (${f.label}): ${checked ? 'Aktif' : 'Nonaktif'}`
+                              }
+                              aria-label={`Toko ${f.code} untuk tag ${rule.tag}`}
+                              className={`w-7 h-7 mx-auto rounded-md flex items-center justify-center transition-colors ${
+                                checked
+                                  ? 'text-rose-700 dark:text-rose-300 font-bold'
+                                  : isEditingMatrix
+                                    ? 'text-slate-300 dark:text-slate-600 hover:text-[#5C4E0E] dark:hover:text-slate-300'
+                                    : 'text-transparent'
+                              } ${
+                                canEditMaster && isEditingMatrix
+                                  ? 'cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 ring-1 ring-inset ring-transparent hover:ring-[#CFC49E]'
+                                  : 'cursor-default'
+                              }`}
+                            >
+                              {checked ? <Check className="w-4 h-4 stroke-[2.5]" /> : isEditingMatrix ? '·' : ''}
+                            </button>
+                          </td>
+                        );
+                      })}
+
+                      {/* DC: O, P, T, R */}
+                      {DC_FLAG_LEGEND.map((f) => {
+                        const checked = rule.dc[f.key];
+                        return (
+                          <td
+                            key={`${rule.id}-dc-${f.key}`}
+                            className={`p-1 text-center border-b border-r border-[#E8E2CC] dark:border-[#1E293B] ${
+                              checked ? 'bg-rose-100/80 dark:bg-rose-950/45' : ''
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              disabled={!canEditMaster || !isEditingMatrix}
+                              onClick={() => handleToggleFlag(rule.id, 'dc', f.key)}
+                              title={
+                                isEditingMatrix
+                                  ? `Klik untuk ubah DC ${f.code} (${f.label})`
+                                  : `DC ${f.code} (${f.label}): ${checked ? 'Aktif' : 'Nonaktif'}`
+                              }
+                              aria-label={`DC ${f.code} untuk tag ${rule.tag}`}
+                              className={`w-7 h-7 mx-auto rounded-md flex items-center justify-center transition-colors ${
+                                checked
+                                  ? 'text-rose-700 dark:text-rose-300 font-bold'
+                                  : isEditingMatrix
+                                    ? 'text-slate-300 dark:text-slate-600 hover:text-[#5C4E0E] dark:hover:text-slate-300'
+                                    : 'text-transparent'
+                              } ${
+                                canEditMaster && isEditingMatrix
+                                  ? 'cursor-pointer hover:bg-black/5 dark:hover:bg-white/10 ring-1 ring-inset ring-transparent hover:ring-[#CFC49E]'
+                                  : 'cursor-default'
+                              }`}
+                            >
+                              {checked ? <Check className="w-4 h-4 stroke-[2.5]" /> : isEditingMatrix ? '·' : ''}
+                            </button>
+                          </td>
+                        );
+                      })}
+
+                      {canEditMaster && isEditingMatrix && (
+                        <td
+                          className={`${FREEZE_TD_RIGHT} w-[80px] min-w-[80px] py-1.5 px-2 text-center whitespace-nowrap ${stickyCellBg}`}
+                        >
+                          <div className="inline-flex items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(rule)}
+                              className="p-1.5 rounded-lg text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-indigo-400 hover:bg-[#DDD5B8]/50 dark:hover:bg-slate-800 cursor-pointer"
+                              title="Edit Detail Tag"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRule(rule)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                              title="Hapus Tag"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {filteredRules.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={canEditMaster && isEditingMatrix ? 14 : 13}
+                      className="py-10 text-center text-xs text-[#7A6A22] dark:text-slate-400 border-b border-[#E8E2CC]/70 dark:border-slate-800"
+                    >
+                      Tidak ada Tag Produk yang cocok dengan filter pencarian.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </FreezeTableContainer>
         </div>
       </div>
 

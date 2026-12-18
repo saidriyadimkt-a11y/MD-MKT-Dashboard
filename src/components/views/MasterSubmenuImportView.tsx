@@ -1,11 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   CheckCircle2,
   ChevronDown,
   DollarSign,
   Download,
   Filter,
   Headphones,
+  RotateCcw,
   Search,
   Share2,
   Tags,
@@ -41,6 +44,16 @@ import {
 import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
 import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
+import {
+  ExcelHeaderFilter,
+  ExcelSortState,
+  FREEZE_TD_LEFT_EDGE,
+  FREEZE_TH_BASE,
+  FREEZE_TH_CORNER_LEFT,
+  FreezeTableContainer,
+  buildColumnFilterOptions,
+  matchColumnFilterValue,
+} from '../common/ExcelHeaderFilter';
 import { normalizeItemCodeExact, normalizeItemCodeLoose } from '../../utils/gmMetrics';
 import {
   MASTER_WHOLESALE_PRICE_UPDATED_EVENT,
@@ -262,6 +275,20 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     dataStatus: null,
     item: null,
   });
+  const [hargaSort, setHargaSort] = useState<{ col: string; dir: 'asc' | 'desc' } | null>(null);
+  const [hargaDateFilters, setHargaDateFilters] = useState<Record<string, string[]>>({});
+  const [openHargaColHeader, setOpenHargaColHeader] = useState<{
+    col: string;
+    top: number;
+    left: number;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
+  const hargaColHeaderPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setHargaDateFilters({});
+    setOpenHargaColHeader(null);
+  }, [selectedYear, selectedMonth, priceMetricFilter]);
 
   // Preview states
   const [hargaPreview, setHargaPreview] = useState<{
@@ -909,6 +936,11 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     return set;
   }, [kind, products, selectedYear, selectedMonth, priceMetricFilter, masterWholesaleLookup]);
 
+  const hasActiveDateFilters = useMemo(
+    () => Object.values(hargaDateFilters).some((v) => v.length > 0),
+    [hargaDateFilters]
+  );
+
   const hasActiveHargaFilter =
     hargaFilters.dept.length > 0 ||
     hargaFilters.subdept.length > 0 ||
@@ -916,7 +948,41 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     hargaFilters.subcategory.length > 0 ||
     hargaFilters.tag.length > 0 ||
     hargaFilters.dataStatus.length > 0 ||
-    hargaFilters.item.length > 0;
+    hargaFilters.item.length > 0 ||
+    hasActiveDateFilters ||
+    hargaSort !== null;
+
+  const getProductMetricValForDate = React.useCallback(
+    (p: (typeof products)[number], dateISO: string, isFirstDay: boolean): number => {
+      if (priceMetricFilter === 'grosir') {
+        const wholesaleEntry =
+          masterWholesaleLookup.get(normalizeItemCodeExact(p.itemCode)) ??
+          masterWholesaleLookup.get(normalizeItemCodeExact(p.sku)) ??
+          masterWholesaleLookup.get(normalizeItemCodeLoose(p.itemCode));
+        const dailyMap = wholesaleEntry?.dailyWholesalePriceByDate;
+        if (dailyMap && dailyMap[dateISO] !== undefined) return dailyMap[dateISO];
+        if (!dailyMap && isFirstDay && wholesaleEntry && wholesaleEntry.wholesalePrice > 0) {
+          return wholesaleEntry.wholesalePrice;
+        }
+        return 0;
+      }
+      const dailyMap = priceMetricFilter === 'hpp' ? p.dailyCostByDate : p.dailySellPriceByDate;
+      return dailyMap?.[dateISO] ?? 0;
+    },
+    [priceMetricFilter, masterWholesaleLookup]
+  );
+
+  const openHargaColHeaderPopover = (col: string, btn: HTMLElement) => {
+    setOpenHargaFilter(null);
+    if (openHargaColHeader?.col === col) {
+      setOpenHargaColHeader(null);
+      return;
+    }
+    const rect = btn.getBoundingClientRect();
+    const popW = 320;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - popW - 12));
+    setOpenHargaColHeader({ col, top: rect.bottom + 4, left, triggerEl: btn });
+  };
 
   // Keep fixed-position Excel filter popover anchored on scroll/resize
   useEffect(() => {
@@ -1082,7 +1148,8 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     };
   }, [kind, products, hargaFilters, monthPricePresenceSet]);
 
-  const filteredProducts = useMemo(() => {
+  // Base products matching non-date filters (used by both filteredProducts and lazy date-column options)
+  const baseHargaFilteredProducts = useMemo(() => {
     if (kind !== 'master-harga') return [];
     const q = searchTerm.trim().toLowerCase();
     const fDept = hargaFilters.dept.length > 0 ? new Set(hargaFilters.dept) : null;
@@ -1093,7 +1160,7 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     const fStatus = hargaFilters.dataStatus.length > 0 ? new Set(hargaFilters.dataStatus) : null;
     const fItem = hargaFilters.item.length > 0 ? new Set(hargaFilters.item) : null;
 
-    const base = products.filter((p) => {
+    return products.filter((p) => {
       if (fDept) {
         const v = (p.dept || '').trim() || '(Tanpa Dept)';
         if (!fDept.has(v)) return false;
@@ -1133,6 +1200,118 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
       }
       return true;
     });
+  }, [kind, products, searchTerm, hargaFilters, monthPricePresenceSet]);
+
+  // Lazy distinct options for whichever header column popover is currently open
+  const activeColHeaderOptions = useMemo<ExcelFilterOption[]>(() => {
+    if (kind !== 'master-harga' || !openHargaColHeader) return [];
+    const col = openHargaColHeader.col;
+    if (col === 'sku' || col === 'name') {
+      return hargaFilterOptions.item;
+    }
+    const firstDateISO = monthDays[0]?.dateISO ?? '';
+    const isFirstDay = col === firstDateISO;
+    const otherDateFilters = Object.entries(hargaDateFilters).filter(
+      ([dKey, vals]) => dKey !== col && vals.length > 0
+    );
+    const valCounts = new Map<string, { num: number; count: number }>();
+    let emptyCount = 0;
+
+    for (let i = 0; i < baseHargaFilteredProducts.length; i++) {
+      const p = baseHargaFilteredProducts[i];
+      let passOther = true;
+      for (let j = 0; j < otherDateFilters.length; j++) {
+        const [dKey, allowed] = otherDateFilters[j];
+        const vOther = getProductMetricValForDate(p, dKey, dKey === firstDateISO);
+        const tokenOther = vOther > 0 ? String(Math.round(vOther)) : '__EMPTY__';
+        if (!allowed.includes(tokenOther)) {
+          passOther = false;
+          break;
+        }
+      }
+      if (!passOther) continue;
+
+      const val = getProductMetricValForDate(p, col, isFirstDay);
+      if (val > 0) {
+        const rounded = Math.round(val);
+        const key = String(rounded);
+        const prev = valCounts.get(key);
+        if (prev) prev.count += 1;
+        else valCounts.set(key, { num: rounded, count: 1 });
+      } else {
+        emptyCount += 1;
+      }
+    }
+
+    const opts: ExcelFilterOption[] = Array.from(valCounts.entries())
+      .sort((a, b) => a[1].num - b[1].num)
+      .map(([key, info]) => ({
+        value: key,
+        label: formatCompactPrice(info.num),
+        rightText: info.count.toLocaleString('id-ID'),
+        searchText: `${key} ${formatCompactPrice(info.num)}`,
+      }));
+
+    if (emptyCount > 0) {
+      opts.push({
+        value: '__EMPTY__',
+        label: '(Kosong / -)',
+        rightText: emptyCount.toLocaleString('id-ID'),
+        searchText: 'kosong empty - 0',
+      });
+    }
+    return opts;
+  }, [
+    kind,
+    openHargaColHeader,
+    hargaFilterOptions.item,
+    monthDays,
+    hargaDateFilters,
+    baseHargaFilteredProducts,
+    getProductMetricValForDate,
+  ]);
+
+  const filteredProducts = useMemo(() => {
+    if (kind !== 'master-harga') return [];
+    const firstDateISO = monthDays[0]?.dateISO ?? '';
+    const activeDateEntries = Object.entries(hargaDateFilters)
+      .filter(([, vals]) => vals.length > 0)
+      .map(([dKey, vals]) => [dKey, new Set(vals)] as const);
+
+    const base =
+      activeDateEntries.length === 0
+        ? baseHargaFilteredProducts
+        : baseHargaFilteredProducts.filter((p) => {
+            for (let i = 0; i < activeDateEntries.length; i++) {
+              const [dKey, allowedSet] = activeDateEntries[i];
+              const val = getProductMetricValForDate(p, dKey, dKey === firstDateISO);
+              const token = val > 0 ? String(Math.round(val)) : '__EMPTY__';
+              if (!allowedSet.has(token)) return false;
+            }
+            return true;
+          });
+
+    if (hargaSort) {
+      const { col, dir } = hargaSort;
+      const mult = dir === 'asc' ? 1 : -1;
+      return [...base].sort((a, b) => {
+        if (col === 'sku') {
+          return (
+            (a.sku || a.itemCode).localeCompare(b.sku || b.itemCode, 'id', { numeric: true }) * mult
+          );
+        }
+        if (col === 'name') {
+          return a.name.localeCompare(b.name, 'id') * mult;
+        }
+        const isFirst = col === firstDateISO;
+        const va = getProductMetricValForDate(a, col, isFirst);
+        const vb = getProductMetricValForDate(b, col, isFirst);
+        if (va === vb) {
+          return (a.sku || a.itemCode).localeCompare(b.sku || b.itemCode, 'id', { numeric: true });
+        }
+        return (va - vb) * mult;
+      });
+    }
 
     return [...base].sort((a, b) => {
       const aHas = monthPricePresenceSet.has(a.id);
@@ -1140,9 +1319,25 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
       if (aHas !== bHas) return aHas ? -1 : 1;
       return (a.sku || a.itemCode).localeCompare(b.sku || b.itemCode, 'id', { numeric: true });
     });
-  }, [kind, products, searchTerm, hargaFilters, monthPricePresenceSet]);
+  }, [
+    kind,
+    baseHargaFilteredProducts,
+    hargaDateFilters,
+    hargaSort,
+    monthDays,
+    getProductMetricValForDate,
+    monthPricePresenceSet,
+  ]);
 
-  const filteredGenericRows = useMemo(() => {
+  const [genericColFilters, setGenericColFilters] = useState<Record<string, string[]>>({});
+  const [genericSort, setGenericSort] = useState<ExcelSortState>(null);
+
+  useEffect(() => {
+    setGenericColFilters({});
+    setGenericSort(null);
+  }, [kind]);
+
+  const baseGenericRows = useMemo(() => {
     if (kind === 'master-harga') return [];
     const q = searchTerm.trim().toLowerCase();
     if (!q) return storedDataset.rows;
@@ -1151,9 +1346,57 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
     );
   }, [kind, storedDataset.rows, searchTerm]);
 
+  const filteredGenericRows = useMemo(() => {
+    if (kind === 'master-harga') return [];
+    const activeEntries = Object.entries(genericColFilters).filter(
+      ([, vals]) => vals && vals.length > 0
+    );
+    const rows =
+      activeEntries.length === 0
+        ? baseGenericRows
+        : baseGenericRows.filter((row) =>
+            activeEntries.every(([colHeader, allowed]) =>
+              matchColumnFilterValue(row[colHeader], allowed)
+            )
+          );
+
+    if (!genericSort) return rows;
+    const mult = genericSort.dir === 'asc' ? 1 : -1;
+    return [...rows].sort((a, b) => {
+      const av = String(a[genericSort.col] ?? '').trim();
+      const bv = String(b[genericSort.col] ?? '').trim();
+      return av.localeCompare(bv, 'id', { numeric: true }) * mult;
+    });
+  }, [kind, baseGenericRows, genericColFilters, genericSort]);
+
+  const hasActiveGenericFilters = useMemo(
+    () =>
+      Object.values(genericColFilters).some((v) => v && v.length > 0) || genericSort !== null,
+    [genericColFilters, genericSort]
+  );
+
+  const setGenericColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setGenericColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+    setPage(1);
+  };
+
   useEffect(() => {
     setPage(1);
-  }, [searchTerm, kind, selectedYear, selectedMonth, priceMetricFilter, hargaFilters]);
+  }, [
+    searchTerm,
+    kind,
+    selectedYear,
+    selectedMonth,
+    priceMetricFilter,
+    hargaFilters,
+    hargaDateFilters,
+    hargaSort,
+  ]);
 
   const totalItems =
     kind === 'master-harga' ? filteredProducts.length : filteredGenericRows.length;
@@ -1645,6 +1888,21 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
                 className="pl-8 pr-3 py-1.5 text-xs rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-800 text-slate-800 dark:text-slate-100 w-48 sm:w-52 focus:outline-none focus:ring-2 focus:ring-[#7A6A22]/30 dark:focus:ring-[#F9A602]/30"
               />
             </div>
+
+            {kind !== 'master-harga' && hasActiveGenericFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGenericColFilters({});
+                  setGenericSort(null);
+                  setPage(1);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Filter</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -1698,7 +1956,10 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
                     type="button"
                     onClick={() => {
                       setHargaFilters(EMPTY_HARGA_FILTERS);
+                      setHargaDateFilters({});
+                      setHargaSort(null);
                       setOpenHargaFilter(null);
+                      setOpenHargaColHeader(null);
                     }}
                     className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-[#7A6A22] dark:text-[#F9A602] hover:underline whitespace-nowrap"
                   >
@@ -1708,110 +1969,170 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
                 )}
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-[#FDF9EC]/70 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400">
-                    <th className="py-2.5 px-3 font-semibold whitespace-nowrap sticky left-0 z-20 bg-[#FDF9EC] dark:bg-slate-800 min-w-[108px] w-[108px]">
-                      SKU
-                    </th>
-                    <th className="py-2.5 px-3 font-semibold whitespace-nowrap sticky left-[108px] z-20 bg-[#FDF9EC] dark:bg-slate-800 min-w-[220px] max-w-[260px] border-r border-slate-200 dark:border-slate-700">
-                      Nama Produk
-                    </th>
-                    {monthDays.map((d) => (
-                      <th
-                        key={d.dateISO}
-                        title={d.label}
-                        className="py-2.5 px-2.5 text-right font-mono-num font-semibold whitespace-nowrap min-w-[78px]"
-                      >
-                        {d.day}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {paginatedProducts.length === 0 ? (
+              <div className="max-h-[calc(100vh-260px)] overflow-auto">
+                <table className="w-max min-w-full text-left border-separate border-spacing-0 text-xs">
+                  <thead className="sticky top-0 z-30">
                     <tr>
-                      <td
-                        colSpan={2 + monthDays.length}
-                        className="py-8 text-center text-xs text-slate-400"
-                      >
-                        Belum ada data harga produk. Silakan impor file Master Harga (Avg Cost /
-                        Price harian) atau Master Produk.
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedProducts.map((p) => {
-                      const wholesaleEntry =
-                        priceMetricFilter === 'grosir'
-                          ? (masterWholesaleLookup.get(normalizeItemCodeExact(p.itemCode)) ??
-                            masterWholesaleLookup.get(normalizeItemCodeExact(p.sku)) ??
-                            masterWholesaleLookup.get(normalizeItemCodeLoose(p.itemCode)))
-                          : undefined;
-                      const dailyMap =
-                        priceMetricFilter === 'hpp'
-                          ? p.dailyCostByDate
-                          : priceMetricFilter === 'grosir'
-                            ? wholesaleEntry?.dailyWholesalePriceByDate
-                            : p.dailySellPriceByDate;
-                      const flatFallbackGrs =
-                        priceMetricFilter === 'grosir' &&
-                        !dailyMap &&
-                        wholesaleEntry &&
-                        wholesaleEntry.wholesalePrice > 0
-                          ? wholesaleEntry.wholesalePrice
-                          : 0;
-                      const metricTooltipPrefix =
-                        priceMetricFilter === 'hpp'
-                          ? 'HPP'
-                          : priceMetricFilter === 'grosir'
-                            ? 'H.Jual Grosir'
-                            : 'H.Jual Retail';
-                      return (
-                        <tr
-                          key={p.id}
-                          className="group hover:bg-[#FAF5E4]/40 dark:hover:bg-slate-800/40 transition-colors"
-                        >
-                          <td className="py-2.5 px-3 font-mono-num font-semibold text-[#5C4E0E] dark:text-[#F9A602] whitespace-nowrap sticky left-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-[#FAF5E4] dark:group-hover:bg-slate-800/90 min-w-[108px] w-[108px]">
-                            {p.sku || p.itemCode}
-                          </td>
-                          <td
-                            title={p.name}
-                            className="py-2.5 px-3 font-medium text-slate-800 dark:text-slate-100 sticky left-[108px] z-10 bg-white dark:bg-slate-900 group-hover:bg-[#FAF5E4] dark:group-hover:bg-slate-800/90 min-w-[220px] max-w-[260px] truncate border-r border-slate-100 dark:border-slate-800"
+                      {/* Frozen Corner 1: SKU */}
+                      <th className="sticky left-0 top-0 z-40 w-[124px] min-w-[124px] max-w-[124px] bg-[#DDD5B8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98] dark:border-[#263044] px-3 py-2.5 font-semibold whitespace-nowrap">
+                        <div className="inline-flex items-center justify-between gap-1.5 w-full">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <span>SKU</span>
+                            {hargaSort?.col === 'sku' &&
+                              (hargaSort.dir === 'asc' ? (
+                                <ArrowUp className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+                              ))}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => openHargaColHeaderPopover('sku', e.currentTarget)}
+                            title="Filter & Sortir SKU"
+                            className={`p-1 rounded-md border transition-colors shrink-0 cursor-pointer ${
+                              openHargaColHeader?.col === 'sku' ||
+                              hargaFilters.item.length > 0 ||
+                              hargaSort?.col === 'sku'
+                                ? 'border-[#5C4E0E] bg-[#5C4E0E] text-white dark:border-[#F59E0B] dark:bg-[#F59E0B] dark:text-slate-950'
+                                : 'border-[#C9BE98]/80 dark:border-[#263044] bg-white/70 dark:bg-[#0B1021]/70 text-[#5C4E0E]/80 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                            }`}
                           >
-                            {p.name}
-                          </td>
-                          {monthDays.map((d, dayIdx) => {
-                            const val =
-                              dailyMap?.[d.dateISO] ?? (dayIdx === 0 ? flatFallbackGrs : 0);
-                            return (
-                              <td
-                                key={d.dateISO}
-                                title={
-                                  val > 0
-                                    ? `${metricTooltipPrefix} ${d.label}: ${formatIDR(val)}`
-                                    : `${d.label}: belum ada data`
-                                }
-                                className={`py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap ${
-                                  val > 0
-                                    ? 'text-slate-800 dark:text-slate-100 font-medium'
-                                    : 'text-slate-300 dark:text-slate-600'
+                            <Filter className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </th>
+
+                      {/* Frozen Corner 2: Nama Produk */}
+                      <th className="sticky left-[124px] top-0 z-40 w-[264px] min-w-[264px] max-w-[264px] bg-[#DDD5B8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98] dark:border-[#263044] px-3 py-2.5 font-semibold whitespace-nowrap shadow-[4px_0_8px_-2px_rgba(0,0,0,0.22)]">
+                        <div className="inline-flex items-center justify-between gap-1.5 w-full">
+                          <span className="inline-flex items-center gap-1 truncate">
+                            <span>Nama Produk</span>
+                            {hargaSort?.col === 'name' &&
+                              (hargaSort.dir === 'asc' ? (
+                                <ArrowUp className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+                              ))}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => openHargaColHeaderPopover('name', e.currentTarget)}
+                            title="Filter & Sortir Nama Produk"
+                            className={`p-1 rounded-md border transition-colors shrink-0 cursor-pointer ${
+                              openHargaColHeader?.col === 'name' ||
+                              hargaFilters.item.length > 0 ||
+                              hargaSort?.col === 'name'
+                                ? 'border-[#5C4E0E] bg-[#5C4E0E] text-white dark:border-[#F59E0B] dark:bg-[#F59E0B] dark:text-slate-950'
+                                : 'border-[#C9BE98]/80 dark:border-[#263044] bg-white/70 dark:bg-[#0B1021]/70 text-[#5C4E0E]/80 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Filter className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </th>
+
+                      {/* Scrollable Date Columns (Vertical Sticky Top) */}
+                      {monthDays.map((d) => {
+                        const isColFiltered = (hargaDateFilters[d.dateISO]?.length ?? 0) > 0;
+                        const isColSorted = hargaSort?.col === d.dateISO;
+                        const isColActive =
+                          openHargaColHeader?.col === d.dateISO || isColFiltered || isColSorted;
+                        return (
+                          <th
+                            key={d.dateISO}
+                            title={d.label}
+                            className="sticky top-0 z-30 min-w-[94px] bg-[#DDD5B8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-slate-100 border-b border-r border-[#C9BE98]/70 dark:border-[#263044] px-2.5 py-2.5 font-mono-num font-semibold whitespace-nowrap"
+                          >
+                            <div className="inline-flex items-center justify-between gap-1.5 w-full">
+                              <span className="inline-flex items-center gap-1 ml-auto">
+                                {isColSorted &&
+                                  (hargaSort?.dir === 'asc' ? (
+                                    <ArrowUp className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+                                  ) : (
+                                    <ArrowDown className="w-3 h-3 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+                                  ))}
+                                <span>{d.day}</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => openHargaColHeaderPopover(d.dateISO, e.currentTarget)}
+                                title={`Filter & Sortir Tanggal ${d.label}`}
+                                className={`p-0.5 rounded border transition-colors shrink-0 cursor-pointer ${
+                                  isColActive
+                                    ? 'border-[#5C4E0E] bg-[#5C4E0E] text-white dark:border-[#F59E0B] dark:bg-[#F59E0B] dark:text-slate-950'
+                                    : 'border-[#C9BE98]/70 dark:border-[#263044] bg-white/60 dark:bg-[#0B1021]/60 text-[#5C4E0E]/75 dark:text-slate-400 hover:bg-white dark:hover:bg-slate-800'
                                 }`}
                               >
-                                {val > 0 ? formatCompactPrice(val) : '-'}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
+                                <ChevronDown className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedProducts.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={2 + monthDays.length}
+                          className="py-8 text-center text-xs text-slate-400 bg-white dark:bg-[#0B1021]"
+                        >
+                          Belum ada data harga produk yang cocok dengan filter aktif.
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedProducts.map((p) => {
+                        const metricTooltipPrefix =
+                          priceMetricFilter === 'hpp'
+                            ? 'HPP'
+                            : priceMetricFilter === 'grosir'
+                              ? 'H.Jual Grosir'
+                              : 'H.Jual Retail';
+                        return (
+                          <tr
+                            key={p.id}
+                            className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4]/60 dark:hover:bg-[#151C2C] transition-colors"
+                          >
+                            <td className="sticky left-0 z-20 w-[124px] min-w-[124px] max-w-[124px] py-2.5 px-3 font-mono-num font-semibold text-[#5C4E0E] dark:text-[#F59E0B] whitespace-nowrap truncate bg-white dark:bg-[#0F172A] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C] border-b border-r border-[#E8E2CC] dark:border-[#1E293B]">
+                              {p.sku || p.itemCode}
+                            </td>
+                            <td
+                              title={p.name}
+                              className="sticky left-[124px] z-20 w-[264px] min-w-[264px] max-w-[264px] py-2.5 px-3 font-medium text-slate-800 dark:text-slate-100 truncate bg-white dark:bg-[#0F172A] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C] border-b border-r border-[#C9BE98] dark:border-[#263044] shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]"
+                            >
+                              {p.name}
+                            </td>
+                            {monthDays.map((d, dayIdx) => {
+                              const val = getProductMetricValForDate(p, d.dateISO, dayIdx === 0);
+                              return (
+                                <td
+                                  key={d.dateISO}
+                                  title={
+                                    val > 0
+                                      ? `${metricTooltipPrefix} ${d.label}: ${formatIDR(val)}`
+                                      : `${d.label}: belum ada data`
+                                  }
+                                  className={`min-w-[94px] py-2.5 px-2.5 text-right font-mono-num whitespace-nowrap border-b border-r border-[#EFE9D4]/70 dark:border-[#1E293B]/70 ${
+                                    val > 0
+                                      ? 'text-slate-800 dark:text-slate-100 font-medium'
+                                      : 'text-slate-300 dark:text-slate-600'
+                                  }`}
+                                >
+                                  {val > 0 ? formatCompactPrice(val) : '-'}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
 
-            {/* Standardized Excel-Style Multi-Select Filter Popover for Daftar Harga Produk */}
+            {/* Standardized Excel-Style Multi-Select Filter Popover for Filter Bar Pills */}
             {openHargaFilter && (
               <ExcelFilterPopover
                 key={openHargaFilter}
@@ -1833,6 +2154,98 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
               />
             )}
 
+            {/* Header-Attached Excel Filter & Sort Popover (SKU, Nama Produk, & Date Columns) */}
+            {openHargaColHeader && (() => {
+              const col = openHargaColHeader.col;
+              const isTextCol = col === 'sku' || col === 'name';
+              const isSortedAsc = hargaSort?.col === col && hargaSort.dir === 'asc';
+              const isSortedDesc = hargaSort?.col === col && hargaSort.dir === 'desc';
+              const currentSelected = isTextCol
+                ? hargaFilters.item
+                : (hargaDateFilters[col] ?? []);
+              return (
+                <ExcelFilterPopover
+                  key={`col-hdr-${col}`}
+                  popoverRef={hargaColHeaderPopoverRef}
+                  ignoreOutsideRef={{ current: openHargaColHeader.triggerEl }}
+                  className="fixed z-50"
+                  widthClass="w-80"
+                  style={{
+                    top: openHargaColHeader.top,
+                    left: openHargaColHeader.left,
+                  }}
+                  options={activeColHeaderOptions}
+                  selectedValues={currentSelected}
+                  emptyMeansAll
+                  searchPlaceholder={
+                    isTextCol ? 'Cari SKU atau nama produk...' : 'Cari nilai harga...'
+                  }
+                  headerSlot={() => (
+                    <div className="space-y-1 pb-1.5 border-b border-slate-200 dark:border-slate-700/80">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHargaSort({ col, dir: 'asc' });
+                          setOpenHargaColHeader(null);
+                        }}
+                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          isSortedAsc
+                            ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F59E0B]/20 dark:text-[#FACC15]'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isTextCol ? 'Sort A to Z' : 'Sort Terkecil → Terbesar'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHargaSort({ col, dir: 'desc' });
+                          setOpenHargaColHeader(null);
+                        }}
+                        className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                          isSortedDesc
+                            ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F59E0B]/20 dark:text-[#FACC15]'
+                            : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                        <span>{isTextCol ? 'Sort Z to A' : 'Sort Terbesar → Terkecil'}</span>
+                      </button>
+                      {(isSortedAsc || isSortedDesc) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHargaSort(null);
+                            setOpenHargaColHeader(null);
+                          }}
+                          className="w-full flex items-center gap-2 px-2 py-1 rounded-md text-[11px] font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3 shrink-0" />
+                          <span>Clear Sort</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  onApply={(nextValues, isAll) => {
+                    if (isTextCol) {
+                      handleApplyHargaFilter('item', nextValues, isAll);
+                    } else {
+                      const resolved = isAll || nextValues.length === 0 ? [] : nextValues;
+                      setHargaDateFilters((prev) => {
+                        const next = { ...prev };
+                        if (resolved.length === 0) delete next[col];
+                        else next[col] = resolved;
+                        return next;
+                      });
+                    }
+                    setOpenHargaColHeader(null);
+                  }}
+                  onCancel={() => setOpenHargaColHeader(null)}
+                />
+              );
+            })()}
+
             <TablePagination
               currentPage={page}
               totalItems={totalItems}
@@ -1847,33 +2260,76 @@ export const MasterSubmenuImportView: React.FC<MasterSubmenuImportViewProps> = (
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs sm:text-sm">
+            <FreezeTableContainer maxHeightClass="max-h-[calc(100vh-280px)]">
+              <table className="w-full text-left border-separate border-spacing-0 text-xs sm:text-sm">
                 <thead>
-                  <tr className="border-b border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                    {storedDataset.headers.map((h) => (
-                      <th key={h} className="py-2.5 px-3 whitespace-nowrap">
-                        {h}
-                      </th>
-                    ))}
+                  <tr className="text-xs">
+                    {storedDataset.headers.map((h, hIdx) => {
+                      const isFirst = hIdx === 0;
+                      return (
+                        <th
+                          key={h}
+                          className={
+                            isFirst
+                              ? `${FREEZE_TH_CORNER_LEFT} left-0 w-[185px] min-w-[185px] max-w-[220px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`
+                              : `${FREEZE_TH_BASE} py-2.5 px-3 min-w-[135px]`
+                          }
+                        >
+                          <ExcelHeaderFilter
+                            label={h}
+                            colKey={h}
+                            getOptions={() =>
+                              buildColumnFilterOptions(baseGenericRows, (row) => row[h])
+                            }
+                            selectedValues={genericColFilters[h] ?? []}
+                            onApplyFilter={(vals, isAll) => setGenericColFilter(h, vals, isAll)}
+                            sortState={genericSort}
+                            onSortChange={(nextSort) => {
+                              setGenericSort(nextSort);
+                              setPage(1);
+                            }}
+                            searchPlaceholder={`Cari ${h}...`}
+                          />
+                        </th>
+                      );
+                    })}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                  {paginatedGenericRows.map((row, idx) => (
-                    <tr key={idx}>
-                      {storedDataset.headers.map((h) => (
-                        <td
-                          key={h}
-                          className="py-2.5 px-3 text-slate-700 dark:text-slate-200 whitespace-nowrap"
-                        >
-                          {row[h] || '-'}
-                        </td>
-                      ))}
+                <tbody>
+                  {paginatedGenericRows.length === 0 ? (
+                    <tr>
+                      <td
+                        colSpan={Math.max(1, storedDataset.headers.length)}
+                        className="py-10 text-center text-xs text-slate-400"
+                      >
+                        Tidak ada baris {meta.title} yang cocok dengan filter saat ini.
+                      </td>
                     </tr>
-                  ))}
+                  ) : (
+                    paginatedGenericRows.map((row, idx) => (
+                      <tr
+                        key={idx}
+                        className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
+                      >
+                        {storedDataset.headers.map((h, cIdx) => (
+                          <td
+                            key={h}
+                            className={
+                              cIdx === 0
+                                ? `${FREEZE_TD_LEFT_EDGE} left-0 w-[185px] min-w-[185px] max-w-[220px] py-2.5 px-3 font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap truncate`
+                                : 'py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] text-slate-700 dark:text-slate-200 whitespace-nowrap'
+                            }
+                            title={cIdx === 0 ? String(row[h] || '-') : undefined}
+                          >
+                            {row[h] || '-'}
+                          </td>
+                        ))}
+                      </tr>
+                    ))
+                  )}
                 </tbody>
               </table>
-            </div>
+            </FreezeTableContainer>
             <TablePagination
               currentPage={page}
               totalItems={totalItems}

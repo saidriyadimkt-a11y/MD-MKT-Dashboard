@@ -38,4 +38,62 @@ Whenever the user requests adding, updating, or standardizing a table filter men
 - Jangan pernah membuat master toko/site terpisah bernama `Usaha Utama Bersaudara`. Selalu gunakan helper `canonicalizeSiteName()` dan `isUsahaUtamaBersaudaraAlias()` dari `src/utils/branchFilter.ts`.
 - Jika ditemukan data lama/duplikat tersimpan atas nama `Usaha Utama Bersaudara`, gabungkan (merge) otomatis ke **`UUB`** dan hapus entri `Usaha Utama Bersaudara`.
 
+## Retail Domain Rules — Istilah, Formula & Standar Operasional (Lawang Agung)
+
+Referensi lengkap tersimpan pada skill [Retail-Domain](.agents/skills/Retail-Domain/SKILL.md) dan **WAJIB selalu diterapkan otomatis** pada setiap pengembangan fitur, laporan, perhitungan inventori, maupun analisa operasional di aplikasi **MD & MKT Dashboard** tanpa perlu memanggil `/skill`:
+
+### 1. Hierarki Klasifikasi Produk
+`DIVISI` -> `DEPARTEMEN (DEPT)` -> `SUB DEPARTEMEN (SUB DEPT)` -> `CATEGORY` -> `SUB CATEGORY` -> `PLU (Item Code / SKU + DESCRIPTION)`.
+
+### 2. Master Tag Produk (`A`–`X`) & Lifecycle
+- **Kode Aksi:** Toko (`O` Order manual ke supplier, `P` PB otomatis toko ke DC, `J` Jual, `R` Return); DC (`O` Order manual ke supplier, `P` PB otomatis ke supplier, `T` Transfer Out ke toko, `R` Return ke supplier).
+- **Daftar Master Tag:**
+  - `A` (Alokasi): Toko `J, R` | DC `O, T, R`
+  - `B` (Baik dan Aktif): Toko `P, J, R` | DC `P, T, R`
+  - `C` (Consignment): Toko `P, J, R` | DC `O, P, T, R`
+  - `D` (Discontinue — segera retur ke DC & DC retur ke supplier): Toko `R` | DC `R`
+  - `F` (Fast Moving — 200 item, kontribusi 60% di sub dept): Toko `P, J, R` | DC `P, T, R`
+  - `G` (Return ke DC — tindak lanjut tag `H` yang tidak habis dijual di toko): Toko `R` | DC `-`
+  - `H` (No Order — discontinue tidak dapat di-retur ke supplier): Toko `P, J, R` | DC `T`
+  - `I` (One Shoot — import/sekali main): Toko `P, J, R` | DC `O, T, R`
+  - `K` (Kirim Langsung / BKL — supplier kirim langsung ke toko): Toko `O, J, R` | DC `-`
+  - `M` (Medium — 500 item di luar tag `O` dan `F`): Toko `P, J, R` | DC `P, T, R`
+  - `N` (No Order — akan di-tag `D` / flush out): Toko `P, J, R` | DC `T, R`
+  - `O` (One Hundred Item — 50 item sensitif harga): Toko `P, J, R` | DC `P, T, R`
+  - `P` (Promosi): Toko `P, J, R` | DC `O, P, T, R`
+  - `R` (Repacking): Toko `R` | DC `-`
+  - `T` (Temporari — kosong sementara dari supplier): Toko `P, J, R` | DC `T, R`
+  - `X` (ATK — perlengkapan barang dagangan): Toko `O, P, R` | DC `O, P, T`
+- **Lifecycle Tag:**
+  - Jalur Return (bisa retur ke supplier): `M / F / O / B` -> `N` (Flush Out) -> `D` (Discontinue / Segera Retur).
+  - Jalur No Return (tidak bisa retur ke supplier): `M / F / O / B` -> `H` (No Order Non-Return) -> `G` (Return ke DC).
+
+### 3. Formula Baku Inventori & Pemesanan Otomatis
+- **ASQ (Average Sales Qty):** `ASQ = TOTAL SALES / (HK - OOS)`. Khusus Warehouse (`AVG. Sales QTY WH`): gabungan rata-rata sales Grosir + Qty `TO` (Transfer Out WH ke Toko).
+- **Lead Time (`LT`):** `LT = (Jumlah hari pengiriman dalam seminggu / Frekuensi pengiriman dalam seminggu) + 1`.
+- **Safety Stock (`SS`):** Persediaan pengaman minimum di toko.
+- **Effektif Stock:** `LT + SS`.
+- **Minor & `PKM` per Toko (WAJIB: JANGAN gunakan istilah `MPKM`, selalu gunakan `PKM` per toko):**
+  - `PKM = (AVG. Sales Qty/Day * (LT + SS)) + Minor DC`, dengan aturan minimum `PKM >= Mindis`.
+- **`N+` (Season & Promosi) & `PKM Exist`:**
+  - `N+ = (ASQ * Estimasi Growth * Periode Hari Growth) + Mindis`
+  - `PKM Exist = PKM + N+`
+  - Prioritaskan `N+` dan `PKM Exist` bila ada agenda season (Ramadhan/Haji) atau program promosi aktif.
+- **Automatic PO / Permintaan Barang (`PB`):**
+  - `PB = PKM Exist - OH` (`OH` = On Hand / stok aktual), berjalan saat EOD harian.
+  - Aturan `Minor`: jika `PB < Minor` -> tidak terjadi PB; jika `PB >= Minor` -> terjadi PB sesuai kelipatan `Minor`.
+  - Selalu validasi hak akses **Tag Product**. Khusus Tag `K` (BKL): PO & Receipt dilakukan di toko dengan qty mengacu pada `PKM` toko tersebut.
+- **DSI (Day Sales Inventory) & Turnover (`TO`):**
+  - `HPP SPD = Harga Jual - (Harga Jual * Gross Margin)`
+  - `DSI Harian = Total Stock / HPP SPD`
+  - `DSI Perbulan = (((Saldo Awal + Saldo Akhir) / 2) / (Rp.Sales HPP - Rp.Retur)) * JHK`
+  - `TO = On Hand / ASQ` (dibandingkan terhadap `TOP` / Term Of Payment supplier).
+- **OOS (Out Of Stock):**
+  - Report OOS dihitung **HANYA** untuk item dengan **Tag Aktif: `O`, `F`, `M`, `B`, `A`, dan `K`** (per cabang `Nm_Toko` dan per kelompok tag aktif).
+
+### 4. Konsistensi Istilah AI Agent / Sistem
+- Pertahankan singkatan baku retail (`PLU`, `ASQ`, `LT`, `SS`, `PKM`, `Minor`, `Mindis`, `PB`, `OH`, `DSI`, `TO`, `TOP`, `OOS`, `HPP`, `SPD`, `GM%`) pada antarmuka maupun laporan.
+- **Jangan pernah menggunakan istilah `MPKM`** pada pengembangan fitur atau rumus baru; gunakan **`PKM` per toko**.
+
+
 

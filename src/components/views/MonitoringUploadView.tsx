@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  AlertTriangle,
-  Calendar,
   CalendarCheck2,
   CheckCircle2,
   ChevronDown,
@@ -16,22 +14,19 @@ import {
   Search,
   Trash2,
   UploadCloud,
-  X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
-  monthYearToRangeISO,
   yearToRangeISO,
 } from '../common/SingleCalendarRangePicker';
 import {
   MasterMonitoringCachedPayload,
-  MasterSubmenuCacheKey,
-  useMasterCache,
   useMasterSubmenuCache,
 } from '../../context/MasterCacheContext';
 import { ImportKind, UploadLogEntry } from '../../types/retail';
+import { ERP_MODULES } from '../../data/erpNavigation';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
 import { exportToCSV, formatDateID } from '../../utils/formatters';
@@ -39,25 +34,56 @@ import {
   filterBranchesBySelection,
   formatBranchSelectionLabel,
 } from '../../utils/branchFilter';
+import { StoredMasterDataset } from '../../utils/masterSubmenuStorage';
 import {
-  MasterSubmenuKind,
-  StoredMasterDataset,
-  countMatchingMasterDatasetRows,
-  deleteStoredMasterDatasetByPeriod,
-  inspectStoredMasterDatasetPeriods,
-} from '../../utils/masterSubmenuStorage';
-import { matchesYearMonthPeriod } from '../../utils/salesDedup';
+  MasterWholesalePriceStore,
+  hydrateMasterWholesalePrices,
+  readMasterWholesalePricesSync,
+} from '../../utils/wholesalePricing';
 import { BackupDataPanel, RestoreBackupPanel } from './MonitoringBackupPanels';
 import { AutoBackupSettingsPanel } from './AutoBackupSettingsPanel';
 import { TablePagination } from '../common/TablePagination';
 import { MasterSkeletonLoader } from '../common/MasterSkeletonLoader';
 import { MasterRefreshButton } from '../common/MasterRefreshButton';
 import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
+import {
+  EXCEL_EMPTY_TOKEN,
+  ExcelHeaderFilter,
+  ExcelSortState,
+  FREEZE_TD_LEFT_EDGE,
+  FREEZE_TD_RIGHT,
+  FREEZE_TH_BASE,
+  FREEZE_TH_CORNER_LEFT,
+  FREEZE_TH_CORNER_RIGHT,
+  FreezeTableContainer,
+  buildColumnFilterOptions,
+  matchColumnFilterValue,
+} from '../common/ExcelHeaderFilter';
 
 type MonitoringSubTab = 'monitoring' | 'backup' | 'autobackup' | 'restore';
-type DailyUploadKind = 'customer-invoices' | 'daily-sales-perf' | 'daily-stock';
-type KindFilter = 'all' | DailyUploadKind;
+type MonitoringGroupId =
+  | 'data-import'
+  | 'catalog-stock-price'
+  | 'customer-channel-schedule';
 type StatusFilter = 'all' | 'uploaded' | 'missing';
+
+interface MonitoringColumnDef {
+  id: string;
+  label: string;
+  shortLabel: string;
+  unitLabel: string;
+  importKinds: ImportKind[];
+  /** Node ID under Master module for direct upload navigation */
+  nodeId?: string;
+  /** Specific ImportKind shortcut for MasterView import screen */
+  uploadImportKind?: ImportKind;
+}
+
+interface ColumnCoverageMap {
+  counts: Map<string, number>;
+  stores: Map<string, Set<string>>;
+  files: Map<string, UploadLogEntry[]>;
+}
 
 interface CellStatus {
   uploaded: boolean;
@@ -70,9 +96,7 @@ interface DateStatusRow {
   dateISO: string;
   dayNumber: string;
   dayName: string;
-  invoice: CellStatus;
-  dailyPerf: CellStatus;
-  dailyStock: CellStatus;
+  cells: Record<string, CellStatus>;
   relatedFiles: UploadLogEntry[];
 }
 
@@ -82,9 +106,7 @@ interface MonthGroup {
   monthIndex: number; // 1..12
   monthLabel: string;
   totalDays: number;
-  invoiceUploadedDays: number;
-  perfUploadedDays: number;
-  stockUploadedDays: number;
+  colUploadedDays: Record<string, number>;
   dates: DateStatusRow[];
   relatedFilesCount: number;
 }
@@ -92,32 +114,245 @@ interface MonthGroup {
 interface YearGroup {
   year: string;
   totalDays: number;
-  invoiceUploadedDays: number;
-  perfUploadedDays: number;
-  stockUploadedDays: number;
+  colUploadedDays: Record<string, number>;
   months: MonthGroup[];
 }
 
-const DAILY_KIND_META: Record<
-  DailyUploadKind,
-  { label: string; shortLabel: string; unitLabel: string }
-> = {
-  'customer-invoices': {
-    label: 'Sales Invoice',
-    shortLabel: 'Invoice',
-    unitLabel: 'invoice',
+const MONITORING_GROUPS: ReadonlyArray<{
+  id: MonitoringGroupId;
+  label: string;
+  sidebarSection: string;
+}> = [
+  {
+    id: 'data-import',
+    label: 'Data Import & Monitoring',
+    sidebarSection: 'Data Import & Monitoring',
   },
-  'daily-sales-perf': {
-    label: 'SPD, STD & APC',
-    shortLabel: 'SPD/STD/APC',
-    unitLabel: 'baris',
+  {
+    id: 'catalog-stock-price',
+    label: 'Catalog, Stock & Price',
+    sidebarSection: 'Catalog, Stock & Price',
   },
-  'daily-stock': {
-    label: 'Stok Harian',
-    shortLabel: 'Stok',
-    unitLabel: 'snapshot',
+  {
+    id: 'customer-channel-schedule',
+    label: 'Customer, Channel & Schedule',
+    sidebarSection: 'Customer, Channel & Schedule',
   },
+];
+
+const KNOWN_MASTER_NODE_IDS = new Set<string>([
+  'mst-monitoring',
+  'mst-sales',
+  'mst-product',
+  'mst-tag-product',
+  'mst-harga',
+  'mst-stok',
+  'mst-member',
+  'mst-social-media',
+  'mst-event-cs',
+  'mst-kalender',
+]);
+
+const BASE_GROUP_COLUMNS: Record<MonitoringGroupId, MonitoringColumnDef[]> = {
+  'data-import': [
+    {
+      id: 'sales-invoice',
+      label: '1. Import Transaksi Sales',
+      shortLabel: 'Sales Invoice',
+      unitLabel: 'invoice',
+      importKinds: ['customer-invoices'],
+      uploadImportKind: 'customer-invoices',
+      nodeId: 'mst-sales',
+    },
+    {
+      id: 'sales-spd',
+      label: '2. Import SPD, STD & APC',
+      shortLabel: 'SPD, STD & APC',
+      unitLabel: 'baris',
+      importKinds: ['daily-sales-perf'],
+      uploadImportKind: 'daily-sales-perf',
+      nodeId: 'mst-sales',
+    },
+  ],
+  'catalog-stock-price': [
+    {
+      id: 'cat-product',
+      label: 'Product',
+      shortLabel: 'Product',
+      unitLabel: 'SKU',
+      importKinds: ['master-product', 'targets'],
+      nodeId: 'mst-product',
+    },
+    {
+      id: 'cat-tag-product',
+      label: 'Tag Product',
+      shortLabel: 'Tag Product',
+      unitLabel: 'tag',
+      importKinds: ['master-tag-product'],
+      nodeId: 'mst-tag-product',
+    },
+    {
+      id: 'cat-pricing-hpp',
+      label: 'Pricing · HPP',
+      shortLabel: 'HPP',
+      unitLabel: 'SKU',
+      importKinds: ['master-harga'],
+      nodeId: 'mst-harga',
+    },
+    {
+      id: 'cat-pricing-retail',
+      label: 'Pricing · H.Jual Retail',
+      shortLabel: 'H.Jual Retail',
+      unitLabel: 'SKU',
+      importKinds: ['master-harga'],
+      nodeId: 'mst-harga',
+    },
+    {
+      id: 'cat-pricing-grosir',
+      label: 'Pricing · H.Jual Grosir',
+      shortLabel: 'H.Jual Grosir',
+      unitLabel: 'SKU',
+      importKinds: ['master-harga'],
+      nodeId: 'mst-harga',
+    },
+    {
+      id: 'cat-stock',
+      label: 'Stock (Stok Harian)',
+      shortLabel: 'Stok Harian',
+      unitLabel: 'snapshot',
+      importKinds: ['daily-stock', 'oos-report'],
+      uploadImportKind: 'daily-stock',
+      nodeId: 'mst-stok',
+    },
+  ],
+  'customer-channel-schedule': [
+    {
+      id: 'ccs-member',
+      label: 'Member',
+      shortLabel: 'Member',
+      unitLabel: 'baris',
+      importKinds: ['master-member'],
+      nodeId: 'mst-member',
+    },
+    {
+      id: 'ccs-social',
+      label: 'Social Media',
+      shortLabel: 'Social Media',
+      unitLabel: 'baris',
+      importKinds: ['master-social-media'],
+      nodeId: 'mst-social-media',
+    },
+    {
+      id: 'ccs-event-cs',
+      label: 'Event & CS',
+      shortLabel: 'Event & CS',
+      unitLabel: 'baris',
+      importKinds: ['master-event-cs'],
+      nodeId: 'mst-event-cs',
+    },
+    {
+      id: 'ccs-calendar',
+      label: 'Calendar',
+      shortLabel: 'Calendar',
+      unitLabel: 'entri',
+      importKinds: [],
+      nodeId: 'mst-kalender',
+    },
+  ],
 };
+
+const LOOSE_MONTH_MAP: Record<string, string> = {
+  jan: '01',
+  januari: '01',
+  january: '01',
+  feb: '02',
+  februari: '02',
+  february: '02',
+  mar: '03',
+  maret: '03',
+  march: '03',
+  apr: '04',
+  april: '04',
+  mei: '05',
+  may: '05',
+  jun: '06',
+  juni: '06',
+  june: '06',
+  jul: '07',
+  juli: '07',
+  july: '07',
+  agt: '08',
+  agu: '08',
+  aug: '08',
+  agustus: '08',
+  august: '08',
+  sep: '09',
+  sept: '09',
+  september: '09',
+  okt: '10',
+  oct: '10',
+  oktober: '10',
+  october: '10',
+  nov: '11',
+  november: '11',
+  des: '12',
+  dec: '12',
+  desember: '12',
+  december: '12',
+};
+
+const DATASET_DATE_HEADER_RE = /(tgl|tanggal|date|periode|period|join|created|updated|waktu)/i;
+const DATASET_STORE_HEADER_RE = /(toko|cabang|site|outlet|branch|store|lokasi)/i;
+
+function parseLooseDateToISO(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) {
+    const y = Number(iso[1]);
+    const m = Number(iso[2]);
+    const d = Number(iso[3]);
+    if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
+  if (dmy) {
+    const d = Number(dmy[1]);
+    const m = Number(dmy[2]);
+    let y = Number(dmy[3]);
+    if (y < 100) y += 2000;
+    if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31) {
+      return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  const textDate = s.match(/^(\d{1,2})[-\s/]+([a-zA-Z]{3,9})[-\s/]+(\d{2,4})/);
+  if (textDate) {
+    const d = Number(textDate[1]);
+    const mStr = LOOSE_MONTH_MAP[textDate[2].toLowerCase()];
+    let y = Number(textDate[3]);
+    if (y < 100) y += 2000;
+    if (mStr && y >= 2000 && y <= 2100 && d >= 1 && d <= 31) {
+      return `${y}-${mStr}-${String(d).padStart(2, '0')}`;
+    }
+  }
+
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Math.floor(Number(s));
+    if (serial >= 36526 && serial <= 73050) {
+      const dt = new Date((serial - 25569) * 86400 * 1000);
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toISOString().slice(0, 10);
+      }
+    }
+  }
+
+  return null;
+}
 
 const IMPORT_KIND_LABELS: Record<ImportKind, string> = {
   'customer-invoices': 'Sales Invoice',
@@ -148,39 +383,6 @@ const MONTHS_FULL_ID = [
   'Desember',
 ];
 
-const DELETE_MONTH_OPTIONS = [
-  { value: 'ALL', label: 'Semua Bulan' },
-  { value: '01', label: '01_JAN' },
-  { value: '02', label: '02_FEB' },
-  { value: '03', label: '03_MAR' },
-  { value: '04', label: '04_APR' },
-  { value: '05', label: '05_MEI' },
-  { value: '06', label: '06_JUN' },
-  { value: '07', label: '07_JUL' },
-  { value: '08', label: '08_AGU' },
-  { value: '09', label: '09_SEP' },
-  { value: '10', label: '10_OKT' },
-  { value: '11', label: '11_NOV' },
-  { value: '12', label: '12_DES' },
-] as const;
-
-type MonitoringDeleteTargetNodeId =
-  | 'mst-sales'
-  | 'mst-harga'
-  | 'mst-stok'
-  | 'mst-member'
-  | 'mst-social-media'
-  | 'mst-event-cs'
-  | 'mst-product'
-  | 'mst-tag-product';
-
-const SUBMENU_KIND_BY_NODE_ID: Partial<Record<MonitoringDeleteTargetNodeId, MasterSubmenuKind>> = {
-  'mst-member': 'master-member',
-  'mst-social-media': 'master-social-media',
-  'mst-event-cs': 'master-event-cs',
-  'mst-tag-product': 'master-tag-product',
-};
-
 const DAYS_FULL_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
 
 function getDaysInMonth(year: number, month1To12: number): number {
@@ -206,10 +408,10 @@ function formatDateTimeID(iso: string): string {
 export const MonitoringUploadView: React.FC = () => {
   const {
     products,
-    itemTargets,
     transactions,
     dailyPerfRecords,
     dailyStockSnapshots,
+    hijriCalendar,
     uploadLogs,
     accessibleBranches,
     filters,
@@ -218,16 +420,13 @@ export const MonitoringUploadView: React.FC = () => {
     openModule,
     navigateToMasterImport,
     deleteUploadLog,
-    deleteMasterDataByPeriod,
     ensureFullProductDailyPrices,
-    pushToast,
   } = useRetailStore();
 
   const canImport = currentUser?.permissions.canImport ?? false;
   const canExport = currentUser?.permissions.canExport ?? false;
   const canClearData = currentUser?.permissions.canClearData ?? false;
 
-  const { invalidateSubmenu } = useMasterCache();
   const {
     data: cachedMonitoring,
     isInitialLoading,
@@ -237,26 +436,27 @@ export const MonitoringUploadView: React.FC = () => {
   } = useMasterSubmenuCache<MasterMonitoringCachedPayload>('mst-monitoring');
 
   const [activeSubTab, setActiveSubTab] = useState<MonitoringSubTab>('monitoring');
+  const [activeGroup, setActiveGroup] = useState<MonitoringGroupId>('data-import');
   const [yearFilter, setYearFilter] = useState<string>('all');
-  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
+  const [kindFilter, setKindFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [fileListKindFilter, setFileListKindFilter] = useState<string[]>([]);
-
-  // Period-based delete modal state for Monitoring Master Data cards (Sales s/d Tag Product)
-  const [deleteTarget, setDeleteTarget] = useState<{
-    nodeId: MonitoringDeleteTargetNodeId;
-    label: string;
-  } | null>(null);
-  const [deleteYear, setDeleteYear] = useState<string>('ALL');
-  const [deleteMonth, setDeleteMonth] = useState<string>('ALL');
-  const [isDeletingPeriod, setIsDeletingPeriod] = useState<boolean>(false);
+  const [hierColFilters, setHierColFilters] = useState<Record<string, string[]>>({});
+  const [hierSort, setHierSort] = useState<ExcelSortState>(null);
+  const [logColFilters, setLogColFilters] = useState<Record<string, string[]>>({});
+  const [logSort, setLogSort] = useState<ExcelSortState>(null);
+  const [wholesaleStore, setWholesaleStore] = useState<MasterWholesalePriceStore>(() =>
+    readMasterWholesalePricesSync()
+  );
 
   useEffect(() => {
-    if (deleteTarget?.nodeId === 'mst-harga') {
-      void ensureFullProductDailyPrices();
-    }
-  }, [deleteTarget?.nodeId, ensureFullProductDailyPrices]);
+    if (activeGroup !== 'catalog-stock-price') return;
+    void ensureFullProductDailyPrices();
+    void hydrateMasterWholesalePrices().then((latest) => {
+      if (latest) setWholesaleStore(latest);
+    });
+  }, [activeGroup, ensureFullProductDailyPrices]);
 
   const [expandedYears, setExpandedYears] = useState<Record<string, boolean>>({});
   const [expandedMonths, setExpandedMonths] = useState<Record<string, boolean>>({});
@@ -268,290 +468,51 @@ export const MonitoringUploadView: React.FC = () => {
     []
   );
 
-  const getSubmenuDatasetByNode = (nodeId: MonitoringDeleteTargetNodeId): StoredMasterDataset => {
-    if (nodeId === 'mst-member') return cachedMonitoring?.memberRows ?? emptyStoredDs;
-    if (nodeId === 'mst-social-media') return cachedMonitoring?.socialRows ?? emptyStoredDs;
-    if (nodeId === 'mst-event-cs') return cachedMonitoring?.eventCsRows ?? emptyStoredDs;
-    if (nodeId === 'mst-tag-product') return cachedMonitoring?.tagProductRows ?? emptyStoredDs;
-    return emptyStoredDs;
-  };
-
-  // Compute available years for the currently selected delete card using useMemo
-  const deleteModalAvailableYears = useMemo<string[]>(() => {
-    if (!deleteTarget) return [];
-    const yrSet = new Set<string>();
-    const addYr = (iso?: string) => {
-      if (iso && /^\d{4}/.test(iso)) yrSet.add(iso.slice(0, 4));
+  // Dynamically derive columns per group synced with Master sidebar navigation
+  const groupColumnsMap = useMemo<Record<MonitoringGroupId, MonitoringColumnDef[]>>(() => {
+    const masterNodes = ERP_MODULES.find((m) => m.id === 'master')?.nodes ?? [];
+    const map: Record<MonitoringGroupId, MonitoringColumnDef[]> = {
+      'data-import': [...BASE_GROUP_COLUMNS['data-import']],
+      'catalog-stock-price': [...BASE_GROUP_COLUMNS['catalog-stock-price']],
+      'customer-channel-schedule': [...BASE_GROUP_COLUMNS['customer-channel-schedule']],
     };
-
-    if (deleteTarget.nodeId === 'mst-sales') {
-      transactions.forEach((tx) => addYr(tx.dateISO));
-      dailyPerfRecords.forEach((r) => addYr(r.dateISO));
-    } else if (deleteTarget.nodeId === 'mst-harga') {
-      products.forEach((p) => {
-        if (p.dailyCostByDate) Object.keys(p.dailyCostByDate).forEach(addYr);
-        if (p.dailySellPriceByDate) Object.keys(p.dailySellPriceByDate).forEach(addYr);
-      });
-      uploadLogs
-        .filter((l) => l.importKind === 'master-harga')
-        .forEach((l) => {
-          addYr(l.uploadedAtISO);
-          l.coveredDates?.forEach(addYr);
-        });
-    } else if (deleteTarget.nodeId === 'mst-stok') {
-      dailyStockSnapshots.forEach((s) => addYr(s.dateISO));
-    } else if (deleteTarget.nodeId === 'mst-product') {
-      products.forEach((p) => {
-        if (p.dailyCostByDate) Object.keys(p.dailyCostByDate).forEach(addYr);
-        if (p.dailySellPriceByDate) Object.keys(p.dailySellPriceByDate).forEach(addYr);
-      });
-      uploadLogs
-        .filter((l) => l.importKind === 'master-product' || l.importKind === 'targets')
-        .forEach((l) => {
-          addYr(l.uploadedAtISO);
-          l.coveredDates?.forEach(addYr);
-        });
-    } else {
-      const ds = getSubmenuDatasetByNode(deleteTarget.nodeId);
-      const inspection = inspectStoredMasterDatasetPeriods(ds);
-      inspection.availableYears.forEach((y) => yrSet.add(y));
-    }
-
-    if (yrSet.size === 0) {
-      addYr(dateBounds.endISO);
-      yrSet.add(String(new Date().getFullYear()));
-    }
-    return Array.from(yrSet).sort((a, b) => Number(b) - Number(a));
-  }, [
-    deleteTarget,
-    transactions,
-    dailyPerfRecords,
-    products,
-    dailyStockSnapshots,
-    uploadLogs,
-    cachedMonitoring,
-    dateBounds.endISO,
-  ]);
-
-  // Compute live deletion impact preview using useMemo
-  const deleteModalPreview = useMemo<{
-    count: number;
-    headline: string;
-    note?: string;
-  }>(() => {
-    if (!deleteTarget) return { count: 0, headline: '' };
-    const isAll = deleteYear === 'ALL' && deleteMonth === 'ALL';
-    const monthLabel =
-      DELETE_MONTH_OPTIONS.find((m) => m.value === deleteMonth)?.label ?? deleteMonth;
-    const periodText = isAll
-      ? 'Semua Tahun & Semua Bulan'
-      : deleteYear !== 'ALL' && deleteMonth !== 'ALL'
-        ? `${monthLabel} ${deleteYear}`
-        : deleteYear !== 'ALL'
-          ? `Tahun ${deleteYear} (Semua Bulan)`
-          : `${monthLabel} (Semua Tahun)`;
-
-    if (deleteTarget.nodeId === 'mst-sales') {
-      const txCount = transactions.filter((tx) =>
-        matchesYearMonthPeriod(tx.dateISO, deleteYear, deleteMonth)
-      ).length;
-      const perfCount = dailyPerfRecords.filter((r) =>
-        matchesYearMonthPeriod(r.dateISO, deleteYear, deleteMonth)
-      ).length;
-      const total = txCount + perfCount;
-      return {
-        count: total,
-        headline:
-          total > 0
-            ? `${txCount.toLocaleString('id-ID')} invoice & ${perfCount.toLocaleString('id-ID')} baris performa harian akan dihapus untuk ${periodText}.`
-            : `Tidak ada data Sales yang cocok pada periode ${periodText}.`,
-        note:
-          total > 0
-            ? 'Seluruh report Net Sales, SPD/STD/APC, GM%, dan KPI akan otomatis dihitung ulang secara bersih setelah penghapusan.'
-            : undefined,
-      };
-    }
-
-    if (deleteTarget.nodeId === 'mst-harga') {
-      let dailyEntries = 0;
-      let skuSet = 0;
-      let flatPriced = 0;
-      products.forEach((p) => {
-        let hit = false;
-        if (p.dailyCostByDate) {
-          Object.keys(p.dailyCostByDate).forEach((d) => {
-            if (matchesYearMonthPeriod(d, deleteYear, deleteMonth)) {
-              dailyEntries += 1;
-              hit = true;
-            }
-          });
-        }
-        if (p.dailySellPriceByDate) {
-          Object.keys(p.dailySellPriceByDate).forEach((d) => {
-            if (matchesYearMonthPeriod(d, deleteYear, deleteMonth)) {
-              dailyEntries += 1;
-              hit = true;
-            }
-          });
-        }
-        if (p.costPrice > 0 || p.sellPrice > 0) flatPriced += 1;
-        if (hit) skuSet += 1;
-      });
-      const count = isAll ? dailyEntries + flatPriced : dailyEntries;
-      return {
-        count,
-        headline: isAll
-          ? `${flatPriced.toLocaleString('id-ID')} SKU berharga & ${dailyEntries.toLocaleString('id-ID')} entri harga harian akan dikosongkan (${periodText}).`
-          : dailyEntries > 0
-            ? `${dailyEntries.toLocaleString('id-ID')} entri HPP/Harga Jual harian pada ${skuSet.toLocaleString('id-ID')} SKU akan dihapus untuk ${periodText}.`
-            : `Tidak ada entri harga harian yang cocok pada periode ${periodText}.`,
-        note:
-          !isAll && dailyEntries === 0 && flatPriced > 0
-            ? 'Data harga saat ini tersimpan sebagai harga flat tanpa tanggal. Pilih "Semua Tahun" & "Semua Bulan" untuk mengosongkan harga flat.'
-            : count > 0
-              ? 'Perhitungan HPP & GM% pada seluruh laporan akan otomatis disesuaikan ulang.'
-              : undefined,
-      };
-    }
-
-    if (deleteTarget.nodeId === 'mst-stok') {
-      const snapCount = dailyStockSnapshots.filter((s) =>
-        matchesYearMonthPeriod(s.dateISO, deleteYear, deleteMonth)
-      ).length;
-      return {
-        count: snapCount,
-        headline:
-          snapCount > 0
-            ? `${snapCount.toLocaleString('id-ID')} snapshot stok harian akan dihapus untuk ${periodText}.`
-            : `Tidak ada snapshot stok yang cocok pada periode ${periodText}.`,
-        note:
-          snapCount > 0
-            ? 'Saldo stok aktif per cabang akan diperbarui mengikuti snapshot terbaru yang tersisa.'
-            : undefined,
-      };
-    }
-
-    if (deleteTarget.nodeId === 'mst-product') {
-      if (isAll) {
-        return {
-          count: products.length,
-          headline: `${products.length.toLocaleString('id-ID')} Master Produk & ${itemTargets.length.toLocaleString('id-ID')} Target Item akan dikosongkan.`,
-          note: 'Katalog produk dan target item akan dibersihkan penuh.',
-        };
-      }
-      const matchedLogs = uploadLogs.filter(
-        (l) =>
-          (l.importKind === 'master-product' || l.importKind === 'targets') &&
-          ((l.coveredDates?.some((d) => matchesYearMonthPeriod(d, deleteYear, deleteMonth)) ??
-            false) ||
-            matchesYearMonthPeriod(l.uploadedAtISO.slice(0, 10), deleteYear, deleteMonth))
+    for (const grp of MONITORING_GROUPS) {
+      const extras = masterNodes.filter(
+        (n) => n.section === grp.sidebarSection && !KNOWN_MASTER_NODE_IDS.has(n.id)
       );
-      let datedMatched = 0;
-      products.forEach((p) => {
-        const allDates = [
-          ...Object.keys(p.dailyCostByDate ?? {}),
-          ...Object.keys(p.dailySellPriceByDate ?? {}),
-        ];
-        if (allDates.length > 0) {
-          const hasMatch = allDates.some((d) => matchesYearMonthPeriod(d, deleteYear, deleteMonth));
-          const hasOther = allDates.some((d) => !matchesYearMonthPeriod(d, deleteYear, deleteMonth));
-          if (hasMatch && !hasOther) datedMatched += 1;
-        }
+      extras.forEach((n) => {
+        map[grp.id].push({
+          id: `sidebar-${n.id}`,
+          label: n.label,
+          shortLabel: n.label,
+          unitLabel: 'baris',
+          importKinds: n.importKind ? [n.importKind] : [],
+          nodeId: n.id,
+          uploadImportKind: n.importKind,
+        });
       });
-      const count = datedMatched > 0 ? datedMatched : matchedLogs.length > 0 ? products.length : 0;
-      return {
-        count,
-        headline:
-          count > 0
-            ? `${count.toLocaleString('id-ID')} data Master Product akan dihapus untuk ${periodText}.`
-            : `Tidak ada data Master Product yang cocok pada periode ${periodText}.`,
-        note:
-          count === 0 && products.length > 0
-            ? 'Master Product bersifat katalog SKU tanpa tanggal transaksi. Pilih periode upload terkait atau pilih "Semua Tahun" & "Semua Bulan" untuk menghapus seluruh katalog.'
-            : undefined,
-      };
     }
+    return map;
+  }, []);
 
-    const ds = getSubmenuDatasetByNode(deleteTarget.nodeId);
-    const { matchCount, usesUploadTimestampFallback } = countMatchingMasterDatasetRows(
-      ds,
-      deleteYear,
-      deleteMonth
-    );
-    return {
-      count: matchCount,
-      headline:
-        matchCount > 0
-          ? `${matchCount.toLocaleString('id-ID')} baris data ${deleteTarget.label} akan dihapus untuk ${periodText}.`
-          : `Tidak ada baris data ${deleteTarget.label} yang cocok pada periode ${periodText}.`,
-      note: usesUploadTimestampFallback
-        ? matchCount > 0
-          ? 'Tabel ini tidak memiliki kolom tanggal per baris, sehingga pencocokan menggunakan periode pembaruan dataset terakhir.'
-          : 'Tabel ini tidak memiliki kolom tanggal per baris. Pilih periode pembaruan dataset atau pilih "Semua Tahun" & "Semua Bulan" untuk mengosongkan.'
-        : undefined,
-    };
-  }, [
-    deleteTarget,
-    deleteYear,
-    deleteMonth,
-    transactions,
-    dailyPerfRecords,
-    products,
-    itemTargets,
-    dailyStockSnapshots,
-    uploadLogs,
-    cachedMonitoring,
-  ]);
+  const activeColumns = useMemo<MonitoringColumnDef[]>(
+    () => groupColumnsMap[activeGroup] ?? [],
+    [groupColumnsMap, activeGroup]
+  );
 
-  const handleOpenDeleteModal = (nodeId: MonitoringDeleteTargetNodeId, label: string) => {
-    setDeleteTarget({ nodeId, label });
-    const defaultYr = dateBounds.endISO?.slice(0, 4) || String(new Date().getFullYear());
-    const defaultMo = dateBounds.endISO?.slice(5, 7) || 'ALL';
-    setDeleteYear(defaultYr);
-    setDeleteMonth(defaultMo);
-  };
+  const visibleColumns = useMemo<MonitoringColumnDef[]>(
+    () =>
+      kindFilter === 'all'
+        ? activeColumns
+        : activeColumns.filter((c) => c.id === kindFilter),
+    [activeColumns, kindFilter]
+  );
 
-  const handleConfirmPeriodDelete = () => {
-    if (!deleteTarget || isDeletingPeriod) return;
-    setIsDeletingPeriod(true);
-    try {
-      const submenuKind = SUBMENU_KIND_BY_NODE_ID[deleteTarget.nodeId];
-      if (submenuKind) {
-        const res = deleteStoredMasterDatasetByPeriod(submenuKind, deleteYear, deleteMonth);
-        const monthLabel =
-          DELETE_MONTH_OPTIONS.find((m) => m.value === deleteMonth)?.label ?? deleteMonth;
-        const periodText =
-          deleteYear === 'ALL' && deleteMonth === 'ALL'
-            ? 'Semua Periode'
-            : deleteYear !== 'ALL' && deleteMonth !== 'ALL'
-              ? `${monthLabel} ${deleteYear}`
-              : deleteYear !== 'ALL'
-                ? `Tahun ${deleteYear}`
-                : `${monthLabel} (Semua Tahun)`;
-        if (res.deletedCount > 0) {
-          pushToast(
-            `${res.deletedCount.toLocaleString('id-ID')} baris data ${deleteTarget.label} (${periodText}) berhasil dihapus`,
-            'success'
-          );
-          window.dispatchEvent(new CustomEvent('mdmkt:global-refresh'));
-        } else {
-          pushToast(`Tidak ada data ${deleteTarget.label} pada periode ${periodText}`, 'info');
-        }
-      } else {
-        deleteMasterDataByPeriod(
-          deleteTarget.nodeId as 'mst-sales' | 'mst-harga' | 'mst-stok' | 'mst-product',
-          deleteYear,
-          deleteMonth
-        );
-      }
-
-      invalidateSubmenu(deleteTarget.nodeId as MasterSubmenuCacheKey);
-      invalidateSubmenu('mst-monitoring');
-      refresh();
-      setDeleteTarget(null);
-    } finally {
-      setIsDeletingPeriod(false);
-    }
+  const handleSelectGroup = (nextGroup: MonitoringGroupId) => {
+    setActiveGroup(nextGroup);
+    setKindFilter('all');
+    setHierColFilters({});
+    setHierSort(null);
   };
 
   // Determine active branch scope (respecting TopBar branch selection & RBAC accessible branches)
@@ -701,35 +662,243 @@ export const MonitoringUploadView: React.FC = () => {
     scopedBranchNameByKey,
   ]);
 
-  // Map (DailyUploadKind, dateISO) -> UploadLogEntry[]
-  const logsByKindAndDate = useMemo(() => {
-    const map = new Map<string, UploadLogEntry[]>();
-    uploadLogs.forEach((log) => {
-      if (
-        log.importKind !== 'customer-invoices' &&
-        log.importKind !== 'daily-sales-perf' &&
-        log.importKind !== 'daily-stock' &&
-        log.importKind !== 'oos-report'
-      ) {
-        return;
-      }
-      const mappedKind: DailyUploadKind =
-        log.importKind === 'oos-report' ? 'daily-stock' : log.importKind;
-      log.coveredDates.forEach((dateISO) => {
-        const key = `${mappedKind}::${dateISO}`;
-        const existing = map.get(key);
-        if (existing) {
-          existing.push(log);
-        } else {
-          map.set(key, [log]);
-        }
-      });
+  // Build per-column daily coverage maps for the active Group
+  const activeGroupCoverage = useMemo<Record<string, ColumnCoverageMap>>(() => {
+    const createEmpty = (): ColumnCoverageMap => ({
+      counts: new Map<string, number>(),
+      stores: new Map<string, Set<string>>(),
+      files: new Map<string, UploadLogEntry[]>(),
     });
-    return map;
-  }, [uploadLogs]);
 
-  // Collect all active YYYY-MM month keys to monitor
-  const allMonthKeys = useMemo(() => {
+    const addStoreToMap = (
+      target: Map<string, Set<string>>,
+      dateISO: string,
+      rawStore: string
+    ) => {
+      const clean = rawStore.trim();
+      if (!clean) return;
+      const canonical = scopedBranchNameByKey.get(clean.toLowerCase()) ?? clean;
+      let set = target.get(dateISO);
+      if (!set) {
+        set = new Set<string>();
+        target.set(dateISO, set);
+      }
+      set.add(canonical);
+    };
+
+    const addFileToMap = (
+      target: Map<string, UploadLogEntry[]>,
+      dateISO: string,
+      log: UploadLogEntry
+    ) => {
+      const existing = target.get(dateISO);
+      if (existing) {
+        if (!existing.some((x) => x.id === log.id)) existing.push(log);
+      } else {
+        target.set(dateISO, [log]);
+      }
+    };
+
+    const populateFromLogs = (
+      cov: ColumnCoverageMap,
+      kinds: ImportKind[],
+      opts?: { summaryFilter?: (log: UploadLogEntry) => boolean; fallbackUploadDate?: boolean }
+    ) => {
+      if (kinds.length === 0) return;
+      uploadLogs.forEach((log) => {
+        if (!kinds.includes(log.importKind)) return;
+        if (opts?.summaryFilter && !opts.summaryFilter(log)) return;
+        const dates =
+          log.coveredDates && log.coveredDates.length > 0
+            ? log.coveredDates
+            : opts?.fallbackUploadDate !== false && log.uploadedAtISO
+              ? [log.uploadedAtISO.slice(0, 10)]
+              : [];
+
+        const matchedLogStores: string[] = [];
+        (log.branchLabels ?? []).forEach((lbl) => {
+          const canonical = scopedBranchNameByKey.get(String(lbl || '').trim().toLowerCase());
+          if (canonical) matchedLogStores.push(canonical);
+        });
+        const hasAnyBranchLabels = (log.branchLabels?.length ?? 0) > 0;
+        if (hasAnyBranchLabels && matchedLogStores.length === 0) return;
+
+        dates.forEach((dateISO) => {
+          if (!dateISO || !/^\d{4}-\d{2}-\d{2}$/.test(dateISO)) return;
+          addFileToMap(cov.files, dateISO, log);
+          matchedLogStores.forEach((s) => addStoreToMap(cov.stores, dateISO, s));
+          const prev = cov.counts.get(dateISO) ?? 0;
+          if (prev === 0) {
+            cov.counts.set(dateISO, Math.max(1, log.rowCount || 1));
+          }
+        });
+      });
+    };
+
+    const populateFromStoredDataset = (cov: ColumnCoverageMap, ds: StoredMasterDataset) => {
+      if (!ds || ds.rows.length === 0) return;
+      const dateHeaders = ds.headers.filter((h) => DATASET_DATE_HEADER_RE.test(h));
+      const storeHeaders = ds.headers.filter((h) => DATASET_STORE_HEADER_RE.test(h));
+      let datedRowsFound = 0;
+
+      if (dateHeaders.length > 0) {
+        for (let i = 0; i < ds.rows.length; i++) {
+          const row = ds.rows[i];
+          let iso: string | null = null;
+          for (let j = 0; j < dateHeaders.length; j++) {
+            iso = parseLooseDateToISO(row[dateHeaders[j]]);
+            if (iso) break;
+          }
+          if (!iso) continue;
+          datedRowsFound += 1;
+          cov.counts.set(iso, (cov.counts.get(iso) ?? 0) + 1);
+          if (storeHeaders.length > 0) {
+            for (let s = 0; s < storeHeaders.length; s++) {
+              const sv = String(row[storeHeaders[s]] ?? '').trim();
+              if (sv) {
+                addStoreToMap(cov.stores, iso, sv);
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (datedRowsFound === 0 && ds.updatedAtISO && /^\d{4}-\d{2}-\d{2}/.test(ds.updatedAtISO)) {
+        const updISO = ds.updatedAtISO.slice(0, 10);
+        if ((cov.counts.get(updISO) ?? 0) === 0) {
+          cov.counts.set(updISO, ds.rows.length);
+        }
+      }
+    };
+
+    const result: Record<string, ColumnCoverageMap> = {};
+
+    activeColumns.forEach((col) => {
+      const cov = createEmpty();
+
+      if (col.id === 'sales-invoice') {
+        liveCountMaps.invoiceCounts.forEach((cnt, dt) => cov.counts.set(dt, cnt));
+        liveCountMaps.invoiceStores.forEach((st, dt) => cov.stores.set(dt, new Set(st)));
+        uploadLogs.forEach((log) => {
+          if (log.importKind !== 'customer-invoices') return;
+          log.coveredDates.forEach((dt) => {
+            if (cov.counts.has(dt)) addFileToMap(cov.files, dt, log);
+          });
+        });
+      } else if (col.id === 'sales-spd') {
+        liveCountMaps.perfCounts.forEach((cnt, dt) => cov.counts.set(dt, cnt));
+        liveCountMaps.perfStores.forEach((st, dt) => cov.stores.set(dt, new Set(st)));
+        uploadLogs.forEach((log) => {
+          if (log.importKind !== 'daily-sales-perf') return;
+          log.coveredDates.forEach((dt) => {
+            if (cov.counts.has(dt)) addFileToMap(cov.files, dt, log);
+          });
+        });
+      } else if (col.id === 'cat-stock') {
+        liveCountMaps.stockCounts.forEach((cnt, dt) => cov.counts.set(dt, cnt));
+        liveCountMaps.stockStores.forEach((st, dt) => cov.stores.set(dt, new Set(st)));
+        uploadLogs.forEach((log) => {
+          if (log.importKind !== 'daily-stock' && log.importKind !== 'oos-report') return;
+          log.coveredDates.forEach((dt) => {
+            if (cov.counts.has(dt)) addFileToMap(cov.files, dt, log);
+          });
+        });
+      } else if (col.id === 'cat-product') {
+        populateFromLogs(cov, ['master-product', 'targets'], { fallbackUploadDate: true });
+      } else if (col.id === 'cat-tag-product') {
+        populateFromStoredDataset(cov, cachedMonitoring?.tagProductRows ?? emptyStoredDs);
+        populateFromLogs(cov, ['master-tag-product'], { fallbackUploadDate: true });
+      } else if (col.id === 'cat-pricing-hpp') {
+        products.forEach((p) => {
+          if (!p.dailyCostByDate) return;
+          Object.entries(p.dailyCostByDate).forEach(([dt, val]) => {
+            if (val > 0 && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+              cov.counts.set(dt, (cov.counts.get(dt) ?? 0) + 1);
+            }
+          });
+        });
+        populateFromLogs(cov, ['master-harga'], {
+          fallbackUploadDate: true,
+          summaryFilter: (l) => {
+            const txt = `${l.fileName} ${l.summaryText ?? ''}`.toLowerCase();
+            return !txt.includes('grosir') || txt.includes('hpp');
+          },
+        });
+      } else if (col.id === 'cat-pricing-retail') {
+        products.forEach((p) => {
+          if (!p.dailySellPriceByDate) return;
+          Object.entries(p.dailySellPriceByDate).forEach(([dt, val]) => {
+            if (val > 0 && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+              cov.counts.set(dt, (cov.counts.get(dt) ?? 0) + 1);
+            }
+          });
+        });
+        populateFromLogs(cov, ['master-harga'], {
+          fallbackUploadDate: true,
+          summaryFilter: (l) => {
+            const txt = `${l.fileName} ${l.summaryText ?? ''}`.toLowerCase();
+            return !txt.includes('grosir') && !txt.includes('hpp only');
+          },
+        });
+      } else if (col.id === 'cat-pricing-grosir') {
+        (wholesaleStore.items ?? []).forEach((item) => {
+          const map = item.dailyWholesalePriceByDate;
+          if (map) {
+            Object.entries(map).forEach(([dt, val]) => {
+              if (val > 0 && /^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+                cov.counts.set(dt, (cov.counts.get(dt) ?? 0) + 1);
+              }
+            });
+          } else if (item.wholesalePrice > 0 && item.updatedAtISO) {
+            const dt = item.updatedAtISO.slice(0, 10);
+            if (/^\d{4}-\d{2}-\d{2}$/.test(dt)) {
+              cov.counts.set(dt, (cov.counts.get(dt) ?? 0) + 1);
+            }
+          }
+        });
+        populateFromLogs(cov, ['master-harga'], {
+          fallbackUploadDate: true,
+          summaryFilter: (l) =>
+            `${l.fileName} ${l.summaryText ?? ''}`.toLowerCase().includes('grosir'),
+        });
+      } else if (col.id === 'ccs-member') {
+        populateFromStoredDataset(cov, cachedMonitoring?.memberRows ?? emptyStoredDs);
+        populateFromLogs(cov, ['master-member'], { fallbackUploadDate: true });
+      } else if (col.id === 'ccs-social') {
+        populateFromStoredDataset(cov, cachedMonitoring?.socialRows ?? emptyStoredDs);
+        populateFromLogs(cov, ['master-social-media'], { fallbackUploadDate: true });
+      } else if (col.id === 'ccs-event-cs') {
+        populateFromStoredDataset(cov, cachedMonitoring?.eventCsRows ?? emptyStoredDs);
+        populateFromLogs(cov, ['master-event-cs'], { fallbackUploadDate: true });
+      } else if (col.id === 'ccs-calendar') {
+        hijriCalendar.forEach((entry) => {
+          if (entry.masehiISO && /^\d{4}-\d{2}-\d{2}$/.test(entry.masehiISO)) {
+            cov.counts.set(entry.masehiISO, 1);
+          }
+        });
+      } else {
+        populateFromLogs(cov, col.importKinds, { fallbackUploadDate: true });
+      }
+
+      result[col.id] = cov;
+    });
+
+    return result;
+  }, [
+    activeColumns,
+    liveCountMaps,
+    uploadLogs,
+    products,
+    wholesaleStore,
+    cachedMonitoring,
+    emptyStoredDs,
+    hijriCalendar,
+    scopedBranchNameByKey,
+  ]);
+
+  // Collect all active YYYY-MM month keys to monitor (preserving core KPI range + active group dates)
+  const coreMonthKeys = useMemo(() => {
     const monthSet = new Set<string>();
     const addDate = (iso?: string) => {
       if (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso)) {
@@ -740,7 +909,10 @@ export const MonitoringUploadView: React.FC = () => {
     liveCountMaps.invoiceCounts.forEach((_, d) => addDate(d));
     liveCountMaps.perfCounts.forEach((_, d) => addDate(d));
     liveCountMaps.stockCounts.forEach((_, d) => addDate(d));
-    uploadLogs.forEach((log) => log.coveredDates.forEach((d) => addDate(d)));
+    uploadLogs.forEach((log) => {
+      log.coveredDates.forEach((d) => addDate(d));
+      if (log.uploadedAtISO) addDate(log.uploadedAtISO.slice(0, 10));
+    });
 
     addDate(dateBounds.startISO);
     addDate(dateBounds.endISO);
@@ -749,7 +921,17 @@ export const MonitoringUploadView: React.FC = () => {
     return Array.from(monthSet).sort((a, b) => b.localeCompare(a));
   }, [liveCountMaps, uploadLogs, dateBounds]);
 
-  // Build complete Year -> Month -> Date hierarchy before view filters
+  const allMonthKeys = useMemo(() => {
+    const monthSet = new Set<string>(coreMonthKeys);
+    Object.values(activeGroupCoverage).forEach((cov) => {
+      cov.counts.forEach((_, d) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(d)) monthSet.add(d.slice(0, 7));
+      });
+    });
+    return Array.from(monthSet).sort((a, b) => b.localeCompare(a));
+  }, [coreMonthKeys, activeGroupCoverage]);
+
+  // Build complete Year -> Month -> Date hierarchy dynamically for the active Group
   const fullHierarchy = useMemo<YearGroup[]>(() => {
     const yearMap = new Map<string, MonthGroup[]>();
 
@@ -761,73 +943,47 @@ export const MonitoringUploadView: React.FC = () => {
 
       const totalDays = getDaysInMonth(yearNum, monthNum);
       const dates: DateStatusRow[] = [];
-      let invoiceUploadedDays = 0;
-      let perfUploadedDays = 0;
-      let stockUploadedDays = 0;
+      const colUploadedDays: Record<string, number> = {};
+      activeColumns.forEach((c) => {
+        colUploadedDays[c.id] = 0;
+      });
       const monthFileIds = new Set<string>();
 
       for (let d = 1; d <= totalDays; d++) {
         const dayStr = String(d).padStart(2, '0');
         const dateISO = `${monthKey}-${dayStr}`;
 
-        const invCount = liveCountMaps.invoiceCounts.get(dateISO) ?? 0;
-        const invFiles = logsByKindAndDate.get(`customer-invoices::${dateISO}`) ?? [];
-        const perfCount = liveCountMaps.perfCounts.get(dateISO) ?? 0;
-        const perfFiles = logsByKindAndDate.get(`daily-sales-perf::${dateISO}`) ?? [];
-        const stockCount = liveCountMaps.stockCounts.get(dateISO) ?? 0;
-        const stockFiles = logsByKindAndDate.get(`daily-stock::${dateISO}`) ?? [];
-
-        const invUploaded = invCount > 0;
-        const perfUploaded = perfCount > 0;
-        const stockUploaded = stockCount > 0;
-
-        if (invUploaded) invoiceUploadedDays += 1;
-        if (perfUploaded) perfUploadedDays += 1;
-        if (stockUploaded) stockUploadedDays += 1;
-
+        const cells: Record<string, CellStatus> = {};
         const fileMap = new Map<string, UploadLogEntry>();
-        const activeFiles = [
-          ...(invUploaded ? invFiles : []),
-          ...(perfUploaded ? perfFiles : []),
-          ...(stockUploaded ? stockFiles : []),
-        ];
-        activeFiles.forEach((f) => {
-          fileMap.set(f.id, f);
-          monthFileIds.add(f.id);
-        });
 
-        const invStores = Array.from(liveCountMaps.invoiceStores.get(dateISO) ?? []).sort((a, b) =>
-          a.localeCompare(b, 'id')
-        );
-        const perfStores = Array.from(liveCountMaps.perfStores.get(dateISO) ?? []).sort((a, b) =>
-          a.localeCompare(b, 'id')
-        );
-        const stockStores = Array.from(liveCountMaps.stockStores.get(dateISO) ?? []).sort((a, b) =>
-          a.localeCompare(b, 'id')
-        );
+        activeColumns.forEach((col) => {
+          const cov = activeGroupCoverage[col.id];
+          const rowCount = cov?.counts.get(dateISO) ?? 0;
+          const files = cov?.files.get(dateISO) ?? [];
+          const uploaded = rowCount > 0;
+          if (uploaded) {
+            colUploadedDays[col.id] = (colUploadedDays[col.id] ?? 0) + 1;
+            files.forEach((f) => {
+              fileMap.set(f.id, f);
+              monthFileIds.add(f.id);
+            });
+          }
+          const storeNames = Array.from(cov?.stores.get(dateISO) ?? []).sort((a, b) =>
+            a.localeCompare(b, 'id')
+          );
+          cells[col.id] = {
+            uploaded,
+            rowCount,
+            storeNames,
+            files,
+          };
+        });
 
         dates.push({
           dateISO,
           dayNumber: dayStr,
           dayName: getDayNameID(dateISO),
-          invoice: {
-            uploaded: invUploaded,
-            rowCount: invCount,
-            storeNames: invStores,
-            files: invFiles,
-          },
-          dailyPerf: {
-            uploaded: perfUploaded,
-            rowCount: perfCount,
-            storeNames: perfStores,
-            files: perfFiles,
-          },
-          dailyStock: {
-            uploaded: stockUploaded,
-            rowCount: stockCount,
-            storeNames: stockStores,
-            files: stockFiles,
-          },
+          cells,
           relatedFiles: Array.from(fileMap.values()),
         });
       }
@@ -838,9 +994,7 @@ export const MonitoringUploadView: React.FC = () => {
         monthIndex: monthNum,
         monthLabel: `${MONTHS_FULL_ID[monthNum - 1] ?? monthStr} ${yearStr}`,
         totalDays,
-        invoiceUploadedDays,
-        perfUploadedDays,
-        stockUploadedDays,
+        colUploadedDays,
         dates,
         relatedFilesCount: monthFileIds.size,
       };
@@ -855,15 +1009,22 @@ export const MonitoringUploadView: React.FC = () => {
 
     return Array.from(yearMap.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
-      .map(([year, months]) => ({
-        year,
-        totalDays: months.reduce((s, m) => s + m.totalDays, 0),
-        invoiceUploadedDays: months.reduce((s, m) => s + m.invoiceUploadedDays, 0),
-        perfUploadedDays: months.reduce((s, m) => s + m.perfUploadedDays, 0),
-        stockUploadedDays: months.reduce((s, m) => s + m.stockUploadedDays, 0),
-        months: months.sort((a, b) => b.monthIndex - a.monthIndex),
-      }));
-  }, [allMonthKeys, liveCountMaps, logsByKindAndDate]);
+      .map(([year, months]) => {
+        const colUploadedDays: Record<string, number> = {};
+        activeColumns.forEach((c) => {
+          colUploadedDays[c.id] = months.reduce(
+            (s, m) => s + (m.colUploadedDays[c.id] ?? 0),
+            0
+          );
+        });
+        return {
+          year,
+          totalDays: months.reduce((s, m) => s + m.totalDays, 0),
+          colUploadedDays,
+          months: months.sort((a, b) => b.monthIndex - a.monthIndex),
+        };
+      });
+  }, [allMonthKeys, activeColumns, activeGroupCoverage]);
 
   const availableYears = useMemo(() => fullHierarchy.map((y) => y.year), [fullHierarchy]);
 
@@ -883,23 +1044,14 @@ export const MonitoringUploadView: React.FC = () => {
     }
   }, [fullHierarchy]);
 
-  // Apply interactive Year, File Type, Status, and Search filters to the hierarchy
-  const filteredHierarchy = useMemo<YearGroup[]>(() => {
+  // Apply interactive Year, File Type, Status, Search, and Excel header filters/sort to the hierarchy
+  const baseHierarchy = useMemo<YearGroup[]>(() => {
     const q = searchTerm.trim().toLowerCase();
 
     const matchesStatusForKind = (row: DateStatusRow): boolean => {
       if (statusFilter === 'all') return true;
-      const checkKinds: DailyUploadKind[] =
-        kindFilter === 'all'
-          ? ['customer-invoices', 'daily-sales-perf', 'daily-stock']
-          : [kindFilter];
-
-      const statuses = checkKinds.map((k) => {
-        if (k === 'customer-invoices') return row.invoice.uploaded;
-        if (k === 'daily-sales-perf') return row.dailyPerf.uploaded;
-        return row.dailyStock.uploaded;
-      });
-
+      const checkCols = visibleColumns.length > 0 ? visibleColumns : activeColumns;
+      const statuses = checkCols.map((c) => Boolean(row.cells[c.id]?.uploaded));
       if (statusFilter === 'uploaded') return statuses.some(Boolean);
       return statuses.some((s) => !s);
     };
@@ -945,14 +1097,130 @@ export const MonitoringUploadView: React.FC = () => {
         };
       })
       .filter((y): y is YearGroup => y !== null);
-  }, [fullHierarchy, yearFilter, kindFilter, statusFilter, searchTerm]);
+  }, [fullHierarchy, yearFilter, visibleColumns, activeColumns, statusFilter, searchTerm]);
 
-  // Overall KPI Summary metrics across monitored months
+  const flatBaseDateRows = useMemo<DateStatusRow[]>(() => {
+    const out: DateStatusRow[] = [];
+    for (const yg of baseHierarchy) {
+      for (const mg of yg.months) {
+        for (const d of mg.dates) out.push(d);
+      }
+    }
+    return out;
+  }, [baseHierarchy]);
+
+  const filteredHierarchy = useMemo<YearGroup[]>(() => {
+    const fPeriode = hierColFilters.periode;
+    const fFiles = hierColFilters.files;
+
+    const matchDateRow = (row: DateStatusRow): boolean => {
+      if (!matchColumnFilterValue(row.dateISO, fPeriode)) return false;
+      for (let i = 0; i < visibleColumns.length; i++) {
+        const colId = visibleColumns[i].id;
+        const allowed = hierColFilters[colId];
+        if (allowed && allowed.length > 0) {
+          const uploaded = Boolean(row.cells[colId]?.uploaded);
+          if (!matchColumnFilterValue(uploaded ? 'Sudah Upload' : 'Belum Upload', allowed)) {
+            return false;
+          }
+        }
+      }
+      if (fFiles && fFiles.length > 0) {
+        if (row.relatedFiles.length === 0) {
+          if (!fFiles.includes(EXCEL_EMPTY_TOKEN)) return false;
+        } else {
+          const hit = row.relatedFiles.some((rf) => fFiles.includes(rf.fileName));
+          if (!hit) return false;
+        }
+      }
+      return true;
+    };
+
+    const dir = hierSort?.dir === 'asc' ? 1 : -1;
+    const sortDates = (dates: DateStatusRow[]): DateStatusRow[] => {
+      if (!hierSort) return dates;
+      const copy = [...dates];
+      copy.sort((a, b) => {
+        if (hierSort.col === 'periode') {
+          return a.dateISO.localeCompare(b.dateISO) * dir;
+        }
+        if (hierSort.col === 'files') {
+          const av = a.relatedFiles[0]?.fileName ?? '';
+          const bv = b.relatedFiles[0]?.fileName ?? '';
+          return av.localeCompare(bv, 'id', { numeric: true }) * dir;
+        }
+        const ca = a.cells[hierSort.col];
+        const cb = b.cells[hierSort.col];
+        if (ca || cb) {
+          const av = (ca?.uploaded ? 1e9 : 0) + (ca?.rowCount ?? 0);
+          const bv = (cb?.uploaded ? 1e9 : 0) + (cb?.rowCount ?? 0);
+          return (av - bv) * dir;
+        }
+        return 0;
+      });
+      return copy;
+    };
+
+    const groups = baseHierarchy
+      .map((yg) => {
+        let months = yg.months
+          .map((mg) => {
+            const matchedDates = sortDates(mg.dates.filter(matchDateRow));
+            if (matchedDates.length === 0) return null;
+            return { ...mg, dates: matchedDates };
+          })
+          .filter((m): m is MonthGroup => m !== null);
+        if (months.length === 0) return null;
+        if (hierSort?.col === 'periode') {
+          months = [...months].sort((a, b) => a.monthKey.localeCompare(b.monthKey) * dir);
+        }
+        return { ...yg, months };
+      })
+      .filter((y): y is YearGroup => y !== null);
+
+    if (hierSort?.col === 'periode') {
+      groups.sort((a, b) => a.year.localeCompare(b.year) * dir);
+    }
+    return groups;
+  }, [baseHierarchy, visibleColumns, hierColFilters, hierSort]);
+
+  const hasActiveHierFilter = useMemo(
+    () =>
+      Object.values(hierColFilters).some((v) => v && v.length > 0) || hierSort !== null,
+    [hierColFilters, hierSort]
+  );
+
+  const setHierColFilter = (col: string, nextValues: string[], isAll: boolean) => {
+    setHierColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || nextValues.length === 0) delete next[col];
+      else next[col] = nextValues;
+      return next;
+    });
+  };
+
+  // Overall KPI Summary metrics across monitored months (always fixed to top 5 core KPI cards)
   const summaryStats = useMemo(() => {
-    const totalDays = fullHierarchy.reduce((s, y) => s + y.totalDays, 0);
-    const invDays = fullHierarchy.reduce((s, y) => s + y.invoiceUploadedDays, 0);
-    const perfDays = fullHierarchy.reduce((s, y) => s + y.perfUploadedDays, 0);
-    const stockDays = fullHierarchy.reduce((s, y) => s + y.stockUploadedDays, 0);
+    let totalDays = 0;
+    let invDays = 0;
+    let perfDays = 0;
+    let stockDays = 0;
+
+    coreMonthKeys.forEach((mk) => {
+      const [yStr, mStr] = mk.split('-');
+      const yNum = Number(yStr);
+      const mNum = Number(mStr);
+      if (!yNum || !mNum) return;
+      const days = getDaysInMonth(yNum, mNum);
+      totalDays += days;
+      for (let d = 1; d <= days; d++) {
+        const dt = `${mk}-${String(d).padStart(2, '0')}`;
+        if ((liveCountMaps.invoiceCounts.get(dt) ?? 0) > 0) invDays += 1;
+        if ((liveCountMaps.perfCounts.get(dt) ?? 0) > 0) perfDays += 1;
+        if ((liveCountMaps.stockCounts.get(dt) ?? 0) > 0) stockDays += 1;
+      }
+    });
+
     const activeUniqueDates = new Set<string>([
       ...Array.from(liveCountMaps.invoiceCounts.keys()),
       ...Array.from(liveCountMaps.perfCounts.keys()),
@@ -963,6 +1231,7 @@ export const MonitoringUploadView: React.FC = () => {
       totalFiles: uploadLogs.length,
       totalRowsLogged: uploadLogs.reduce((s, l) => s + l.rowCount, 0),
       totalDays,
+      monitoredMonthCount: coreMonthKeys.length,
       activeUniqueDates,
       invDays,
       invPct: totalDays > 0 ? (invDays / totalDays) * 100 : 0,
@@ -971,10 +1240,20 @@ export const MonitoringUploadView: React.FC = () => {
       stockDays,
       stockPct: totalDays > 0 ? (stockDays / totalDays) * 100 : 0,
     };
-  }, [fullHierarchy, liveCountMaps, uploadLogs]);
+  }, [coreMonthKeys, liveCountMaps, uploadLogs]);
 
-  // Filtered uploaded file list
-  const filteredUploadLogs = useMemo(() => {
+  const getLogDateRangeText = (log: UploadLogEntry): string => {
+    const firstDate = log.coveredDates[0];
+    const lastDate = log.coveredDates[log.coveredDates.length - 1];
+    return log.coveredDates.length === 0
+      ? 'Non-harian (Master/Target)'
+      : firstDate === lastDate
+        ? `${formatDateID(firstDate)} · 1 hari`
+        : `${formatDateID(firstDate)} – ${formatDateID(lastDate)} · ${log.coveredDates.length} hari`;
+  };
+
+  // Base filtered uploaded file list (before column Excel filters)
+  const baseUploadLogs = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return uploadLogs.filter((log) => {
       if (fileListKindFilter.length > 0 && !fileListKindFilter.includes(log.importKind)) return false;
@@ -990,9 +1269,77 @@ export const MonitoringUploadView: React.FC = () => {
     });
   }, [uploadLogs, fileListKindFilter, searchTerm]);
 
+  // Filtered & sorted uploaded file list with ExcelHeaderFilter
+  const filteredUploadLogs = useMemo(() => {
+    const rows = baseUploadLogs.filter((log) => {
+      if (!matchColumnFilterValue(formatDateTimeID(log.uploadedAtISO), logColFilters.uploadedAt)) {
+        return false;
+      }
+      if (!matchColumnFilterValue(log.fileName, logColFilters.fileName)) return false;
+      if (!matchColumnFilterValue(IMPORT_KIND_LABELS[log.importKind], logColFilters.importKind)) {
+        return false;
+      }
+      if (!matchColumnFilterValue(getLogDateRangeText(log), logColFilters.dateRange)) return false;
+      if (!matchColumnFilterValue(log.rowCount, logColFilters.volume)) return false;
+      if (
+        !matchColumnFilterValue(
+          `${log.uploadedByName} (@${log.uploadedByUsername})`,
+          logColFilters.uploadedBy
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+
+    if (!logSort) return rows;
+    const dir = logSort.dir === 'asc' ? 1 : -1;
+    const sorted = [...rows];
+    sorted.sort((a, b) => {
+      if (logSort.col === 'uploadedAt') {
+        return a.uploadedAtISO.localeCompare(b.uploadedAtISO) * dir;
+      }
+      if (logSort.col === 'fileName') {
+        return a.fileName.localeCompare(b.fileName, 'id', { numeric: true }) * dir;
+      }
+      if (logSort.col === 'importKind') {
+        return (
+          IMPORT_KIND_LABELS[a.importKind].localeCompare(IMPORT_KIND_LABELS[b.importKind], 'id') *
+          dir
+        );
+      }
+      if (logSort.col === 'dateRange') {
+        return (a.coveredDates[0] ?? '').localeCompare(b.coveredDates[0] ?? '') * dir;
+      }
+      if (logSort.col === 'volume') {
+        return (a.rowCount - b.rowCount) * dir;
+      }
+      if (logSort.col === 'uploadedBy') {
+        return a.uploadedByName.localeCompare(b.uploadedByName, 'id') * dir;
+      }
+      return 0;
+    });
+    return sorted;
+  }, [baseUploadLogs, logColFilters, logSort]);
+
+  const hasActiveLogFilter = useMemo(
+    () =>
+      Object.values(logColFilters).some((v) => v && v.length > 0) || logSort !== null,
+    [logColFilters, logSort]
+  );
+
+  const setLogColFilter = (col: string, nextValues: string[], isAll: boolean) => {
+    setLogColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || nextValues.length === 0) delete next[col];
+      else next[col] = nextValues;
+      return next;
+    });
+  };
+
   useEffect(() => {
     setLogPage(1);
-  }, [fileListKindFilter, searchTerm, uploadLogs.length]);
+  }, [fileListKindFilter, searchTerm, uploadLogs.length, logColFilters, logSort]);
 
   const paginatedUploadLogs = useMemo(() => {
     const start = (logPage - 1) * LOG_PAGE_SIZE;
@@ -1031,12 +1378,7 @@ export const MonitoringUploadView: React.FC = () => {
       'Bulan',
       'Tanggal',
       'Hari',
-      'Status Sales Invoice',
-      'Jumlah Invoice',
-      'Status SPD STD APC',
-      'Baris SPD STD APC',
-      'Status Stok Harian',
-      'Baris Stok Harian',
+      ...visibleColumns.flatMap((col) => [`Status ${col.label}`, `Jumlah ${col.label}`]),
       'Nama File Upload Terkait',
     ];
     const rows: Array<Array<string | number>> = [];
@@ -1048,30 +1390,41 @@ export const MonitoringUploadView: React.FC = () => {
             mg.monthLabel,
             row.dateISO,
             row.dayName,
-            row.invoice.uploaded ? 'Sudah Upload' : 'Belum Upload',
-            row.invoice.rowCount,
-            row.dailyPerf.uploaded ? 'Sudah Upload' : 'Belum Upload',
-            row.dailyPerf.rowCount,
-            row.dailyStock.uploaded ? 'Sudah Upload' : 'Belum Upload',
-            row.dailyStock.rowCount,
+            ...visibleColumns.flatMap((col) => {
+              const cell = row.cells[col.id];
+              return [cell?.uploaded ? 'Sudah Upload' : 'Belum Upload', cell?.rowCount ?? 0];
+            }),
             row.relatedFiles.map((f) => f.fileName).join(' | ') || '-',
           ]);
         });
       });
     });
-    exportToCSV(`monitoring-upload-${REFERENCE_TODAY_ISO}.csv`, headers, rows);
+    exportToCSV(`monitoring-upload-${activeGroup}-${REFERENCE_TODAY_ISO}.csv`, headers, rows);
   };
 
-  const showInvoiceCol = kindFilter === 'all' || kindFilter === 'customer-invoices';
-  const showPerfCol = kindFilter === 'all' || kindFilter === 'daily-sales-perf';
-  const showStockCol = kindFilter === 'all' || kindFilter === 'daily-stock';
+  const handleQuickUploadForColumn = (col: MonitoringColumnDef) => {
+    if (col.uploadImportKind) {
+      navigateToMasterImport(col.uploadImportKind);
+      return;
+    }
+    if (col.nodeId) {
+      openModule('master', col.nodeId);
+      return;
+    }
+    navigateToMasterImport('customer-invoices');
+  };
 
-  const renderDateCell = (cell: CellStatus, kind: DailyUploadKind) => {
-    const meta = DAILY_KIND_META[kind];
-    if (cell.uploaded) {
-      const storeCount = cell.storeNames.length;
-      const detailTooltip = `${cell.rowCount.toLocaleString('id-ID')} ${meta.unitLabel}${
-        cell.files.length > 0 ? ` · ${cell.files[0].fileName}` : ''
+  const renderDateCell = (cell: CellStatus | undefined, col: MonitoringColumnDef) => {
+    const safeCell: CellStatus = cell ?? {
+      uploaded: false,
+      rowCount: 0,
+      storeNames: [],
+      files: [],
+    };
+    if (safeCell.uploaded) {
+      const storeCount = safeCell.storeNames.length;
+      const detailTooltip = `${safeCell.rowCount.toLocaleString('id-ID')} ${col.unitLabel}${
+        safeCell.files.length > 0 ? ` · ${safeCell.files[0].fileName}` : ''
       }`;
 
       return (
@@ -1087,7 +1440,7 @@ export const MonitoringUploadView: React.FC = () => {
           </div>
           {storeCount > 0 ? (
             <div className="flex flex-wrap gap-1 max-w-[260px]">
-              {cell.storeNames.map((storeName) => (
+              {safeCell.storeNames.map((storeName) => (
                 <span
                   key={storeName}
                   className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[#FAF6EF] text-[#3B2314] border border-[#E6DCC6] dark:bg-slate-800 dark:text-slate-200 dark:border-slate-700 leading-tight"
@@ -1098,7 +1451,7 @@ export const MonitoringUploadView: React.FC = () => {
             </div>
           ) : (
             <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-              {cell.rowCount.toLocaleString('id-ID')} {meta.unitLabel}
+              {safeCell.rowCount.toLocaleString('id-ID')} {col.unitLabel}
             </div>
           )}
         </div>
@@ -1114,8 +1467,8 @@ export const MonitoringUploadView: React.FC = () => {
         {canImport && (
           <button
             type="button"
-            onClick={() => navigateToMasterImport(kind)}
-            className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-[#F9A602] dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors whitespace-nowrap shrink-0"
+            onClick={() => handleQuickUploadForColumn(col)}
+            className="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-[#5C4E0E] dark:text-[#F59E0B] hover:bg-[#FAF5E4] dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Upload
           </button>
@@ -1306,7 +1659,7 @@ export const MonitoringUploadView: React.FC = () => {
             <span className="text-sm font-normal text-slate-400"> / {summaryStats.totalDays} hr</span>
           </div>
           <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-            {allMonthKeys.length} bulan kalender terpantau
+            {summaryStats.monitoredMonthCount} bulan kalender terpantau
           </div>
         </div>
 
@@ -1347,200 +1700,65 @@ export const MonitoringUploadView: React.FC = () => {
         </div>
       </div>
 
-      {/* Monitoring Status Master Data (Submenu Sales s/d Tag Product) */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 space-y-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-              Monitoring Master Data (Sales s/d Tag Product)
-            </h2>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {(() => {
-            const latestLogFor = (kinds: ImportKind[]) =>
-              uploadLogs.find((l) => kinds.includes(l.importKind));
-
-            const emptyDs = { headers: [], rows: [], updatedAtISO: '' };
-            const explicitPerfCount =
-              cachedMonitoring?.explicitPerfCount ??
-              dailyPerfRecords.filter((r) => r.source !== 'tx-aggregated').length;
-            const memberData = cachedMonitoring?.memberRows ?? emptyDs;
-            const socialData = cachedMonitoring?.socialRows ?? emptyDs;
-            const eventCsData = cachedMonitoring?.eventCsRows ?? emptyDs;
-            const tagProductData = cachedMonitoring?.tagProductRows ?? emptyDs;
-            const hargaCount = products.filter((p) => p.sellPrice > 0 || p.costPrice > 0).length;
-
-            const masterItems: Array<{
-              nodeId: MonitoringDeleteTargetNodeId;
-              label: string;
-              countText: string;
-              hasData: boolean;
-              lastLog?: UploadLogEntry;
-            }> = [
-              {
-                nodeId: 'mst-sales',
-                label: 'Sales',
-                countText: `${transactions.length.toLocaleString('id-ID')} inv · ${explicitPerfCount.toLocaleString('id-ID')} SPD`,
-                hasData: transactions.length > 0 || explicitPerfCount > 0,
-                lastLog: latestLogFor(['customer-invoices', 'daily-sales-perf']),
-              },
-              {
-                nodeId: 'mst-harga',
-                label: 'Harga',
-                countText: `${hargaCount.toLocaleString('id-ID')} SKU berharga`,
-                hasData: hargaCount > 0,
-                lastLog: latestLogFor(['master-harga']),
-              },
-              {
-                nodeId: 'mst-stok',
-                label: 'Stok',
-                countText: `${dailyStockSnapshots.length.toLocaleString('id-ID')} snapshot`,
-                hasData: dailyStockSnapshots.length > 0,
-                lastLog: latestLogFor(['daily-stock']),
-              },
-              {
-                nodeId: 'mst-member',
-                label: 'Member',
-                countText: `${memberData.rows.length.toLocaleString('id-ID')} member`,
-                hasData: memberData.rows.length > 0,
-                lastLog: latestLogFor(['master-member']),
-              },
-              {
-                nodeId: 'mst-social-media',
-                label: 'Social Media',
-                countText: `${socialData.rows.length.toLocaleString('id-ID')} akun`,
-                hasData: socialData.rows.length > 0,
-                lastLog: latestLogFor(['master-social-media']),
-              },
-              {
-                nodeId: 'mst-event-cs',
-                label: 'Event & CS',
-                countText: `${eventCsData.rows.length.toLocaleString('id-ID')} item`,
-                hasData: eventCsData.rows.length > 0,
-                lastLog: latestLogFor(['master-event-cs']),
-              },
-              {
-                nodeId: 'mst-product',
-                label: 'Product',
-                countText: `${products.length.toLocaleString('id-ID')} SKU · ${itemTargets.length} target`,
-                hasData: products.length > 0,
-                lastLog: latestLogFor(['master-product', 'targets']),
-              },
-              {
-                nodeId: 'mst-tag-product',
-                label: 'Tag Product',
-                countText: `${tagProductData.rows.length.toLocaleString('id-ID')} tag`,
-                hasData: tagProductData.rows.length > 0,
-                lastLog: latestLogFor(['master-tag-product']),
-              },
-            ];
-
-            return masterItems.map((item) => (
-              <div
-                key={item.nodeId}
-                className="rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 flex flex-col justify-between gap-2.5"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {item.label}
-                    </div>
-                    <div className="text-[11px] font-mono-num text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                      {item.countText}
-                    </div>
-                  </div>
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                      item.hasData
-                        ? 'text-emerald-700 dark:text-emerald-400'
-                        : 'text-rose-600 dark:text-rose-400'
-                    }`}
-                  >
-                    {item.hasData ? (
-                      <>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Terisi</span>
-                      </>
-                    ) : (
-                      <>
-                        <AlertCircle className="w-3.5 h-3.5" />
-                        <span>Belum Upload</span>
-                      </>
-                    )}
-                  </span>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-700/60">
-                  <div
-                    className="text-[11px] text-slate-400 truncate min-w-0"
-                    title={item.lastLog?.fileName || 'Belum ada riwayat upload file'}
-                  >
-                    {item.lastLog
-                      ? `${item.lastLog.fileName}`
-                      : item.hasData
-                        ? 'Data master aktif'
-                        : 'Belum ada file'}
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {canClearData && (
-                      <button
-                        type="button"
-                        onClick={() => handleOpenDeleteModal(item.nodeId, item.label)}
-                        disabled={!item.hasData}
-                        title={`Hapus data ${item.label} berdasarkan Bulan & Tahun`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-rose-200/80 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/40 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>Hapus Data</span>
-                      </button>
-                    )}
-                    {canImport && (
-                      <button
-                        type="button"
-                        onClick={() => openModule('master', item.nodeId)}
-                        className="text-[11px] font-semibold text-[#F9A602] dark:text-indigo-400 hover:underline whitespace-nowrap shrink-0"
-                      >
-                        Upload →
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ));
-          })()}
-        </div>
-      </div>
-
-      {/* Section 1: Tabel Hierarki Tahun -> Bulan -> Tanggal */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-        <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 space-y-3.5">
+      {/* Section 1: Tabel Hierarki Tahun -> Bulan -> Tanggal (Dynamic Per Sidebar Group) */}
+      <div className="bg-white dark:bg-[#0B1021] rounded-2xl border border-[#E8E2CC] dark:border-[#263044] overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-[#E8E2CC] dark:border-[#263044] space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
-              <CalendarCheck2 className="w-5 h-5 text-[#F9A602] shrink-0" />
-              <div>
-                <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
-                  Cek Status Upload Per Tanggal (Tahun → Bulan → Tanggal)
-                </h2>
-              </div>
+              <CalendarCheck2 className="w-5 h-5 text-[#5C4E0E] dark:text-[#F59E0B] shrink-0" />
+              <h2 className="font-display text-base font-bold text-[#5C4E0E] dark:text-white">
+                Cek Status Upload Per Tanggal (Tahun → Bulan → Tanggal)
+              </h2>
             </div>
 
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleExpandAll}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-[#263044] text-xs font-medium text-[#5C4E0E] dark:text-slate-200 hover:bg-[#FDF9EC] dark:hover:bg-[#151C2C] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Buka Semua
               </button>
               <button
                 type="button"
                 onClick={handleCollapseAll}
-                className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-[#263044] text-xs font-medium text-[#5C4E0E] dark:text-slate-200 hover:bg-[#FDF9EC] dark:hover:bg-[#151C2C] whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Tutup Semua
               </button>
+            </div>
+          </div>
+
+          {/* Group Selector Tabs (Mirrors Left Sidebar Master Sections) */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#FDF9EC] dark:bg-[#151C2C] border border-[#E8E2CC] dark:border-[#263044]">
+              {MONITORING_GROUPS.map((grp) => {
+                const isActive = activeGroup === grp.id;
+                const colCount = (groupColumnsMap[grp.id] ?? []).length;
+                return (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    onClick={() => handleSelectGroup(grp.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-[#5C4E0E] text-white dark:bg-[#F59E0B] dark:text-slate-950 font-bold shadow-xs'
+                        : 'text-[#5C4E0E]/85 dark:text-slate-300 hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-800 font-semibold'
+                    }`}
+                  >
+                    <span>{grp.label}</span>
+                    <span
+                      className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono-num ${
+                        isActive
+                          ? 'bg-white/20 text-white dark:bg-slate-950/20 dark:text-slate-950'
+                          : 'bg-[#DDD5B8]/70 text-[#5C4E0E] dark:bg-slate-800 dark:text-slate-400'
+                      }`}
+                    >
+                      {colCount}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -1562,36 +1780,40 @@ export const MonitoringUploadView: React.FC = () => {
                     const { year } = extractYearMonthFromISO(endISO);
                     setYearFilter(String(year));
                   }}
-                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-[#263044] bg-[#FDF9EC] dark:bg-[#151C2C] hover:border-[#5C4E0E] dark:hover:border-[#F59E0B] text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 />
               );
             })()}
 
-            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
-              {(
-                [
-                  { id: 'all', label: 'Semua Jenis' },
-                  { id: 'customer-invoices', label: 'Sales Invoice' },
-                  { id: 'daily-sales-perf', label: 'SPD, STD & APC' },
-                  { id: 'daily-stock', label: 'Stok Harian' },
-                ] as const
-              ).map((item) => (
+            <div className="inline-flex flex-wrap items-center gap-0.5 p-1 rounded-xl bg-[#FDF9EC] dark:bg-[#151C2C] border border-[#E8E2CC] dark:border-[#263044] text-xs">
+              <button
+                type="button"
+                onClick={() => setKindFilter('all')}
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  kindFilter === 'all'
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#0B1021] dark:text-[#F59E0B] shadow-xs'
+                    : 'text-[#5C4E0E]/80 dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
+                }`}
+              >
+                Semua Jenis
+              </button>
+              {activeColumns.map((col) => (
                 <button
-                  key={item.id}
+                  key={col.id}
                   type="button"
-                  onClick={() => setKindFilter(item.id)}
-                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    kindFilter === item.id
-                      ? 'bg-white dark:bg-slate-900 text-[#F9A602] shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  onClick={() => setKindFilter(col.id)}
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    kindFilter === col.id
+                      ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#0B1021] dark:text-[#F59E0B] shadow-xs'
+                      : 'text-[#5C4E0E]/80 dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
                   }`}
                 >
-                  {item.label}
+                  {col.shortLabel}
                 </button>
               ))}
             </div>
 
-            <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
+            <div className="inline-flex items-center p-1 rounded-xl bg-[#FDF9EC] dark:bg-[#151C2C] border border-[#E8E2CC] dark:border-[#263044] text-xs">
               {(
                 [
                   { id: 'all', label: 'Semua Status' },
@@ -1603,10 +1825,10 @@ export const MonitoringUploadView: React.FC = () => {
                   key={item.id}
                   type="button"
                   onClick={() => setStatusFilter(item.id)}
-                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     statusFilter === item.id
-                      ? 'bg-white dark:bg-slate-900 text-[#F9A602] shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#0B1021] dark:text-[#F59E0B] shadow-xs'
+                      : 'text-[#5C4E0E]/80 dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
                   }`}
                 >
                   {item.label}
@@ -1621,186 +1843,268 @@ export const MonitoringUploadView: React.FC = () => {
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Cari tanggal (18/11/2026), bulan, atau nama file..."
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#F9A602]"
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-[#263044] bg-[#FDF9EC]/60 dark:bg-[#151C2C] text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#5C4E0E] dark:focus:border-[#F59E0B]"
               />
             </div>
+
+            {hasActiveHierFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHierColFilters({});
+                  setHierSort(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Filter</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {/* Hierarchical Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse min-w-[780px]">
-            <thead>
-              <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                <th className="py-3 px-4 w-[240px]">Periode (Tahun / Bulan / Tanggal)</th>
-                {showInvoiceCol && <th className="py-3 px-4">Sales Invoice</th>}
-                {showPerfCol && <th className="py-3 px-4">SPD, STD &amp; APC</th>}
-                {showStockCol && <th className="py-3 px-4">Stok Harian</th>}
-                <th className="py-3 px-4">File Upload Terkait</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-              {filteredHierarchy.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-10 text-center text-slate-500 dark:text-slate-400">
-                    Tidak ada tanggal atau grup bulan yang sesuai dengan filter saat ini.
-                  </td>
+        {/* Hierarchical Table (Freeze Panes + Dynamic Group Columns + Header Excel Filter/Sort) */}
+        <div className="p-3">
+          <FreezeTableContainer maxHeightClass="max-h-[480px]">
+            <table className="w-full text-left border-separate border-spacing-0 min-w-[880px]">
+              <thead>
+                <tr className="text-[11px] uppercase tracking-wider">
+                  <th
+                    className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[260px] min-w-[260px] max-w-[260px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                  >
+                    <ExcelHeaderFilter
+                      label="Periode (Tahun / Bulan / Tanggal)"
+                      colKey="periode"
+                      getOptions={() =>
+                        buildColumnFilterOptions(flatBaseDateRows, (r) => r.dateISO, {
+                          formatLabel: (iso) => {
+                            const row = flatBaseDateRows.find((d) => d.dateISO === String(iso));
+                            return `${formatDateID(String(iso))}${row ? ` (${row.dayName})` : ''}`;
+                          },
+                        })
+                      }
+                      selectedValues={hierColFilters.periode ?? []}
+                      onApplyFilter={(vals, isAll) => setHierColFilter('periode', vals, isAll)}
+                      sortState={hierSort}
+                      onSortChange={setHierSort}
+                      searchPlaceholder="Cari tanggal / bulan..."
+                    />
+                  </th>
+                  {visibleColumns.map((col) => (
+                    <th key={col.id} className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[190px]`}>
+                      <ExcelHeaderFilter
+                        label={col.label}
+                        colKey={col.id}
+                        getOptions={() =>
+                          buildColumnFilterOptions(flatBaseDateRows, (r) =>
+                            r.cells[col.id]?.uploaded ? 'Sudah Upload' : 'Belum Upload'
+                          )
+                        }
+                        selectedValues={hierColFilters[col.id] ?? []}
+                        onApplyFilter={(vals, isAll) => setHierColFilter(col.id, vals, isAll)}
+                        sortState={hierSort}
+                        onSortChange={setHierSort}
+                        searchPlaceholder={`Cari status ${col.shortLabel}...`}
+                      />
+                    </th>
+                  ))}
+                  <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[230px]`}>
+                    <ExcelHeaderFilter
+                      label="File Upload Terkait"
+                      colKey="files"
+                      getOptions={() => {
+                        const fileCounts = new Map<string, number>();
+                        let emptyCount = 0;
+                        flatBaseDateRows.forEach((r) => {
+                          if (r.relatedFiles.length === 0) {
+                            emptyCount += 1;
+                          } else {
+                            const seen = new Set<string>();
+                            r.relatedFiles.forEach((f) => {
+                              if (!seen.has(f.fileName)) {
+                                seen.add(f.fileName);
+                                fileCounts.set(f.fileName, (fileCounts.get(f.fileName) ?? 0) + 1);
+                              }
+                            });
+                          }
+                        });
+                        const opts = Array.from(fileCounts.entries())
+                          .sort((a, b) => a[0].localeCompare(b[0], 'id', { numeric: true }))
+                          .map(([fn, cnt]) => ({
+                            value: fn,
+                            label: fn,
+                            rightText: `${cnt.toLocaleString('id-ID')} tgl`,
+                            searchText: fn,
+                          }));
+                        if (emptyCount > 0) {
+                          opts.push({
+                            value: EXCEL_EMPTY_TOKEN,
+                            label: '(Belum ada file / -)',
+                            rightText: `${emptyCount.toLocaleString('id-ID')} tgl`,
+                            searchText: 'kosong belum ada file -',
+                          });
+                        }
+                        return opts;
+                      }}
+                      selectedValues={hierColFilters.files ?? []}
+                      onApplyFilter={(vals, isAll) => setHierColFilter('files', vals, isAll)}
+                      sortState={hierSort}
+                      onSortChange={setHierSort}
+                      searchPlaceholder="Cari nama file..."
+                    />
+                  </th>
                 </tr>
-              ) : (
-                filteredHierarchy.map((yg) => {
-                  const yearOpen = Boolean(expandedYears[yg.year]);
-                  return (
-                    <React.Fragment key={yg.year}>
-                      {/* LEVEL 1: YEAR ROW */}
-                      <tr
-                        onClick={() => toggleYear(yg.year)}
-                        className="bg-slate-50/90 dark:bg-slate-800/50 hover:bg-slate-100/80 dark:hover:bg-slate-800 cursor-pointer transition-colors"
-                      >
-                        <td className="py-3 px-4">
-                          <div className="flex items-center gap-2 font-display text-sm font-bold text-slate-900 dark:text-white">
-                            {yearOpen ? (
-                              <ChevronDown className="w-4 h-4 text-[#F9A602] shrink-0" />
-                            ) : (
-                              <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                            )}
-                            <span className="font-mono-num">Tahun {yg.year}</span>
-                            <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                              · {yg.months.length} bulan
-                            </span>
-                          </div>
-                        </td>
-                        {showInvoiceCol && (
-                          <td className="py-3 px-4">
-                            {renderGroupProgressCell(yg.invoiceUploadedDays, yg.totalDays)}
+              </thead>
+              <tbody className="text-xs">
+                {filteredHierarchy.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={visibleColumns.length + 2}
+                      className="py-10 text-center text-slate-500 dark:text-slate-400"
+                    >
+                      Tidak ada tanggal atau grup bulan yang sesuai dengan filter saat ini.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredHierarchy.map((yg) => {
+                    const yearOpen = Boolean(expandedYears[yg.year]);
+                    return (
+                      <React.Fragment key={yg.year}>
+                        {/* LEVEL 1: YEAR ROW */}
+                        <tr
+                          onClick={() => toggleYear(yg.year)}
+                          className="group bg-[#FDF9EC] dark:bg-[#151C2C] hover:bg-[#F5EED6] dark:hover:bg-[#1E293B] cursor-pointer transition-colors"
+                        >
+                          <td className="sticky left-0 z-20 w-[260px] min-w-[260px] max-w-[260px] py-3 px-3 bg-[#FDF9EC] dark:bg-[#151C2C] group-hover:bg-[#F5EED6] dark:group-hover:bg-[#1E293B] border-b border-r border-[#C9BE98] dark:border-[#263044] shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]">
+                            <div className="flex items-center gap-2 font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
+                              {yearOpen ? (
+                                <ChevronDown className="w-4 h-4 text-[#F9A602] shrink-0" />
+                              ) : (
+                                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                              )}
+                              <span className="font-mono-num">Tahun {yg.year}</span>
+                              <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                                · {yg.months.length} bulan
+                              </span>
+                            </div>
                           </td>
-                        )}
-                        {showPerfCol && (
-                          <td className="py-3 px-4">
-                            {renderGroupProgressCell(yg.perfUploadedDays, yg.totalDays)}
+                          {visibleColumns.map((col) => (
+                            <td
+                              key={`${yg.year}-${col.id}`}
+                              className="py-3 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B]"
+                            >
+                              {renderGroupProgressCell(yg.colUploadedDays[col.id] ?? 0, yg.totalDays)}
+                            </td>
+                          ))}
+                          <td className="py-3 px-3 border-b border-[#E8E2CC] dark:border-[#1E293B] text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                            Klik untuk {yearOpen ? 'tutup' : 'buka'} rincian bulan
                           </td>
-                        )}
-                        {showStockCol && (
-                          <td className="py-3 px-4">
-                            {renderGroupProgressCell(yg.stockUploadedDays, yg.totalDays)}
-                          </td>
-                        )}
-                        <td className="py-3 px-4 text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                          Klik untuk {yearOpen ? 'tutup' : 'buka'} rincian bulan
-                        </td>
-                      </tr>
+                        </tr>
 
-                      {/* LEVEL 2: MONTH ROWS */}
-                      {yearOpen &&
-                        yg.months.map((mg) => {
-                          const monthOpen = Boolean(expandedMonths[mg.monthKey]);
-                          return (
-                            <React.Fragment key={mg.monthKey}>
-                              <tr
-                                onClick={() => toggleMonth(mg.monthKey)}
-                                className="bg-white dark:bg-slate-900 hover:bg-indigo-50/40 dark:hover:bg-slate-800/40 cursor-pointer transition-colors"
-                              >
-                                <td className="py-2.5 pl-9 pr-4">
-                                  <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
-                                    {monthOpen ? (
-                                      <ChevronDown className="w-4 h-4 text-[#F9A602] shrink-0" />
-                                    ) : (
-                                      <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-                                    )}
-                                    <span>{mg.monthLabel}</span>
-                                    <span className="text-[11px] font-normal text-slate-400 font-mono-num">
-                                      ({mg.dates.length} tgl)
-                                    </span>
-                                  </div>
-                                </td>
-                                {showInvoiceCol && (
-                                  <td className="py-2.5 px-4">
-                                    {renderGroupProgressCell(mg.invoiceUploadedDays, mg.totalDays)}
-                                  </td>
-                                )}
-                                {showPerfCol && (
-                                  <td className="py-2.5 px-4">
-                                    {renderGroupProgressCell(mg.perfUploadedDays, mg.totalDays)}
-                                  </td>
-                                )}
-                                {showStockCol && (
-                                  <td className="py-2.5 px-4">
-                                    {renderGroupProgressCell(mg.stockUploadedDays, mg.totalDays)}
-                                  </td>
-                                )}
-                                <td className="py-2.5 px-4 text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
-                                  {mg.relatedFilesCount > 0
-                                    ? `${mg.relatedFilesCount} file tercatat`
-                                    : 'Belum ada log file'}
-                                </td>
-                              </tr>
-
-                              {/* LEVEL 3: DATE ROWS */}
-                              {monthOpen &&
-                                mg.dates.map((row) => (
-                                  <tr
-                                    key={row.dateISO}
-                                    className="bg-slate-50/30 dark:bg-slate-950/30 hover:bg-slate-50 dark:hover:bg-slate-800/30 transition-colors"
+                        {/* LEVEL 2: MONTH ROWS */}
+                        {yearOpen &&
+                          yg.months.map((mg) => {
+                            const monthOpen = Boolean(expandedMonths[mg.monthKey]);
+                            return (
+                              <React.Fragment key={mg.monthKey}>
+                                <tr
+                                  onClick={() => toggleMonth(mg.monthKey)}
+                                  className="group bg-white dark:bg-[#0F172A] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] cursor-pointer transition-colors"
+                                >
+                                  <td
+                                    className={`${FREEZE_TD_LEFT_EDGE} left-0 w-[260px] min-w-[260px] max-w-[260px] py-2.5 pl-8 pr-3`}
                                   >
-                                    <td className="py-2.5 pl-14 pr-4 whitespace-nowrap">
-                                      <div className="font-mono-num font-semibold text-slate-800 dark:text-slate-100">
-                                        {formatDateID(row.dateISO)}
-                                      </div>
-                                      <div className="text-[11px] text-slate-400">
-                                        {row.dayName} · <span className="font-mono-num">{row.dateISO}</span>
-                                      </div>
-                                    </td>
-                                    {showInvoiceCol && (
-                                      <td className="py-2.5 px-4">
-                                        {renderDateCell(row.invoice, 'customer-invoices')}
-                                      </td>
-                                    )}
-                                    {showPerfCol && (
-                                      <td className="py-2.5 px-4">
-                                        {renderDateCell(row.dailyPerf, 'daily-sales-perf')}
-                                      </td>
-                                    )}
-                                    {showStockCol && (
-                                      <td className="py-2.5 px-4">
-                                        {renderDateCell(row.dailyStock, 'daily-stock')}
-                                      </td>
-                                    )}
-                                    <td className="py-2.5 px-4">
-                                      {row.relatedFiles.length > 0 ? (
-                                        <div className="space-y-0.5">
-                                          {row.relatedFiles.slice(0, 2).map((f) => (
-                                            <div
-                                              key={f.id}
-                                              className="text-[11px] text-slate-700 dark:text-slate-200 truncate max-w-[240px]"
-                                              title={f.fileName}
-                                            >
-                                              {f.fileName}
-                                              <span className="text-slate-400">
-                                                {' '}
-                                                · {IMPORT_KIND_LABELS[f.importKind]}
-                                              </span>
-                                            </div>
-                                          ))}
-                                          {row.relatedFiles.length > 2 && (
-                                            <div className="text-[11px] text-slate-400">
-                                              +{row.relatedFiles.length - 2} file lainnya
-                                            </div>
-                                          )}
-                                        </div>
+                                    <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                                      {monthOpen ? (
+                                        <ChevronDown className="w-4 h-4 text-[#F9A602] shrink-0" />
                                       ) : (
-                                        <span className="text-[11px] text-slate-400">-</span>
+                                        <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                                      )}
+                                      <span className="truncate">{mg.monthLabel}</span>
+                                      <span className="text-[11px] font-normal text-slate-400 font-mono-num shrink-0">
+                                        ({mg.dates.length} tgl)
+                                      </span>
+                                    </div>
+                                  </td>
+                                  {visibleColumns.map((col) => (
+                                    <td
+                                      key={`${mg.monthKey}-${col.id}`}
+                                      className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B]"
+                                    >
+                                      {renderGroupProgressCell(
+                                        mg.colUploadedDays[col.id] ?? 0,
+                                        mg.totalDays
                                       )}
                                     </td>
-                                  </tr>
-                                ))}
-                            </React.Fragment>
-                          );
-                        })}
-                    </React.Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
+                                  ))}
+                                  <td className="py-2.5 px-3 border-b border-[#E8E2CC] dark:border-[#1E293B] text-[11px] text-slate-500 dark:text-slate-400 font-mono-num">
+                                    {mg.relatedFilesCount > 0
+                                      ? `${mg.relatedFilesCount} file tercatat`
+                                      : 'Belum ada log file'}
+                                  </td>
+                                </tr>
+
+                                {/* LEVEL 3: DATE ROWS */}
+                                {monthOpen &&
+                                  mg.dates.map((row) => (
+                                    <tr
+                                      key={row.dateISO}
+                                      className="group bg-[#FDFBF4] dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
+                                    >
+                                      <td className="sticky left-0 z-20 w-[260px] min-w-[260px] max-w-[260px] py-2.5 pl-12 pr-3 whitespace-nowrap bg-[#FDFBF4] dark:bg-[#0B1021] group-hover:bg-[#FAF5E4] dark:group-hover:bg-[#151C2C] border-b border-r border-[#C9BE98] dark:border-[#263044] shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]">
+                                        <div className="font-mono-num font-semibold text-slate-800 dark:text-slate-100">
+                                          {formatDateID(row.dateISO)}
+                                        </div>
+                                        <div className="text-[11px] text-slate-400">
+                                          {row.dayName} · <span className="font-mono-num">{row.dateISO}</span>
+                                        </div>
+                                      </td>
+                                      {visibleColumns.map((col) => (
+                                        <td
+                                          key={`${row.dateISO}-${col.id}`}
+                                          className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B]"
+                                        >
+                                          {renderDateCell(row.cells[col.id], col)}
+                                        </td>
+                                      ))}
+                                      <td className="py-2.5 px-3 border-b border-[#E8E2CC] dark:border-[#1E293B]">
+                                        {row.relatedFiles.length > 0 ? (
+                                          <div className="space-y-0.5">
+                                            {row.relatedFiles.slice(0, 2).map((f) => (
+                                              <div
+                                                key={f.id}
+                                                className="text-[11px] text-slate-700 dark:text-slate-200 truncate max-w-[260px]"
+                                                title={f.fileName}
+                                              >
+                                                {f.fileName}
+                                                <span className="text-slate-400">
+                                                  {' '}
+                                                  · {IMPORT_KIND_LABELS[f.importKind]}
+                                                </span>
+                                              </div>
+                                            ))}
+                                            {row.relatedFiles.length > 2 && (
+                                              <div className="text-[11px] text-slate-400">
+                                                +{row.relatedFiles.length - 2} file lainnya
+                                              </div>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="text-[11px] text-slate-400">-</span>
+                                        )}
+                                      </td>
+                                    </tr>
+                                  ))}
+                              </React.Fragment>
+                            );
+                          })}
+                      </React.Fragment>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </FreezeTableContainer>
         </div>
       </div>
 
@@ -1839,10 +2143,23 @@ export const MonitoringUploadView: React.FC = () => {
                 setFileListKindFilter(isAll ? [] : vals);
               }}
             />
+            {hasActiveLogFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setLogColFilters({});
+                  setLogSort(null);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-[#5C4E0E] dark:text-[#FACC15] bg-[#FDF9EC] dark:bg-[#F59E0B]/15 border border-[#C9BE98] dark:border-[#F59E0B]/40 hover:bg-[#DDD5B8] dark:hover:bg-[#F59E0B]/25 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Reset Filter</span>
+              </button>
+            )}
           </div>
         </div>
 
-        {filteredUploadLogs.length === 0 ? (
+        {filteredUploadLogs.length === 0 && !hasActiveLogFilter ? (
           <div className="p-10 text-center space-y-3">
             <div className="w-11 h-11 rounded-2xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center mx-auto">
               <FolderOpen className="w-5 h-5" />
@@ -1868,242 +2185,209 @@ export const MonitoringUploadView: React.FC = () => {
           </div>
         ) : (
           <>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[820px]">
-              <thead>
-                <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-800/60 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                  <th className="py-3 px-4">Waktu Upload</th>
-                  <th className="py-3 px-4">Nama File</th>
-                  <th className="py-3 px-4">Jenis File</th>
-                  <th className="py-3 px-4">Cakupan Tanggal</th>
-                  <th className="py-3 px-4">Volume &amp; Toko</th>
-                  <th className="py-3 px-4">Pengupload</th>
-                  {canClearData && <th className="py-3 px-4 text-right">Aksi</th>}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                {paginatedUploadLogs.map((log) => {
-                  const firstDate = log.coveredDates[0];
-                  const lastDate = log.coveredDates[log.coveredDates.length - 1];
-                  const dateRangeText =
-                    log.coveredDates.length === 0
-                      ? 'Non-harian (Master/Target)'
-                      : firstDate === lastDate
-                        ? `${formatDateID(firstDate)} · 1 hari`
-                        : `${formatDateID(firstDate)} – ${formatDateID(lastDate)} · ${log.coveredDates.length} hari`;
-
-                  return (
-                    <tr
-                      key={log.id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
-                    >
-                      <td className="py-3 px-4 font-mono-num text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {formatDateTimeID(log.uploadedAtISO)}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900 dark:text-white truncate max-w-[260px]" title={log.fileName}>
-                          {log.fileName}
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                          Mode: {log.importMode === 'replace' ? 'Ganti Data Lama' : 'Gabung / Update'}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {IMPORT_KIND_LABELS[log.importKind]}
-                      </td>
-                      <td className="py-3 px-4 font-mono-num text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                        {dateRangeText}
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="font-mono-num font-semibold text-slate-800 dark:text-slate-100">
-                          {log.rowCount.toLocaleString('id-ID')} baris
-                        </div>
-                        {log.branchLabels.length > 0 && (
-                          <div className="text-[11px] text-slate-400 truncate max-w-[220px]" title={log.branchLabels.join(', ')}>
-                            {log.branchLabels.slice(0, 3).join(', ')}
-                            {log.branchLabels.length > 3 ? ` +${log.branchLabels.length - 3}` : ''}
-                          </div>
-                        )}
-                      </td>
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="font-medium text-slate-800 dark:text-slate-100">
-                          {log.uploadedByName}
-                        </div>
-                        <div className="text-[11px] text-slate-400 font-mono-num">
-                          @{log.uploadedByUsername}
-                        </div>
-                      </td>
+            <div className="p-3">
+              <FreezeTableContainer maxHeightClass="max-h-[460px]">
+                <table className="w-full text-left border-separate border-spacing-0 min-w-[960px]">
+                  <thead>
+                    <tr className="text-[11px] uppercase tracking-wider">
+                      <th
+                        className={`${FREEZE_TH_CORNER_LEFT} left-0 w-[168px] min-w-[168px] max-w-[168px] py-2.5 px-3 shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]`}
+                      >
+                        <ExcelHeaderFilter
+                          label="Waktu Upload"
+                          colKey="uploadedAt"
+                          getOptions={() =>
+                            buildColumnFilterOptions(baseUploadLogs, (l) =>
+                              formatDateTimeID(l.uploadedAtISO)
+                            )
+                          }
+                          selectedValues={logColFilters.uploadedAt ?? []}
+                          onApplyFilter={(vals, isAll) => setLogColFilter('uploadedAt', vals, isAll)}
+                          sortState={logSort}
+                          onSortChange={setLogSort}
+                          searchPlaceholder="Cari waktu upload..."
+                        />
+                      </th>
+                      <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[240px]`}>
+                        <ExcelHeaderFilter
+                          label="Nama File"
+                          colKey="fileName"
+                          getOptions={() => buildColumnFilterOptions(baseUploadLogs, (l) => l.fileName)}
+                          selectedValues={logColFilters.fileName ?? []}
+                          onApplyFilter={(vals, isAll) => setLogColFilter('fileName', vals, isAll)}
+                          sortState={logSort}
+                          onSortChange={setLogSort}
+                          searchPlaceholder="Cari nama file..."
+                        />
+                      </th>
+                      <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[155px]`}>
+                        <ExcelHeaderFilter
+                          label="Jenis File"
+                          colKey="importKind"
+                          getOptions={() =>
+                            buildColumnFilterOptions(baseUploadLogs, (l) => IMPORT_KIND_LABELS[l.importKind])
+                          }
+                          selectedValues={logColFilters.importKind ?? []}
+                          onApplyFilter={(vals, isAll) => setLogColFilter('importKind', vals, isAll)}
+                          sortState={logSort}
+                          onSortChange={setLogSort}
+                          searchPlaceholder="Cari jenis file..."
+                        />
+                      </th>
+                      <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[200px]`}>
+                        <ExcelHeaderFilter
+                          label="Cakupan Tanggal"
+                          colKey="dateRange"
+                          getOptions={() =>
+                            buildColumnFilterOptions(baseUploadLogs, (l) => getLogDateRangeText(l))
+                          }
+                          selectedValues={logColFilters.dateRange ?? []}
+                          onApplyFilter={(vals, isAll) => setLogColFilter('dateRange', vals, isAll)}
+                          sortState={logSort}
+                          onSortChange={setLogSort}
+                          searchPlaceholder="Cari cakupan tanggal..."
+                        />
+                      </th>
+                      <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[165px]`}>
+                        <ExcelHeaderFilter
+                          label="Volume & Toko"
+                          colKey="volume"
+                          isNumeric
+                          getOptions={() =>
+                            buildColumnFilterOptions(baseUploadLogs, (l) => l.rowCount, {
+                              isNumeric: true,
+                              formatLabel: (v) => `${Number(v).toLocaleString('id-ID')} baris`,
+                            })
+                          }
+                          selectedValues={logColFilters.volume ?? []}
+                          onApplyFilter={(vals, isAll) => setLogColFilter('volume', vals, isAll)}
+                          sortState={logSort}
+                          onSortChange={setLogSort}
+                          searchPlaceholder="Cari jumlah baris..."
+                        />
+                      </th>
+                      <th className={`${FREEZE_TH_BASE} py-2.5 px-3 min-w-[165px]`}>
+                        <ExcelHeaderFilter
+                          label="Pengupload"
+                          colKey="uploadedBy"
+                          getOptions={() =>
+                            buildColumnFilterOptions(
+                              baseUploadLogs,
+                              (l) => `${l.uploadedByName} (@${l.uploadedByUsername})`
+                            )
+                          }
+                          selectedValues={logColFilters.uploadedBy ?? []}
+                          onApplyFilter={(vals, isAll) => setLogColFilter('uploadedBy', vals, isAll)}
+                          sortState={logSort}
+                          onSortChange={setLogSort}
+                          searchPlaceholder="Cari pengupload..."
+                        />
+                      </th>
                       {canClearData && (
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            onClick={() => deleteUploadLog(log.id)}
-                            aria-label={`Hapus log ${log.fileName}`}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
+                        <th
+                          className={`${FREEZE_TH_CORNER_RIGHT} w-[72px] min-w-[72px] py-2.5 px-3 text-right`}
+                        >
+                          Aksi
+                        </th>
                       )}
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-          <TablePagination
-            currentPage={logPage}
-            totalItems={filteredUploadLogs.length}
-            pageSize={LOG_PAGE_SIZE}
-            onPageChange={setLogPage}
-            unitLabel="file"
-          />
+                  </thead>
+                  <tbody className="text-xs">
+                    {paginatedUploadLogs.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={canClearData ? 7 : 6}
+                          className="py-10 text-center text-slate-500 dark:text-slate-400"
+                        >
+                          Tidak ada file upload yang cocok dengan filter kolom saat ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedUploadLogs.map((log) => {
+                        const dateRangeText = getLogDateRangeText(log);
+
+                        return (
+                          <tr
+                            key={log.id}
+                            className="group bg-white dark:bg-[#0B1021] hover:bg-[#FAF5E4] dark:hover:bg-[#151C2C] transition-colors"
+                          >
+                            <td
+                              className={`${FREEZE_TD_LEFT_EDGE} left-0 w-[168px] min-w-[168px] max-w-[168px] py-2.5 px-3 font-mono-num text-slate-600 dark:text-slate-300 whitespace-nowrap`}
+                            >
+                              {formatDateTimeID(log.uploadedAtISO)}
+                            </td>
+                            <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B]">
+                              <div
+                                className="font-semibold text-slate-900 dark:text-white truncate max-w-[260px]"
+                                title={log.fileName}
+                              >
+                                {log.fileName}
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                Mode: {log.importMode === 'replace' ? 'Ganti Data Lama' : 'Gabung / Update'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                              {IMPORT_KIND_LABELS[log.importKind]}
+                            </td>
+                            <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] font-mono-num text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                              {dateRangeText}
+                            </td>
+                            <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B]">
+                              <div className="font-mono-num font-semibold text-slate-800 dark:text-slate-100">
+                                {log.rowCount.toLocaleString('id-ID')} baris
+                              </div>
+                              {log.branchLabels.length > 0 && (
+                                <div
+                                  className="text-[11px] text-slate-400 truncate max-w-[220px]"
+                                  title={log.branchLabels.join(', ')}
+                                >
+                                  {log.branchLabels.slice(0, 3).join(', ')}
+                                  {log.branchLabels.length > 3 ? ` +${log.branchLabels.length - 3}` : ''}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 border-b border-r border-[#E8E2CC] dark:border-[#1E293B] whitespace-nowrap">
+                              <div className="font-medium text-slate-800 dark:text-slate-100">
+                                {log.uploadedByName}
+                              </div>
+                              <div className="text-[11px] text-slate-400 font-mono-num">
+                                @{log.uploadedByUsername}
+                              </div>
+                            </td>
+                            {canClearData && (
+                              <td
+                                className={`${FREEZE_TD_RIGHT} w-[72px] min-w-[72px] py-2.5 px-3 text-right`}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => deleteUploadLog(log.id)}
+                                  aria-label={`Hapus log ${log.fileName}`}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </FreezeTableContainer>
+            </div>
+            <TablePagination
+              currentPage={logPage}
+              totalItems={filteredUploadLogs.length}
+              pageSize={LOG_PAGE_SIZE}
+              onPageChange={setLogPage}
+              unitLabel="file"
+            />
           </>
         )}
       </div>
         </>
-      )}
-
-      {/* Modal Hapus Data per Periode (Bulan & Tahun) */}
-      {deleteTarget && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
-          onClick={() => !isDeletingPeriod && setDeleteTarget(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-2xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-[#E8E2CC] dark:border-slate-800 bg-[#FDF9EC] dark:bg-slate-900/90">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-rose-100 dark:bg-rose-950/70 border border-rose-200 dark:border-rose-900 flex items-center justify-center shrink-0">
-                  <Trash2 className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-                </div>
-                <h3 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white truncate">
-                  Hapus Data — Master {deleteTarget.label}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => !isDeletingPeriod && setDeleteTarget(null)}
-                aria-label="Tutup modal hapus data"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-[#EFEAD6] dark:hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {/* Body */}
-            <div className="p-5 space-y-4">
-              <div className="space-y-1.5">
-                <label className="flex items-center gap-1.5 text-xs font-bold text-[#5C4E0E] dark:text-slate-200">
-                  <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-indigo-400" />
-                  <span>Periode (Tahun &amp; Bulan)</span>
-                </label>
-                {(() => {
-                  const fallbackYr = Number(deleteModalAvailableYears[0]) || 2026;
-                  const yrNum = deleteYear === 'ALL' ? fallbackYr : Number(deleteYear) || fallbackYr;
-                  const range =
-                    deleteMonth === 'ALL'
-                      ? yearToRangeISO(yrNum)
-                      : monthYearToRangeISO(yrNum, Number(deleteMonth) || 1);
-                  const monthLabel =
-                    DELETE_MONTH_OPTIONS.find((o) => o.value === deleteMonth)?.label ?? deleteMonth;
-                  const label =
-                    deleteYear === 'ALL' && deleteMonth === 'ALL'
-                      ? 'Semua Tahun · Semua Bulan'
-                      : deleteMonth === 'ALL'
-                        ? `Tahun ${yrNum} · Semua Bulan`
-                        : deleteYear === 'ALL'
-                          ? `Semua Tahun · ${monthLabel}`
-                          : undefined;
-                  return (
-                    <SingleCalendarRangePicker
-                      startDate={range.startDate}
-                      endDate={range.endDate}
-                      align="left"
-                      wrapperClassName="w-full"
-                      displayLabel={label}
-                      extraActionLabel="Semua Periode"
-                      onExtraAction={() => {
-                        setDeleteYear('ALL');
-                        setDeleteMonth('ALL');
-                      }}
-                      onChangeRange={(startISO, endISO) => {
-                        const s = extractYearMonthFromISO(startISO);
-                        const e = extractYearMonthFromISO(endISO);
-                        setDeleteYear(String(e.year));
-                        if (s.year === e.year && s.month === 1 && e.month === 12) {
-                          setDeleteMonth('ALL');
-                        } else {
-                          setDeleteMonth(String(e.month).padStart(2, '0'));
-                        }
-                      }}
-                      buttonClassName="w-full inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
-                    />
-                  );
-                })()}
-              </div>
-
-              {/* Ringkasan Dampak Penghapusan */}
-              <div
-                className={`rounded-xl border p-3.5 space-y-1.5 ${
-                  deleteModalPreview.count > 0
-                    ? 'border-rose-200/90 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30'
-                    : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800/60'
-                }`}
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle
-                    className={`w-4 h-4 shrink-0 mt-0.5 ${
-                      deleteModalPreview.count > 0
-                        ? 'text-rose-600 dark:text-rose-400'
-                        : 'text-[#7A6A22] dark:text-slate-400'
-                    }`}
-                  />
-                  <div className="space-y-1 text-xs">
-                    <div
-                      className={`font-semibold ${
-                        deleteModalPreview.count > 0
-                          ? 'text-rose-800 dark:text-rose-200'
-                          : 'text-[#5C4E0E] dark:text-slate-200'
-                      }`}
-                    >
-                      {deleteModalPreview.headline}
-                    </div>
-                    {deleteModalPreview.note && (
-                      <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
-                        {deleteModalPreview.note}
-                      </p>
-                    )}
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Footer */}
-            <div className="flex items-center justify-end gap-2 px-5 py-3.5 border-t border-[#E8E2CC] dark:border-slate-800 bg-[#FDF9EC]/60 dark:bg-slate-900/60">
-              <button
-                type="button"
-                onClick={() => setDeleteTarget(null)}
-                disabled={isDeletingPeriod}
-                className="px-3.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 hover:bg-[#EFEAD6] dark:hover:bg-slate-700 transition-colors"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmPeriodDelete}
-                disabled={isDeletingPeriod || deleteModalPreview.count === 0}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-xs disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isDeletingPeriod ? 'Menghapus...' : 'Konfirmasi Hapus'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </div>
   );
