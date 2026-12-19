@@ -28,6 +28,7 @@ import {
   KpiExportUserSheetInput,
   exportKpiWorkbookMultiUser,
 } from '../../utils/kpiExcelExport';
+import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
 import {
   KPI_MAX_ROWS,
   KPI_MAX_WEIGHT_PCT,
@@ -194,8 +195,39 @@ export const KpiView: React.FC = () => {
   const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
   const [selectedYear, setSelectedYear] = useState<number>(initialPeriod.year);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
+  const [periodMode, setPeriodMode] = useState<'month' | 'multi' | 'year'>('month');
+  const [selectedMonths, setSelectedMonths] = useState<number[]>([initialPeriod.month]);
+  const [periodMenuOpen, setPeriodMenuOpen] = useState(false);
+  const periodMenuRef = useRef<HTMLDivElement | null>(null);
   const periodKey = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
   const periodLabel = formatKpiPeriodLabel(periodKey);
+  const periodOptions = useMemo<ExcelFilterOption[]>(
+    () => KPI_MONTH_NAMES_ID.map((name, idx) => ({ value: String(idx + 1), label: name })),
+    []
+  );
+  const selectedPeriodValues =
+    periodMode === 'year' ? periodOptions.map((option) => option.value) : selectedMonths.map(String);
+
+  const handleApplyPeriodFilter = (nextValues: string[], isAll: boolean) => {
+    const months = Array.from(
+      new Set(nextValues.map(Number).filter((month) => Number.isInteger(month) && month >= 1 && month <= 12))
+    ).sort((a, b) => a - b);
+    if (isAll || months.length === 12) {
+      setPeriodMode('year');
+      setSelectedMonths(Array.from({ length: 12 }, (_, idx) => idx + 1));
+    } else if (months.length === 1) {
+      setPeriodMode('month');
+      setSelectedMonth(months[0]);
+      setSelectedMonths(months);
+    } else if (months.length > 1) {
+      setPeriodMode('multi');
+      setSelectedMonths(months);
+    } else {
+      setPeriodMode('month');
+      setSelectedMonths([selectedMonth]);
+    }
+    setPeriodMenuOpen(false);
+  };
 
   // Centralized KPI Store (localStorage + IndexedDB + PostgreSQL /api/reports/config/kpi_module_v1)
   const [kpiStore, setKpiStore] = useState<KpiStoreData>(() => readKpiStore());
@@ -437,6 +469,32 @@ export const KpiView: React.FC = () => {
       isRowLimitReached: activeSheet.items.length >= KPI_MAX_ROWS,
     };
   }, [activeSheet.items, activeMonthlyRecord]);
+
+  const scopeMonths = useMemo(
+    () =>
+      periodMode === 'year'
+        ? Array.from({ length: 12 }, (_, idx) => idx + 1)
+        : periodMode === 'multi'
+          ? [...selectedMonths].sort((a, b) => a - b)
+          : [selectedMonth],
+    [periodMode, selectedMonths, selectedMonth]
+  );
+
+  const multiPeriodSummary = useMemo(
+    () =>
+      activeSheet.items.map((item) => ({
+        item,
+        periods: scopeMonths.map((month) => {
+          const key = `${selectedYear}-${String(month).padStart(2, '0')}`;
+          const entry = activeSheet.monthly[key]?.entries?.[item.id];
+          return {
+            month,
+            acvPct: computeKpiAcvPct(entry?.totalPencapaian ?? null, item.targetValue),
+          };
+        }),
+      })),
+    [activeSheet.items, activeSheet.monthly, scopeMonths, selectedYear]
+  );
 
   // Auto-calculated column widths based on character lengths (with manual drag-resize override)
   const autoColWidths = useMemo<Record<KpiResizableColKey, number>>(() => {
@@ -1159,41 +1217,46 @@ export const KpiView: React.FC = () => {
               {monthlyLockInfo.label}
             </span>
 
-            {/* Period Selector (Month + Year) */}
-            <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
-              <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
-              <select
-                value={selectedMonth}
-                onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                aria-label="Pilih Bulan KPI"
-                className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-white focus:outline-none cursor-pointer"
-              >
-                {KPI_MONTH_NAMES_ID.map((mName, idx) => (
-                  <option
-                    key={mName}
-                    value={idx + 1}
-                    className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
-                  >
-                    {mName} {String(selectedYear).slice(-2)}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(Number(e.target.value))}
-                aria-label="Pilih Tahun KPI"
-                className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-white border-l border-[#DDD5B8] dark:border-slate-700 pl-1.5 focus:outline-none cursor-pointer"
-              >
-                {AVAILABLE_YEARS.map((yr) => (
-                  <option
-                    key={yr}
-                    value={yr}
-                    className="bg-white dark:bg-slate-900 text-[#5C4E0E] dark:text-white"
-                  >
-                    {yr}
-                  </option>
-                ))}
-              </select>
+            {/* Period Selector (Month, Multiple Months, or Full Year) */}
+            <div className="relative" ref={periodMenuRef}>
+              <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700">
+                <Calendar className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
+                <button
+                  type="button"
+                  onClick={() => setPeriodMenuOpen((open) => !open)}
+                  className="text-[11px] font-bold text-[#5C4E0E] dark:text-white"
+                  aria-expanded={periodMenuOpen}
+                >
+                  {periodMode === 'year'
+                    ? `1 Tahun ${selectedYear}`
+                    : periodMode === 'multi'
+                      ? `${selectedMonths.length} Bulan ${selectedYear}`
+                      : `${KPI_MONTH_NAMES_ID[selectedMonth - 1]} ${selectedYear}`}
+                </button>
+                <select
+                  value={selectedYear}
+                  onChange={(e) => setSelectedYear(Number(e.target.value))}
+                  aria-label="Pilih Tahun KPI"
+                  className="bg-transparent text-[11px] font-bold text-[#5C4E0E] dark:text-white border-l border-[#DDD5B8] dark:border-slate-700 pl-1.5 focus:outline-none cursor-pointer"
+                >
+                  {AVAILABLE_YEARS.map((yr) => (
+                    <option key={yr} value={yr}>{yr}</option>
+                  ))}
+                </select>
+              </div>
+              {periodMenuOpen && (
+                <ExcelFilterPopover
+                  options={periodOptions}
+                  selectedValues={selectedPeriodValues}
+                  emptyMeansAll={false}
+                  ignoreOutsideRef={periodMenuRef}
+                  onApply={handleApplyPeriodFilter}
+                  onCancel={() => setPeriodMenuOpen(false)}
+                  searchPlaceholder="Cari nama bulan..."
+                  selectAllLabel="(Pilih Semua)"
+                  widthClass="w-[280px]"
+                />
+              )}
             </div>
 
             {/* Employee Selector */}
@@ -1415,6 +1478,46 @@ export const KpiView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {periodMode !== 'month' && (
+        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs overflow-x-auto">
+          <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white mb-3">
+            Ringkasan KPI {periodMode === 'year' ? `1 Tahun ${selectedYear}` : `${scopeMonths.length} Bulan ${selectedYear}`}
+          </h2>
+          <table className="w-full min-w-[520px] text-[11px] border-collapse">
+            <thead>
+              <tr className="bg-[#FAF5E4] dark:bg-slate-800/70 text-[#5C4E0E] dark:text-slate-200">
+                <th className="text-left px-3 py-2 border border-[#E8E2CC] dark:border-slate-700">Program KPI</th>
+                {scopeMonths.map((month) => (
+                  <th key={month} className="text-center px-2 py-2 border border-[#E8E2CC] dark:border-slate-700">
+                    {KPI_MONTH_NAMES_ID[month - 1].slice(0, 3)}
+                  </th>
+                ))}
+                <th className="text-center px-2 py-2 border border-[#E8E2CC] dark:border-slate-700">Rata-rata</th>
+              </tr>
+            </thead>
+            <tbody>
+              {multiPeriodSummary.map(({ item, periods }) => {
+                const values = periods.map((period) => period.acvPct).filter((value): value is number => value !== null);
+                const average = values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+                return (
+                  <tr key={item.id} className="text-slate-700 dark:text-slate-300">
+                    <td className="px-3 py-2 border border-[#E8E2CC] dark:border-slate-700">{item.deskripsi}</td>
+                    {periods.map((period) => (
+                      <td key={period.month} className="text-center px-2 py-2 border border-[#E8E2CC] dark:border-slate-700 font-mono-num">
+                        {period.acvPct === null ? '-' : `${period.acvPct.toFixed(1)}%`}
+                      </td>
+                    ))}
+                    <td className="text-center px-2 py-2 border border-[#E8E2CC] dark:border-slate-700 font-bold font-mono-num">
+                      {average === null ? '-' : `${average.toFixed(1)}%`}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Main KPI Table Card */}
       <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
