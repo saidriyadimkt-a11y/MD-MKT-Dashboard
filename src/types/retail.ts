@@ -289,6 +289,8 @@ export interface UserPermissions {
   canProductViewPriceSim?: boolean;
   /** Hak akses melihat & mengubah panel Koneksi & AI (Webhook, Phone Number ID, API Token) di Customer Service > Setting */
   canManageChatbotApi?: boolean;
+  /** Hak akses membuka/kunci ulang periode pengisian bulanan KPI yang terkunci. */
+  canUnlockKpiPeriod?: boolean;
   /** Versi tampilan Report Realisasi Budget: 'full' (Tahunan+Mingguan+Realisasi semua tim) | 'weekly_only' (Mingguan+Realisasi milik user/bagian) */
   budgetReportScope?: 'full' | 'weekly_only';
 }

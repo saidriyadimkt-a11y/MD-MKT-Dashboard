@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
-import { canUserEditData } from '../../utils/permissionUtils';
+import { canUserEditData, canUserUnlockKpiPeriod } from '../../utils/permissionUtils';
 import { getTodayISO, resolveActiveYearMonth } from '../../utils/currentDate';
 import { exportWorkbookXLSX } from '../../utils/promoMerchEngine';
 import { parseKpiExcelFile } from '../../utils/kpiExcelImport';
@@ -181,6 +181,10 @@ export const KpiView: React.FC = () => {
   const { currentUser, appUsers, dateBounds, getRoleLabel, pushToast } = useRetailStore();
 
   const isSuperAdmin = currentUser?.role === 'super_admin';
+  const canUnlockKpiPeriod = canUserUnlockKpiPeriod(
+    currentUser?.permissions,
+    currentUser?.role
+  );
   // Manager & Admin accounts (super_admin, area_manager, or role/jabatan/username Manager/Admin) can access all employees' KPI
   const canViewAllEmployees = useMemo(() => {
     if (!currentUser) return false;
@@ -794,7 +798,12 @@ export const KpiView: React.FC = () => {
 
   // Super Admin Modal confirmation (Return Revision / Unlock Plan / Unlock Month)
   const handleConfirmAdminModal = () => {
-    if (!isSuperAdmin || !adminModal) return;
+    if (!adminModal) return;
+    if (adminModal.mode === 'unlock_month') {
+      if (!canUnlockKpiPeriod) return;
+    } else if (!isSuperAdmin) {
+      return;
+    }
     const reason = adminModal.reason.trim();
     if (!reason) {
       pushToast('Mohon isi catatan / alasan terlebih dahulu.', 'warning');
@@ -854,7 +863,7 @@ export const KpiView: React.FC = () => {
 
   // Super Admin Re-lock a manually unlocked month
   const handleRelockMonth = () => {
-    if (!isSuperAdmin) return;
+    if (!canUnlockKpiPeriod) return;
     mutateActiveSheet(
       (prev) => {
         const existingMonth = prev.monthly[periodKey];
@@ -1352,7 +1361,7 @@ export const KpiView: React.FC = () => {
               </button>
             )}
 
-            {isSuperAdmin && !monthlyLockInfo.canEditMonthly && (
+            {canUnlockKpiPeriod && !monthlyLockInfo.canEditMonthly && (
               <button
                 type="button"
                 onClick={() => setAdminModal({ mode: 'unlock_month', reason: '' })}
@@ -1362,7 +1371,7 @@ export const KpiView: React.FC = () => {
                 <span>Buka {periodLabel}</span>
               </button>
             )}
-            {isSuperAdmin && monthlyLockInfo.state === 'unlocked_by_admin' && (
+            {canUnlockKpiPeriod && monthlyLockInfo.state === 'unlocked_by_admin' && (
               <button
                 type="button"
                 onClick={handleRelockMonth}

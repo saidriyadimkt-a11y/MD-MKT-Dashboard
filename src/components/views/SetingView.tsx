@@ -44,6 +44,7 @@ import {
   buildInitialMenuActions,
   canUserManageChatbotApi,
   canUserProductViewPriceSim,
+  canUserUnlockKpiPeriod,
   resolveUserAccessMode,
 } from '../../utils/permissionUtils';
 import {
@@ -71,6 +72,7 @@ const DEFAULT_NEW_PERMISSIONS: UserPermissions = {
   canManageUsers: false,
   canProductViewPriceSim: false,
   canManageChatbotApi: false,
+  canUnlockKpiPeriod: false,
 };
 
 function applyAccessModeToPermissions(
@@ -104,7 +106,8 @@ function toggleFeaturePermission(
     | 'canClearData'
     | 'canManageUsers'
     | 'canProductViewPriceSim'
-    | 'canManageChatbotApi',
+    | 'canManageChatbotApi'
+    | 'canUnlockKpiPeriod',
   checked: boolean
 ): UserPermissions {
   const next: UserPermissions = { ...prev, [key]: checked };
@@ -596,6 +599,7 @@ export const SetingView: React.FC = () => {
     if (p.canClearData) list.push('Hapus Data');
     if (p.canManageUsers) list.push('Kelola User');
     if (canUserProductViewPriceSim(p)) list.push('Simulasi Harga (PV)');
+    if (canUserUnlockKpiPeriod(p)) list.push('Buka Periode KPI');
     return list.length > 0 ? list.join(' · ') : 'Hanya Lihat';
   };
 
@@ -1586,6 +1590,11 @@ export const SetingView: React.FC = () => {
                       label: 'Koneksi & API Chatbot CS (Webhook & Token)',
                       isWrite: false,
                     },
+                    {
+                      key: 'canUnlockKpiPeriod' as const,
+                      label: 'Buka & Kunci Ulang Periode KPI',
+                      isWrite: false,
+                    },
                   ]
                 ).map((perm) => {
                   const lockedByViewOnly =
@@ -1595,7 +1604,9 @@ export const SetingView: React.FC = () => {
                       ? canUserProductViewPriceSim(formPermissions)
                       : perm.key === 'canManageChatbotApi'
                         ? canUserManageChatbotApi(formPermissions, formRole)
-                        : Boolean(formPermissions[perm.key]);
+                        : perm.key === 'canUnlockKpiPeriod'
+                          ? canUserUnlockKpiPeriod(formPermissions, formRole)
+                          : Boolean(formPermissions[perm.key]);
                   return (
                     <label
                       key={perm.key}
@@ -1917,6 +1928,11 @@ export const SetingView: React.FC = () => {
                       label: 'Koneksi & API Chatbot CS (Webhook & Token)',
                       isWrite: false,
                     },
+                    {
+                      key: 'canUnlockKpiPeriod' as const,
+                      label: 'Buka & Kunci Ulang Periode KPI',
+                      isWrite: false,
+                    },
                   ]
                 ).map((perm) => {
                   const lockedByViewOnly =
@@ -1926,7 +1942,9 @@ export const SetingView: React.FC = () => {
                       ? canUserProductViewPriceSim(rolePermissionsInput)
                       : perm.key === 'canManageChatbotApi'
                         ? canUserManageChatbotApi(rolePermissionsInput, editingRole?.id)
-                        : Boolean(rolePermissionsInput[perm.key]);
+                        : perm.key === 'canUnlockKpiPeriod'
+                          ? canUserUnlockKpiPeriod(rolePermissionsInput, editingRole?.id)
+                          : Boolean(rolePermissionsInput[perm.key]);
                   return (
                     <label
                       key={perm.key}

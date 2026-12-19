@@ -896,6 +896,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         : canManageUsers || canEditMaster;
     const canManageChatbotApi =
       typeof safe.canManageChatbotApi === 'boolean' ? safe.canManageChatbotApi : canManageUsers;
+    const canUnlockKpiPeriod =
+      typeof safe.canUnlockKpiPeriod === 'boolean' ? safe.canUnlockKpiPeriod : canManageUsers;
     const cleanMenuActions =
       safe.menuActions && typeof safe.menuActions === 'object'
         ? Object.fromEntries(
@@ -933,6 +935,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       canManageUsers,
       canProductViewPriceSim,
       canManageChatbotApi,
+      canUnlockKpiPeriod,
       ...(safe.budgetReportScope ? { budgetReportScope: safe.budgetReportScope } : {}),
     };
   };

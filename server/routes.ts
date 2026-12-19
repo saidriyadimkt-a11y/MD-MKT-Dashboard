@@ -218,6 +218,8 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
       : canManageUsers || canEditMaster;
   const canManageChatbotApi =
     typeof p.canManageChatbotApi === 'boolean' ? p.canManageChatbotApi : canManageUsers;
+  const canUnlockKpiPeriod =
+    typeof p.canUnlockKpiPeriod === 'boolean' ? p.canUnlockKpiPeriod : canManageUsers;
   const budgetReportScope =
     p.budgetReportScope === 'full' || p.budgetReportScope === 'weekly_only'
       ? p.budgetReportScope
@@ -242,6 +244,7 @@ function sanitizePermissionsInput(raw: unknown): UserPermissions | null {
     canManageUsers,
     canProductViewPriceSim,
     canManageChatbotApi,
+    canUnlockKpiPeriod,
     ...(budgetReportScope ? { budgetReportScope } : {}),
   };
 }

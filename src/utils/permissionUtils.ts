@@ -177,3 +177,14 @@ export function canUserManageChatbotApi(
   }
   return Boolean(role === 'super_admin' || permissions?.canManageUsers);
 }
+
+/** Hak membuka dan mengunci ulang periode pengisian bulanan KPI yang terkunci. */
+export function canUserUnlockKpiPeriod(
+  permissions?: Partial<UserPermissions> | null,
+  role?: string | null
+): boolean {
+  if (permissions && typeof permissions.canUnlockKpiPeriod === 'boolean') {
+    return permissions.canUnlockKpiPeriod;
+  }
+  return Boolean(role === 'super_admin' || permissions?.canManageUsers);
+}
