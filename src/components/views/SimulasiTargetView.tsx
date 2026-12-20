@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   FileSpreadsheet,
+  Filter,
   Lock,
   Plus,
   RotateCcw,
@@ -27,6 +28,13 @@ import type { TargetChannel } from '../../data/erpNavigation';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import { canUserEditData, canUserImportData } from '../../utils/permissionUtils';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import {
+  ExcelHeaderFilter,
+  ExcelSortState,
+  buildColumnFilterOptions,
+  matchColumnFilterValue,
+} from '../common/ExcelHeaderFilter';
+import { ExcelFilterOption, ExcelFilterPopover } from '../common/ExcelFilterPopover';
 import {
   SingleCalendarRangePicker,
   extractYearMonthFromISO,
@@ -456,6 +464,10 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
   const [selectedDimensionFilter, setSelectedDimensionFilter] = useState<string>('all');
   const [dimPage, setDimPage] = useState(1);
   const [dimPageSize, setDimPageSize] = useState(25);
+  const [dimensionColFilters, setDimensionColFilters] = useState<Record<string, string[]>>({});
+  const [dimensionSort, setDimensionSort] = useState<ExcelSortState>(null);
+  const [targetHierarchyFilters, setTargetHierarchyFilters] = useState<Record<string, string[]>>({});
+  const [openTargetHierarchyFilter, setOpenTargetHierarchyFilter] = useState<string | null>(null);
 
   // Panel 2 Detail Filters, Sorting & Pagination
   const [itemSearch, setItemSearch] = useState('');
@@ -1087,6 +1099,49 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     [activeItems]
   );
 
+  type TargetHierarchyKey = 'dept' | 'subdept' | 'category' | 'subcategory' | 'item';
+  const targetHierarchyLabels: Array<{ key: TargetHierarchyKey; label: string; shortLabel: string }> = [
+    { key: 'dept', label: 'Department', shortLabel: 'Department' },
+    { key: 'subdept', label: 'Subdepartment', shortLabel: 'Subdepartment' },
+    { key: 'category', label: 'Category', shortLabel: 'Category' },
+    { key: 'subcategory', label: 'Subcategory', shortLabel: 'Subcategory' },
+    { key: 'item', label: 'Item', shortLabel: 'Item' },
+  ];
+
+  const getTargetHierarchyValue = (row: (typeof activeItemsDerived)[number], key: TargetHierarchyKey) => {
+    if (key === 'item') return row.itemName || row.itemCode || '';
+    return row[key] || '';
+  };
+
+  const targetHierarchyOptions = useMemo<Record<TargetHierarchyKey, ExcelFilterOption[]>>(() => {
+    const out = {} as Record<TargetHierarchyKey, ExcelFilterOption[]>;
+    targetHierarchyLabels.forEach(({ key }) => {
+      const cascadedRows = activeItemsDerived.filter((row) =>
+        targetHierarchyLabels.every(({ key: otherKey }) => {
+          if (otherKey === key) return true;
+          const selected = targetHierarchyFilters[otherKey] ?? [];
+          return selected.length === 0 || selected.includes(getTargetHierarchyValue(row, otherKey));
+        })
+      );
+      const values = Array.from(
+        new Set(cascadedRows.map((row) => getTargetHierarchyValue(row, key)).filter(Boolean))
+      ).sort((a, b) => a.localeCompare(b, 'id', { numeric: true }));
+      out[key] = values.map((value) => ({ value, label: value }));
+    });
+    return out;
+  }, [activeItemsDerived, targetHierarchyFilters]);
+
+  const applyTargetHierarchyFilter = (key: TargetHierarchyKey, values: string[], isAll: boolean) => {
+    setTargetHierarchyFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || values.length === 0) delete next[key];
+      else next[key] = values;
+      return next;
+    });
+    setDimPage(1);
+    setOpenTargetHierarchyFilter(null);
+  };
+
   const wholesaleItems = useMemo(
     () =>
       activeItemsDerived.map((d) => ({
@@ -1541,10 +1596,72 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
       .sort((a, b) => b.targetDpp - a.targetDpp);
   }, [activeItemsDerived, dimensionKey, serverDimSummaries, activeStoreTab]);
 
+  const dimensionFilterGetters: Record<string, (row: TargetDimensionSummaryRow) => string | number | null | undefined> = useMemo(
+    () => ({
+      name: (row) => row.name,
+      itemCount: (row) => row.itemCount,
+      totalStok: (row) => row.totalStok,
+      histQty: (row) => row.histQty,
+      targetQty: (row) => row.targetQty,
+      histNs: (row) => row.histNs,
+      targetDpp: (row) => row.targetDpp,
+      growthPct: (row) => row.growthPct,
+      targetGp: (row) => row.targetGp,
+      gmPct: (row) => row.gmPct,
+    }),
+    []
+  );
+
+  const processedDimensionSummaryRows = useMemo(() => {
+    const hierarchyFilteredItems = activeItemsDerived.filter((row) =>
+      targetHierarchyLabels.every(({ key }) => {
+        const selected = targetHierarchyFilters[key] ?? [];
+        return selected.length === 0 || selected.includes(getTargetHierarchyValue(row, key));
+      })
+    );
+    const allowedDimensionNames =
+      hierarchyFilteredItems.length > 0
+        ? new Set(hierarchyFilteredItems.map((row) => row[dimensionKey] || 'Lainnya'))
+        : new Set<string>();
+    const hasHierarchyFilter = Object.values(targetHierarchyFilters).some((values) => values.length > 0);
+    const filtered = dimensionSummaryRows.filter((row) =>
+      (!hasHierarchyFilter || allowedDimensionNames.has(row.name)) &&
+      Object.entries(dimensionColFilters).every(([colKey, allowedValues]) => {
+        if (!allowedValues || allowedValues.length === 0) return true;
+        const getter = dimensionFilterGetters[colKey];
+        return getter ? matchColumnFilterValue(getter(row), allowedValues) : true;
+      })
+    );
+    if (!dimensionSort) return filtered;
+    const getter = dimensionFilterGetters[dimensionSort.col];
+    if (!getter) return filtered;
+    const mult = dimensionSort.dir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const av = getter(a);
+      const bv = getter(b);
+      const an = typeof av === 'number' ? av : Number(String(av ?? '').replace(/[^0-9.-]/g, ''));
+      const bn = typeof bv === 'number' ? bv : Number(String(bv ?? '').replace(/[^0-9.-]/g, ''));
+      if (Number.isFinite(an) && Number.isFinite(bn) && String(av ?? '').trim() !== '' && String(bv ?? '').trim() !== '') {
+        return (an - bn) * mult;
+      }
+      return String(av ?? '').localeCompare(String(bv ?? ''), 'id', { numeric: true }) * mult;
+    });
+  }, [dimensionSummaryRows, dimensionColFilters, dimensionSort, dimensionFilterGetters, activeItemsDerived, targetHierarchyFilters, dimensionKey]);
+
+  const setDimensionColFilter = (col: string, vals: string[], isAll: boolean) => {
+    setDimensionColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[col];
+      else next[col] = vals;
+      return next;
+    });
+    setDimPage(1);
+  };
+
   const pagedDimensionSummaryRows = useMemo(() => {
     const start = (dimPage - 1) * dimPageSize;
-    return dimensionSummaryRows.slice(start, start + dimPageSize);
-  }, [dimensionSummaryRows, dimPage, dimPageSize]);
+    return processedDimensionSummaryRows.slice(start, start + dimPageSize);
+  }, [processedDimensionSummaryRows, dimPage, dimPageSize]);
 
   // Department Growth % Edit -> Auto-rebalance non-promo target across other departments
   const handleEditDeptGrowthPct = (deptName: string, newGrowthPct: number) => {
@@ -2544,35 +2661,39 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
               Detail Target per Dimensi
             </h2>
-            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
-              <span className="px-2 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400">
-                Generate per:
+            <div className="inline-flex items-center gap-1 text-xs">
+              <span className="px-2 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
+                Tampilkan Baris per:
               </span>
-              {(
-                [
-                  { k: 'subcategory', label: 'Subcategory' },
-                  { k: 'category', label: 'Category' },
-                  { k: 'subdept', label: 'Sub Dept.' },
-                  { k: 'dept', label: 'Department' },
-                ] as Array<{ k: TargetDimensionKey; label: string }>
-              ).map((opt) => (
+              <div className="flex items-center p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 text-xs">
+                {(
+                  [
+                    { k: 'subcategory', label: 'Subcategory' },
+                    { k: 'category', label: 'Category' },
+                    { k: 'subdept', label: 'Sub Dept.' },
+                    { k: 'dept', label: 'Department' },
+                  ] as Array<{ k: TargetDimensionKey; label: string }>
+                ).map((opt) => (
                 <button
                   key={opt.k}
                   type="button"
                   onClick={() => {
                     setDimensionKey(opt.k);
                     setSelectedDimensionFilter('all');
+                    setDimensionColFilters({});
+                    setDimensionSort(null);
                     setDimPage(1);
                   }}
-                  className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                  className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
                     dimensionKey === opt.k
-                      ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white'
-                      : 'text-[#7A6A22] dark:text-slate-300 hover:bg-[#FAF5E4] dark:hover:bg-slate-700'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-[#7A6A22] dark:text-slate-400'
                   }`}
                 >
                   {opt.label}
                 </button>
-              ))}
+                ))}
+              </div>
             </div>
           </div>
 
@@ -2645,29 +2766,94 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           </div>
         </div>
 
+        <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border-y border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
+            <Filter className="w-3 h-3 text-[#F9A602]" />
+            <span>Filter:</span>
+          </span>
+          {targetHierarchyLabels.map(({ key, label, shortLabel }) => {
+            const selected = targetHierarchyFilters[key] ?? [];
+            const isOpen = openTargetHierarchyFilter === key;
+            const displayLabel =
+              selected.length === 1
+                ? `${shortLabel}: ${selected[0]}`
+                : selected.length > 1
+                  ? `${shortLabel} (${selected.length})`
+                  : `${label}: Semua`;
+            return (
+              <div key={key} className="relative">
+                <button
+                  type="button"
+                  onClick={() => setOpenTargetHierarchyFilter((current) => (current === key ? null : key))}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 max-w-[200px] ${
+                    selected.length > 0 || isOpen
+                      ? 'border-[#F9A602] bg-indigo-50/90 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-300 font-semibold'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  <span className="truncate">{displayLabel}</span>
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                </button>
+                {isOpen && (
+                  <ExcelFilterPopover
+                    options={targetHierarchyOptions[key]}
+                    selectedValues={selected}
+                    emptyMeansAll
+                    onApply={(vals, isAll) => applyTargetHierarchyFilter(key, vals, isAll)}
+                    onCancel={() => setOpenTargetHierarchyFilter(null)}
+                    searchPlaceholder={`Cari ${label.toLowerCase()}...`}
+                    selectAllLabel="(Pilih Semua)"
+                    widthClass="w-[280px]"
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
         <div className="overflow-x-auto max-h-[340px] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
           <table className="w-full text-[11px] border-separate border-spacing-0">
             <thead>
               <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
                 <th className="sticky top-0 left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2 text-left min-w-[180px]">
-                  {dimensionKey.toUpperCase()}
+                  <ExcelHeaderFilter
+                    label={dimensionKey.toUpperCase()}
+                    colKey="name"
+                    getOptions={() => buildColumnFilterOptions(dimensionSummaryRows, (r) => r.name)}
+                    selectedValues={dimensionColFilters.name ?? []}
+                    onApplyFilter={(vals, isAll) => setDimensionColFilter('name', vals, isAll)}
+                    sortState={dimensionSort}
+                    onSortChange={setDimensionSort}
+                  />
                 </th>
                 {[
-                  'Item',
-                  'Total Stok',
-                  'History Qty',
-                  'Target Qty',
-                  'History NS DPP',
-                  'Target NS DPP',
-                  'Growth %',
-                  'Target GP',
-                  'Target GM%',
-                ].map((h) => (
+                  { label: 'Item', colKey: 'itemCount', isNumeric: true },
+                  { label: 'Total Stok', colKey: 'totalStok', isNumeric: true },
+                  { label: 'History Qty', colKey: 'histQty', isNumeric: true },
+                  { label: 'Target Qty', colKey: 'targetQty', isNumeric: true },
+                  { label: 'History NS DPP', colKey: 'histNs', isNumeric: true },
+                  { label: 'Target NS DPP', colKey: 'targetDpp', isNumeric: true },
+                  { label: 'Growth %', colKey: 'growthPct', isNumeric: true },
+                  { label: 'Target GP', colKey: 'targetGp', isNumeric: true },
+                  { label: 'Target GM%', colKey: 'gmPct', isNumeric: true },
+                ].map(({ label, colKey, isNumeric }) => (
                   <th
-                    key={h}
+                    key={colKey}
                     className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
                   >
-                    {h}
+                    <ExcelHeaderFilter
+                      label={label}
+                      colKey={colKey}
+                      align="right"
+                      isNumeric={isNumeric}
+                      getOptions={() =>
+                        buildColumnFilterOptions(dimensionSummaryRows, dimensionFilterGetters[colKey])
+                      }
+                      selectedValues={dimensionColFilters[colKey] ?? []}
+                      onApplyFilter={(vals, isAll) => setDimensionColFilter(colKey, vals, isAll)}
+                      sortState={dimensionSort}
+                      onSortChange={setDimensionSort}
+                    />
                   </th>
                 ))}
               </tr>
@@ -2754,7 +2940,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
 
         <ModuleTablePagination
           currentPage={dimPage}
-          totalItems={dimensionSummaryRows.length}
+          totalItems={processedDimensionSummaryRows.length}
           pageSize={dimPageSize}
           pageSizeOptions={[25, 50]}
           onPageChange={setDimPage}
