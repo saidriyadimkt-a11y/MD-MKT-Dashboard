@@ -70,6 +70,7 @@ import {
   formatPeriodLabel,
   generateTargetPlanningForScopeAsync,
   generateTargetPlanningViaServer,
+  loadMasterTargetGmConfigAsync,
   getPostedPromoItemsMap,
   listSavedHargaPeriods,
   listSavedTargetPeriods,
@@ -80,6 +81,7 @@ import {
   parseManualTargetImportRows,
   postTargetSimulationToReports,
   resolveLatestMasterHarga,
+  resolveTargetGmForRow,
   resolveTargetUnitPriceIncPpn,
   syncTargetPlanningToSimulasiHarga,
   yieldToMainThread,
@@ -1479,6 +1481,50 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     }
   };
 
+  const handleGenerateTargetFromGmTable = async () => {
+    const gmConfig = await loadMasterTargetGmConfigAsync();
+    if (!gmConfig) {
+      pushToast('Tabel Target GM% belum tersedia. Atur atau simpan Master Target GM% terlebih dahulu.', 'warning');
+      return;
+    }
+    setData((prev) => {
+      const applyGm = (items: TargetAllocationItemRow[]) =>
+        items.map((item) => {
+          const resolved = resolveTargetGmForRow(
+            {
+              itemCode: item.itemCode,
+              subcategory: item.subcategory,
+              category: item.category,
+              subdept: item.subdept,
+              dept: item.dept,
+              productRole: item.productRole,
+              tagProduct: item.tag,
+            },
+            gmConfig.targetGmTotalPct,
+            gmConfig.rules,
+            periodKey
+          );
+          return { ...item, targetGmPct: resolved.targetGmPct };
+        });
+      if (activeStoreTab === 'all-store') {
+        return {
+          ...prev,
+          sameStore: { ...prev.sameStore, items: applyGm(prev.sameStore.items) },
+          newStore: { ...prev.newStore, items: applyGm(prev.newStore.items) },
+        };
+      }
+      return {
+        ...prev,
+        [editableScopeKey]: {
+          ...prev[editableScopeKey],
+          items: applyGm(prev[editableScopeKey].items),
+        },
+      };
+    });
+    pushToast('Target GM% diambil dari tabel Target GM%. Menjalankan Generate Target...', 'info');
+    await handleGenerateTarget();
+  };
+
   // Save & Integration 3: Target Planning -> Simulasi Harga
   const handleSaveTarget = async () => {
     await globalLoading.track('Menyimpan Target...', async () => {
@@ -1532,7 +1578,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
 
   // Panel 1: Detail Target per Dimensi (uses server-precomputed PostgreSQL summary when available)
   const dimensionSummaryRows = useMemo<TargetDimensionSummaryRow[]>(() => {
-    if (serverDimSummaries && serverDimSummaries.scope === activeStoreTab) {
+    if (dimensionKey !== 'item' && serverDimSummaries && serverDimSummaries.scope === activeStoreTab) {
       return serverDimSummaries.summaries[dimensionKey] ?? [];
     }
 
@@ -1555,7 +1601,10 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     >();
 
     activeItemsDerived.forEach((d) => {
-      const key = d[dimensionKey] || 'Lainnya';
+      const key =
+        dimensionKey === 'item'
+          ? d.itemName || d.itemCode || 'Lainnya'
+          : d[dimensionKey] || 'Lainnya';
       const histDpp = d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
       const cur = map.get(key) ?? {
         name: key,
@@ -1621,7 +1670,13 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     );
     const allowedDimensionNames =
       hierarchyFilteredItems.length > 0
-        ? new Set(hierarchyFilteredItems.map((row) => row[dimensionKey] || 'Lainnya'))
+        ? new Set(
+            hierarchyFilteredItems.map((row) =>
+              dimensionKey === 'item'
+                ? row.itemName || row.itemCode || 'Lainnya'
+                : row[dimensionKey] || 'Lainnya'
+            )
+          )
         : new Set<string>();
     const hasHierarchyFilter = Object.values(targetHierarchyFilters).some((values) => values.length > 0);
     const filtered = dimensionSummaryRows.filter((row) =>
@@ -2381,7 +2436,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end text-xs">
           <div>
             <div className="flex items-center justify-between gap-1 mb-1">
               <label className="block font-semibold text-[#7A6A22] dark:text-slate-400">
@@ -2553,16 +2608,27 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             </select>
           </div>
 
-          <div>
-            <button
-              type="button"
-              disabled={isGenerating || isPeriodLoading}
-              onClick={handleGenerateTarget}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-[#5C4E0E] dark:text-white font-bold shadow-xs transition-colors disabled:opacity-50"
-            >
-              <Zap className="w-4 h-4" />
-              ⚡ Generate Target
-            </button>
+          <div className="lg:col-span-2">
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={isGenerating || isPeriodLoading}
+                onClick={handleGenerateTarget}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-[#5C4E0E] dark:text-white font-bold shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Zap className="w-4 h-4" />
+                Generate Target
+              </button>
+              <button
+                type="button"
+                disabled={isGenerating || isPeriodLoading}
+                onClick={handleGenerateTargetFromGmTable}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-bold shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
+              >
+                <Zap className="w-4 h-4" />
+                Generate Target GM%
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -2672,6 +2738,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                     { k: 'category', label: 'Category' },
                     { k: 'subdept', label: 'Sub Dept.' },
                     { k: 'dept', label: 'Department' },
+                    { k: 'item', label: 'Item' },
                   ] as Array<{ k: TargetDimensionKey; label: string }>
                 ).map((opt) => (
                 <button

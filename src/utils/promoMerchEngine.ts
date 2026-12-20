@@ -1752,7 +1752,7 @@ export function buildDefaultSimulasiHargaData(
 
 // ==================== MODUL 3: TARGET PLANNING ====================
 
-export type TargetDimensionKey = 'subcategory' | 'category' | 'subdept' | 'dept';
+export type TargetDimensionKey = 'subcategory' | 'category' | 'subdept' | 'dept' | 'item';
 export type StockRuleLevel = 'subcategory' | 'category' | 'subdept';
 export type TagTargetAction = 'IN' | 'OUT' | 'FLUSH';
 export type TargetStoreTab = 'same-store' | 'new-store' | 'all-store';
@@ -2985,6 +2985,8 @@ export async function buildBaselineHistoryItemsForScopeAsync(params: {
     }
   }
 
+  const persistedMasterGm = readMasterTargetGmConfig();
+
   const dedupedHistTxs = params.dedupedTransactions ?? deduplicateTransactions(transactions);
   const totalWorkUnits = Math.max(1, dedupedHistTxs.length + snapshots.length + products.length);
   let completedUnits = 0;
@@ -3158,7 +3160,23 @@ export async function buildBaselineHistoryItemsForScopeAsync(params: {
         masterHarga.hpp ||
         histUnitHpp ||
         0;
-      const targetGmPct = priceMeta?.targetGmPct ?? 32;
+      const masterGmResolution = persistedMasterGm
+        ? resolveTargetGmForRow(
+            {
+              itemCode: p.itemCode,
+              subcategory: p.subcategory,
+              category: p.category,
+              subdept: p.subdept,
+              dept: p.dept,
+              productRole: role,
+              tagProduct: tag,
+            },
+            persistedMasterGm.targetGmTotalPct,
+            persistedMasterGm.rules
+          )
+        : null;
+      const targetGmPct =
+        priceMeta?.targetGmPct ?? masterGmResolution?.targetGmPct ?? 32;
 
       const baseSellPrice = resolveTargetUnitPriceIncPpn({
         simulasiHargaUnitPrice: priceMeta?.basePrice ?? 0,
