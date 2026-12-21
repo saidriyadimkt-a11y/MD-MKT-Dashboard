@@ -131,6 +131,7 @@ import {
   readMasterTargetStore,
 } from '../utils/masterTargetStorage';
 import { hydrateMarketplaceSalesDatasetFromApi } from '../utils/marketplaceSalesEngine';
+import { hydrateBudgetFinanceFromApi } from '../utils/budgetFinanceStorage';
 import {
   GroupGmBudgetMap,
   TagProductRule,
@@ -2021,6 +2022,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
               '/api/reports/config/default_branches_template',
               { silent: true }
             ),
+            hydrateBudgetFinanceFromApi().catch(() => undefined),
           ]);
 
           if (cancelled) return;
@@ -2243,6 +2245,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           hydrateMasterTargetFromApi('store').catch(() => undefined),
           hydrateMasterTargetFromApi('marketplace').catch(() => undefined),
           hydrateTagProductRulesFromApi().catch(() => undefined),
+          hydrateBudgetFinanceFromApi().catch(() => undefined),
         ]);
         window.dispatchEvent(new CustomEvent('mdmkt:remote-sync'));
       } finally {
@@ -7429,6 +7432,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             hydrateMasterTargetFromApi('store').catch(() => undefined),
             hydrateMasterTargetFromApi('marketplace').catch(() => undefined),
             hydrateMarketplaceSalesDatasetFromApi().catch(() => undefined),
+            hydrateBudgetFinanceFromApi().catch(() => undefined),
           ]);
         } else {
           await hydrateMasterSubmenuDatasetsFromIdb().catch(() => undefined);

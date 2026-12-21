@@ -95,6 +95,13 @@ export const BUDGET_ACCOUNT_TYPES = [
 
 export type BudgetAccountType = (typeof BUDGET_ACCOUNT_TYPES)[number];
 
+export interface WeeklyRealizationDetailItem {
+  id: string;
+  description: string;
+  price: number;
+  qty: number;
+}
+
 export interface WeeklyBudgetItem {
   id: string;
   accountType?: BudgetAccountType; // Alokasi Jenis Akun (Iklan, Promosi, Reklame, Marcom, Event, Other)
@@ -107,6 +114,7 @@ export interface WeeklyBudgetItem {
   qty?: number;
   requestedAmount: number;
   realizedAmount: number;
+  realizationDetails?: WeeklyRealizationDetailItem[];
   disbursementMethod: DisbursementMethod;
   recipientName: string;
   bankInfo: string;

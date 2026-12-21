@@ -26,7 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useRetailStore } from '../../context/RetailStoreContext';
-import { canUserImportData } from '../../utils/permissionUtils';
+import { canUserEditData, canUserImportData } from '../../utils/permissionUtils';
 import { formatIDR } from '../../utils/formatters';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { MONTH_CODES, MONTH_SHORT_EN, MonthCode } from '../../utils/masterTargetStorage';
@@ -39,19 +39,21 @@ import {
   BudgetFinanceStoreData,
   BudgetMonthRecord,
   BudgetReceiptAttachment,
+  BudgetWriteResult,
   DISBURSEMENT_METHOD_LABELS,
   DisbursementMethod,
   WEEKLY_STATUS_META,
   WeeklyBudgetItem,
   WeeklyBudgetRequest,
   WeeklyBudgetStatus,
+  WeeklyRealizationDetailItem,
   createDefault2026BudgetData,
   downloadBudgetAnnualTemplateXLSX,
   hydrateBudgetFinanceFromApi,
+  mutateBudgetFinanceStore,
   parseBudgetAnnualExcelFile,
   readBudgetFinanceStore,
   sumBudgetMonths,
-  writeBudgetFinanceStore,
 } from '../../utils/budgetFinanceStorage';
 
 export type BudgetFinanceSection =
@@ -83,6 +85,17 @@ const MONTH_NAMES_ID = [
 
 function formatNumID(n: number): string {
   return Math.round(n || 0).toLocaleString('id-ID');
+}
+
+function parseIntegerInput(raw: string): number {
+  const digits = String(raw || '').replace(/[^\d]/g, '');
+  if (!digits) return 0;
+  return Number(digits) || 0;
+}
+
+function formatIntegerInput(n: number | undefined | null): string {
+  const num = Math.round(n || 0);
+  return num > 0 ? num.toLocaleString('id-ID') : '';
 }
 
 function buildWeeklyPeriodRange(
@@ -445,7 +458,17 @@ function downloadWeeklyTemplateXLSX(activities: BudgetActivityRow[]): void {
 
 export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSection }) => {
   const { currentUser, pushToast } = useRetailStore();
-  const canEdit = canUserImportData(currentUser?.permissions);
+  const sectionNavIdMap: Record<BudgetFinanceSection, string> = {
+    master: 'bf-master',
+    weekly: 'bf-weekly',
+    disbursement: 'bf-disbursement',
+    lpj: 'bf-lpj',
+    report: 'bf-report',
+  };
+  const activeNavId = sectionNavIdMap[activeSection];
+  const canEdit =
+    canUserEditData(currentUser?.permissions, activeNavId) ||
+    canUserImportData(currentUser?.permissions, activeNavId);
   const roleLower = (currentUser?.role || '').toLowerCase();
   const isManagerOrAdmin =
     roleLower.includes('super') || roleLower.includes('admin') || roleLower.includes('manager');
@@ -463,25 +486,40 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
 
   useEffect(() => {
     let active = true;
-    hydrateBudgetFinanceFromApi().then((loaded) => {
-      if (active) setStore(loaded);
-    });
+    const syncFromServer = () => {
+      void hydrateBudgetFinanceFromApi().then((loaded) => {
+        if (active) setStore(loaded);
+      });
+    };
+    syncFromServer();
     const onUpdate = () => setStore(readBudgetFinanceStore());
     window.addEventListener(BUDGET_FINANCE_UPDATED_EVENT, onUpdate);
+    window.addEventListener('mdmkt:global-refresh', syncFromServer);
+    window.addEventListener('mdmkt:remote-sync', syncFromServer);
     return () => {
       active = false;
       window.removeEventListener(BUDGET_FINANCE_UPDATED_EVENT, onUpdate);
+      window.removeEventListener('mdmkt:global-refresh', syncFromServer);
+      window.removeEventListener('mdmkt:remote-sync', syncFromServer);
     };
-  }, []);
+  }, [activeSection, currentUser?.id]);
 
-  const persistStore = async (next: BudgetFinanceStoreData, msg?: string) => {
+  const applyStoreMutation = async (
+    mutator: (latest: BudgetFinanceStoreData) => BudgetFinanceStoreData,
+    msg?: string
+  ): Promise<BudgetWriteResult> => {
     setSaving(true);
     try {
-      setStore(next);
-      const res = await writeBudgetFinanceStore(next);
+      const res = await mutateBudgetFinanceStore(mutator);
+      setStore(res.data);
+      if (!res.ok) {
+        pushToast(res.error || 'Gagal menyimpan data ke database server.', 'warning');
+        return res;
+      }
       if (msg) {
         pushToast(res.syncedToDb ? `${msg} (tersinkron DB)` : msg, 'success');
       }
+      return res;
     } finally {
       setSaving(false);
     }
@@ -598,19 +636,18 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
       const ws = wb.Sheets[wb.SheetNames[0]];
       const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null }) as unknown[][];
       const { yearData, warnings } = parseBudgetAnnualExcelFile(rows, selectedYear);
-      const next: BudgetFinanceStoreData = {
-        ...store,
-        annualByYear: {
-          ...store.annualByYear,
-          [String(yearData.year)]: yearData,
-        },
-      };
       setSelectedYear(yearData.year);
-      await persistStore(
-        next,
+      const res = await applyStoreMutation(
+        (latest) => ({
+          ...latest,
+          annualByYear: {
+            ...latest.annualByYear,
+            [String(yearData.year)]: yearData,
+          },
+        }),
         `Budget Tahunan ${yearData.year} berhasil diimport (${yearData.activities.length} aktivitas).`
       );
-      if (warnings.length > 0) pushToast(warnings[0], 'warning');
+      if (res.ok && warnings.length > 0) pushToast(warnings[0], 'warning');
     } catch (err) {
       pushToast(
         `Gagal import Budget Tahunan: ${err instanceof Error ? err.message : 'Format tidak valid'}`,
@@ -621,21 +658,24 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
 
   const handleSaveEditedCell = async () => {
     if (!editingCell) return;
-    const parsed = Number(editingCell.val.replace(/[^\d-]/g, '')) || 0;
-    const nextActivities = activeAnnual.activities.map((a) =>
-      a.id === editingCell.actId
-        ? { ...a, months: { ...a.months, [editingCell.mc]: Math.max(0, parsed) } }
-        : a
-    );
-    const next: BudgetFinanceStoreData = {
-      ...store,
-      annualByYear: {
-        ...store.annualByYear,
-        [yearKey]: { ...activeAnnual, activities: nextActivities },
-      },
-    };
+    const parsed = parseIntegerInput(editingCell.val);
+    const targetCell = editingCell;
     setEditingCell(null);
-    await persistStore(next, 'Perubahan angka budget tersimpan.');
+    await applyStoreMutation((latest) => {
+      const curAnnual = latest.annualByYear[yearKey] ?? activeAnnual;
+      const nextActivities = curAnnual.activities.map((a) =>
+        a.id === targetCell.actId
+          ? { ...a, months: { ...a.months, [targetCell.mc]: Math.max(0, parsed) } }
+          : a
+      );
+      return {
+        ...latest,
+        annualByYear: {
+          ...latest.annualByYear,
+          [yearKey]: { ...curAnnual, activities: nextActivities },
+        },
+      };
+    }, 'Perubahan angka budget tersimpan.');
   };
 
   const handleAddActivity = async () => {
@@ -648,19 +688,23 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
       name: newActName.trim(),
       months: rec,
     };
-    const next: BudgetFinanceStoreData = {
-      ...store,
-      annualByYear: {
-        ...store.annualByYear,
-        [yearKey]: {
-          ...activeAnnual,
-          activities: [...activeAnnual.activities, newRow],
+    const res = await applyStoreMutation((latest) => {
+      const curAnnual = latest.annualByYear[yearKey] ?? activeAnnual;
+      return {
+        ...latest,
+        annualByYear: {
+          ...latest.annualByYear,
+          [yearKey]: {
+            ...curAnnual,
+            activities: [...curAnnual.activities, newRow],
+          },
         },
-      },
-    };
-    setNewActModal(false);
-    setNewActName('');
-    await persistStore(next, `Aktivitas "${newRow.name}" ditambahkan ke Budget ${selectedYear}.`);
+      };
+    }, `Aktivitas "${newRow.name}" ditambahkan ke Budget ${selectedYear}.`);
+    if (res.ok) {
+      setNewActModal(false);
+      setNewActName('');
+    }
   };
 
   // ==================== FORM PENGAJUAN MINGGUAN (DIRECT TABLE FORM + DRAFT) ====================
@@ -793,22 +837,59 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
       const requesterName = currentUser?.fullName || currentUser?.username || 'SPV';
       const targetStatus: WeeklyBudgetStatus = mode === 'draft' ? 'draft' : 'pending_manager';
 
-      let nextRequests: WeeklyBudgetRequest[];
-      if (editingReqId) {
-        nextRequests = store.weeklyRequests.map((r) =>
-          r.id === editingReqId
-            ? {
-                ...r,
+      const res = await applyStoreMutation((latest) => {
+        let nextRequests: WeeklyBudgetRequest[];
+        if (editingReqId) {
+          const existsInLatest = latest.weeklyRequests.some((r) => r.id === editingReqId);
+          if (existsInLatest) {
+            nextRequests = latest.weeklyRequests.map((r) =>
+              r.id === editingReqId
+                ? {
+                    ...r,
+                    weekLabel,
+                    startDateISO,
+                    endDateISO,
+                    monthCode: reqMonthCode,
+                    division: reqDivision,
+                    items: validItems,
+                    totalRequested,
+                    status: targetStatus,
+                    auditLog: [
+                      ...r.auditLog,
+                      {
+                        atISO: nowISO,
+                        byName: requesterName,
+                        action:
+                          mode === 'draft'
+                            ? 'Simpan Draft Pengajuan Mingguan'
+                            : 'Submit OK ke Approval Manager',
+                      },
+                    ],
+                    updatedAtISO: nowISO,
+                  }
+                : r
+            );
+          } else {
+            const docNumber =
+              reqWeekNum === 'insidentil'
+                ? `${selectedYear}-${reqMonthCode}-INS`
+                : `${selectedYear}-${reqMonthCode}-W${reqWeekNum}`;
+            nextRequests = [
+              {
+                id: editingReqId,
+                docNumber,
+                year: selectedYear,
+                monthCode: reqMonthCode,
                 weekLabel,
                 startDateISO,
                 endDateISO,
-                monthCode: reqMonthCode,
                 division: reqDivision,
+                requesterId: currentUser?.id || 'spv',
+                requesterName,
                 items: validItems,
                 totalRequested,
                 status: targetStatus,
                 auditLog: [
-                  ...r.auditLog,
                   {
                     atISO: nowISO,
                     byName: requesterName,
@@ -818,54 +899,71 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                         : 'Submit OK ke Approval Manager',
                   },
                 ],
+                createdAtISO: nowISO,
                 updatedAtISO: nowISO,
-              }
-            : r
-        );
-      } else {
-        let docNumber =
-          reqWeekNum === 'insidentil'
-            ? `${selectedYear}-${reqMonthCode}-INS`
-            : `${selectedYear}-${reqMonthCode}-W${reqWeekNum}`;
-        if (reqWeekNum === 'insidentil') {
-          const existingInsCount = store.weeklyRequests.filter(
-            (r) => r.year === selectedYear && r.monthCode === reqMonthCode && /-INS(-\d+)?$/i.test(r.docNumber)
-          ).length;
-          if (existingInsCount > 0) {
-            docNumber = `${selectedYear}-${reqMonthCode}-INS-${existingInsCount + 1}`;
+              },
+              ...latest.weeklyRequests,
+            ];
           }
+        } else {
+          let docNumber =
+            reqWeekNum === 'insidentil'
+              ? `${selectedYear}-${reqMonthCode}-INS`
+              : `${selectedYear}-${reqMonthCode}-W${reqWeekNum}`;
+          if (reqWeekNum === 'insidentil') {
+            const existingInsCount = latest.weeklyRequests.filter(
+              (r) =>
+                r.year === selectedYear &&
+                r.monthCode === reqMonthCode &&
+                /-INS(-\d+)?$/i.test(r.docNumber)
+            ).length;
+            if (existingInsCount > 0) {
+              docNumber = `${selectedYear}-${reqMonthCode}-INS-${existingInsCount + 1}`;
+            }
+          }
+          const created: WeeklyBudgetRequest = {
+            id: `req-${Date.now()}`,
+            docNumber,
+            year: selectedYear,
+            monthCode: reqMonthCode,
+            weekLabel,
+            startDateISO,
+            endDateISO,
+            division: reqDivision,
+            requesterId: currentUser?.id || 'spv',
+            requesterName,
+            items: validItems,
+            totalRequested,
+            status: targetStatus,
+            auditLog: [
+              {
+                atISO: nowISO,
+                byName: requesterName,
+                action:
+                  mode === 'draft'
+                    ? 'Simpan Draft Pengajuan Mingguan'
+                    : 'Submit OK ke Approval Manager',
+              },
+            ],
+            createdAtISO: nowISO,
+            updatedAtISO: nowISO,
+          };
+          nextRequests = [created, ...latest.weeklyRequests];
         }
-        const created: WeeklyBudgetRequest = {
-          id: `req-${Date.now()}`,
-          docNumber,
-          year: selectedYear,
-          monthCode: reqMonthCode,
-          weekLabel,
-          startDateISO,
-          endDateISO,
-          division: reqDivision,
-          requesterId: currentUser?.id || 'spv',
-          requesterName,
-          items: validItems,
-          totalRequested,
-          status: targetStatus,
-          auditLog: [
-            {
-              atISO: nowISO,
-              byName: requesterName,
-              action:
-                mode === 'draft'
-                  ? 'Simpan Draft Pengajuan Mingguan'
-                  : 'Submit OK ke Approval Manager',
-            },
-          ],
-          createdAtISO: nowISO,
-          updatedAtISO: nowISO,
-        };
-        nextRequests = [created, ...store.weeklyRequests];
+        return { ...latest, weeklyRequests: nextRequests };
+      });
+
+      if (!res.ok) {
+        setCenterNotif({
+          type: 'error',
+          title: 'Gagal Menyimpan ke Server',
+          message:
+            res.error ||
+            'Pengajuan gagal disimpan ke database server. Pastikan hak akses user mengizinkan simpan data.',
+        });
+        return;
       }
 
-      await persistStore({ ...store, weeklyRequests: nextRequests });
       resetWeeklyFormBlank();
       setCenterNotif({
         type: 'success',
@@ -892,13 +990,13 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
       ...createDefault2026BudgetData(),
       year: selectedYear,
     };
-    await persistStore(
-      {
+    await applyStoreMutation(
+      () => ({
         version: 1,
         annualByYear: { [String(selectedYear)]: emptyAnnual },
         weeklyRequests: [],
         updatedAtISO: new Date().toISOString(),
-      },
+      }),
       'Seluruh data Budgeting & Finance berhasil dikosongkan.'
     );
   };
@@ -914,36 +1012,42 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     const nextStatus: WeeklyBudgetStatus =
       decision === 'OK' ? 'approved_manager' : decision === 'Revisi' ? 'revision' : 'rejected';
 
-    const nextRequests = store.weeklyRequests.map((r) =>
-      r.id === approvalModalReq.id
-        ? {
-            ...r,
-            status: nextStatus,
-            managerApproval: {
-              decision,
-              byName: managerName,
-              atISO: nowISO,
-              note: approvalNote.trim(),
-            },
-            auditLog: [
-              ...r.auditLog,
-              {
-                atISO: nowISO,
-                byName: managerName,
-                action: `Approval Manager: ${decision}`,
-                detail: approvalNote.trim() || undefined,
-              },
-            ],
-            updatedAtISO: nowISO,
-          }
-        : r
-    );
-    setApprovalModalReq(null);
-    setApprovalNote('');
-    await persistStore(
-      { ...store, weeklyRequests: nextRequests },
+    const targetReqId = approvalModalReq.id;
+    const noteTrim = approvalNote.trim();
+    const res = await applyStoreMutation(
+      (latest) => ({
+        ...latest,
+        weeklyRequests: latest.weeklyRequests.map((r) =>
+          r.id === targetReqId
+            ? {
+                ...r,
+                status: nextStatus,
+                managerApproval: {
+                  decision,
+                  byName: managerName,
+                  atISO: nowISO,
+                  note: noteTrim,
+                },
+                auditLog: [
+                  ...r.auditLog,
+                  {
+                    atISO: nowISO,
+                    byName: managerName,
+                    action: `Approval Manager: ${decision}`,
+                    detail: noteTrim || undefined,
+                  },
+                ],
+                updatedAtISO: nowISO,
+              }
+            : r
+        ),
+      }),
       `Keputusan Manager (${decision}) berhasil disimpan.`
     );
+    if (res.ok) {
+      setApprovalModalReq(null);
+      setApprovalNote('');
+    }
   };
 
   // ==================== MONITORING ANGGARAN & PENCAIRAN ====================
@@ -962,12 +1066,90 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     setLpjModalReq(req);
     setLpjFocusItemId(focusItemId ?? null);
     setLpjItems(
-      req.items.map((it) => ({
-        ...it,
-        realizedAmount: it.realizedAmount > 0 ? it.realizedAmount : it.requestedAmount,
-      }))
+      req.items.map((it) => {
+        const details = Array.isArray(it.realizationDetails)
+          ? it.realizationDetails.map((d) => ({ ...d }))
+          : [];
+        const detailsTotal =
+          details.length > 0
+            ? details.reduce((s, d) => s + Math.round((d.price || 0) * (d.qty || 0)), 0)
+            : it.realizedAmount > 0
+            ? it.realizedAmount
+            : it.requestedAmount;
+        return {
+          ...it,
+          realizationDetails: details,
+          realizedAmount: detailsTotal,
+        };
+      })
     );
     setLpjReceipts(req.lpj?.receipts ? [...req.lpj.receipts] : []);
+  };
+
+  const addLpjDetailRow = (itemId: string) => {
+    const newRow: WeeklyRealizationDetailItem = {
+      id: `rdet-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      description: '',
+      price: 0,
+      qty: 1,
+    };
+    setLpjItems((prev) =>
+      prev.map((x) => {
+        if (x.id !== itemId) return x;
+        const nextDetails = [...(x.realizationDetails ?? []), newRow];
+        const sumTotal = nextDetails.reduce(
+          (s, d) => s + Math.round((d.price || 0) * (d.qty || 0)),
+          0
+        );
+        return {
+          ...x,
+          realizationDetails: nextDetails,
+          realizedAmount: sumTotal,
+        };
+      })
+    );
+  };
+
+  const updateLpjDetailRow = (
+    itemId: string,
+    detailId: string,
+    patch: Partial<WeeklyRealizationDetailItem>
+  ) => {
+    setLpjItems((prev) =>
+      prev.map((x) => {
+        if (x.id !== itemId) return x;
+        const nextDetails = (x.realizationDetails ?? []).map((d) =>
+          d.id === detailId ? { ...d, ...patch } : d
+        );
+        const sumTotal = nextDetails.reduce(
+          (s, d) => s + Math.round((d.price || 0) * (d.qty || 0)),
+          0
+        );
+        return {
+          ...x,
+          realizationDetails: nextDetails,
+          realizedAmount: sumTotal,
+        };
+      })
+    );
+  };
+
+  const removeLpjDetailRow = (itemId: string, detailId: string) => {
+    setLpjItems((prev) =>
+      prev.map((x) => {
+        if (x.id !== itemId) return x;
+        const nextDetails = (x.realizationDetails ?? []).filter((d) => d.id !== detailId);
+        const sumTotal =
+          nextDetails.length > 0
+            ? nextDetails.reduce((s, d) => s + Math.round((d.price || 0) * (d.qty || 0)), 0)
+            : 0;
+        return {
+          ...x,
+          realizationDetails: nextDetails,
+          realizedAmount: sumTotal,
+        };
+      })
+    );
   };
 
   const handleUploadReceiptFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -998,57 +1180,87 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
     const nowISO = new Date().toISOString();
     const actorName = currentUser?.fullName || currentUser?.username || 'MD / MKT';
 
-    const nextRequests = store.weeklyRequests.map((r) =>
-      r.id === lpjModalReq.id
-        ? {
-            ...r,
-            items: lpjItems,
-            status: 'closed' as WeeklyBudgetStatus,
-            lpj: {
-              submittedAtISO: r.lpj?.submittedAtISO ?? nowISO,
-              submittedByName: r.lpj?.submittedByName ?? actorName,
-              totalRealized,
-              difference,
-              settlementAction,
-              receipts: lpjReceipts,
-            },
-            auditLog: [
-              ...r.auditLog,
-              {
-                atISO: nowISO,
-                byName: actorName,
-                action: 'Simpan Realisasi Pertanggung Jawaban Anggaran',
-                detail: `Realisasi: ${formatIDR(totalRealized)}${
-                  lpjReceipts.length > 0 ? ` (${lpjReceipts.length} nota)` : ' (tanpa lampiran)'
-                }`,
-              },
-            ],
-            updatedAtISO: nowISO,
-          }
-        : r
-    );
-    setLpjModalReq(null);
-    setLpjFocusItemId(null);
-    await persistStore(
-      { ...store, weeklyRequests: nextRequests },
+    const targetReqId = lpjModalReq.id;
+    const savedItems = lpjItems.map((it) => {
+      const details = (it.realizationDetails ?? []).filter(
+        (d) => d.description.trim() !== '' || d.price > 0
+      );
+      const calcTotal =
+        details.length > 0
+          ? details.reduce((s, d) => s + Math.round((d.price || 0) * (d.qty || 0)), 0)
+          : Math.round(it.realizedAmount || 0);
+      return {
+        ...it,
+        realizationDetails: details,
+        realizedAmount: calcTotal,
+      };
+    });
+    const finalTotalRealized = savedItems.reduce((s, it) => s + (it.realizedAmount || 0), 0);
+    const finalDifference = paidAmount - finalTotalRealized;
+    const finalSettlementAction: 'exact' | 'refund_to_finance' | 'reimburse_shortfall' =
+      finalDifference === 0
+        ? 'exact'
+        : finalDifference > 0
+        ? 'refund_to_finance'
+        : 'reimburse_shortfall';
+
+    const res = await applyStoreMutation(
+      (latest) => ({
+        ...latest,
+        weeklyRequests: latest.weeklyRequests.map((r) =>
+          r.id === targetReqId
+            ? {
+                ...r,
+                items: savedItems,
+                status: 'closed' as WeeklyBudgetStatus,
+                lpj: {
+                  submittedAtISO: r.lpj?.submittedAtISO ?? nowISO,
+                  submittedByName: r.lpj?.submittedByName ?? actorName,
+                  totalRealized: finalTotalRealized,
+                  difference: finalDifference,
+                  settlementAction: finalSettlementAction,
+                  receipts: lpjReceipts,
+                },
+                auditLog: [
+                  ...r.auditLog,
+                  {
+                    atISO: nowISO,
+                    byName: actorName,
+                    action: 'Simpan Realisasi Pertanggung Jawaban Anggaran',
+                    detail: `Realisasi: ${formatIDR(finalTotalRealized)}${
+                      lpjReceipts.length > 0 ? ` (${lpjReceipts.length} nota)` : ' (tanpa lampiran)'
+                    }`,
+                  },
+                ],
+                updatedAtISO: nowISO,
+              }
+            : r
+        ),
+      }),
       'Realisasi pertanggung jawaban anggaran berhasil disimpan & masuk ke Report Realisasi.'
     );
+    if (res.ok) {
+      setLpjModalReq(null);
+      setLpjFocusItemId(null);
+    }
   };
 
   const handlePrintAndMarkPrinted = async (req: WeeklyBudgetRequest) => {
     await generateWeeklyApprovalPDF(req);
     const nowISO = new Date().toISOString();
-    const nextRequests = store.weeklyRequests.map((r) =>
-      r.id === req.id
-        ? {
-            ...r,
-            printedAtISO: nowISO,
-            updatedAtISO: nowISO,
-          }
-        : r
-    );
-    await persistStore(
-      { ...store, weeklyRequests: nextRequests },
+    await applyStoreMutation(
+      (latest) => ({
+        ...latest,
+        weeklyRequests: latest.weeklyRequests.map((r) =>
+          r.id === req.id
+            ? {
+                ...r,
+                printedAtISO: nowISO,
+                updatedAtISO: nowISO,
+              }
+            : r
+        ),
+      }),
       `Dokumen ${req.docNumber} dicetak & dipindahkan ke Laporan Pertanggung Jawaban Anggaran.`
     );
   };
@@ -1821,10 +2033,11 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                     </td>
                     <td className="py-1.5 px-2">
                       <input
-                        type="number"
-                        value={it.unitPrice || ''}
+                        type="text"
+                        inputMode="numeric"
+                        value={formatIntegerInput(it.unitPrice)}
                         onChange={(e) => {
-                          const price = Number(e.target.value) || 0;
+                          const price = parseIntegerInput(e.target.value);
                           setReqItems((p) =>
                             p.map((x) =>
                               x.id === it.id
@@ -2179,6 +2392,7 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                   <th className="py-2.5 px-3 text-center">Lampiran Nota</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-center">Aksi</th>
+                  <th className="py-2.5 px-3 text-center">Cetak</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
@@ -2257,10 +2471,21 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
                               {isLpjOpen ? 'Tutup Detail' : 'Lihat Detail'}
                             </button>
                           </td>
+                          <td className="py-2.5 px-3 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => void generateWeeklyApprovalPDF(req)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DDD5B8] hover:bg-[#cfc5a1] text-[#5C4E0E] dark:bg-amber-500/20 dark:hover:bg-amber-500/30 dark:text-amber-300 font-semibold text-[11px]"
+                              title="Cetak / Print Form Anggaran Pekanan"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
+                              <span>Cetak</span>
+                            </button>
+                          </td>
                         </tr>
                         {isLpjOpen && (
                           <tr className="bg-[#FDF9EC]/50 dark:bg-slate-950/40">
-                            <td colSpan={9} className="px-6 py-3">
+                            <td colSpan={10} className="px-6 py-3">
                               <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
                                 <table className="w-full text-left border-collapse text-[11px]">
                                   <thead>
@@ -2959,42 +3184,174 @@ export const BudgetFinanceView: React.FC<BudgetFinanceViewProps> = ({ activeSect
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-3">
               {lpjItems
                 .filter((it) => !lpjFocusItemId || it.id === lpjFocusItemId)
-                .map((it) => (
-                  <div
-                    key={it.id}
-                    className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center p-2.5 rounded-xl bg-[#FDF9EC]/70 dark:bg-slate-800/60 border border-[#E8E2CC] dark:border-slate-800"
-                  >
-                    <div>
-                      <div className="font-bold">{it.groupName || it.activityName}</div>
-                      <div className="text-[11px] text-slate-400">{it.description}</div>
+                .map((it) => {
+                  const details = it.realizationDetails ?? [];
+                  const hasDetails = details.length > 0;
+                  const detailsSum = details.reduce(
+                    (s, d) => s + Math.round((d.price || 0) * (d.qty || 0)),
+                    0
+                  );
+                  return (
+                    <div
+                      key={it.id}
+                      className="rounded-xl bg-[#FDF9EC]/70 dark:bg-slate-800/60 border border-[#E8E2CC] dark:border-slate-800 overflow-hidden"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center p-2.5">
+                        <div>
+                          <div className="font-bold">{it.groupName || it.activityName}</div>
+                          <div className="text-[11px] text-slate-400">{it.description}</div>
+                        </div>
+                        <div className="font-mono-num">
+                          Anggaran: <strong>{formatIDR(it.requestedAmount)}</strong>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold mb-0.5">
+                            Realisasi Aktual (Rp)
+                            {hasDetails ? (
+                              <span className="ml-1 text-emerald-600 dark:text-emerald-400">
+                                (otomatis dari rincian)
+                              </span>
+                            ) : null}
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            readOnly={hasDetails}
+                            value={formatIntegerInput(hasDetails ? detailsSum : it.realizedAmount)}
+                            onChange={(e) => {
+                              if (hasDetails) return;
+                              const val = parseIntegerInput(e.target.value);
+                              setLpjItems((p) =>
+                                p.map((x) =>
+                                  x.id === it.id ? { ...x, realizedAmount: val } : x
+                                )
+                              );
+                            }}
+                            placeholder="0"
+                            className={`w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 font-mono-num text-right ${
+                              hasDetails
+                                ? 'bg-slate-100/80 dark:bg-slate-800/90 text-emerald-700 dark:text-emerald-300 font-bold cursor-default'
+                                : 'bg-white dark:bg-slate-900'
+                            }`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="border-t border-[#E8E2CC] dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/70 p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-[#5C4E0E] dark:text-slate-200">
+                            Rincian Realisasi ({details.length} item)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => addLpjDetailRow(it.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#DDD5B8] hover:bg-[#cfc5a1] text-[#5C4E0E] dark:bg-amber-500/20 dark:hover:bg-amber-500/30 dark:text-amber-300 font-bold text-[11px]"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Tambah Rincian</span>
+                          </button>
+                        </div>
+
+                        {details.length > 0 && (
+                          <div className="overflow-x-auto rounded-lg border border-[#E8E2CC] dark:border-slate-800">
+                            <table className="w-full text-left border-collapse text-[11px]">
+                              <thead>
+                                <tr className="bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 font-bold border-b border-[#E8E2CC] dark:border-slate-700">
+                                  <th className="py-1.5 px-2 w-8 text-center">No</th>
+                                  <th className="py-1.5 px-2 min-w-[180px]">Description</th>
+                                  <th className="py-1.5 px-2 text-right min-w-[110px]">Harga</th>
+                                  <th className="py-1.5 px-2 text-right w-20">Qty</th>
+                                  <th className="py-1.5 px-2 text-right min-w-[110px]">Total</th>
+                                  <th className="py-1.5 px-2 w-8 text-center" />
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#EFE9D4] dark:divide-slate-800">
+                                {details.map((det, dIdx) => {
+                                  const rowTotal = Math.round((det.price || 0) * (det.qty || 0));
+                                  return (
+                                    <tr key={det.id} className="bg-white dark:bg-slate-900">
+                                      <td className="py-1.5 px-2 text-center font-mono-num">
+                                        {dIdx + 1}
+                                      </td>
+                                      <td className="py-1 px-2">
+                                        <input
+                                          type="text"
+                                          value={det.description}
+                                          onChange={(e) =>
+                                            updateLpjDetailRow(it.id, det.id, {
+                                              description: e.target.value,
+                                            })
+                                          }
+                                          placeholder="Deskripsi pengeluaran..."
+                                          className="w-full px-2 py-1 rounded border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800"
+                                        />
+                                      </td>
+                                      <td className="py-1 px-2">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={formatIntegerInput(det.price)}
+                                          onChange={(e) =>
+                                            updateLpjDetailRow(it.id, det.id, {
+                                              price: parseIntegerInput(e.target.value),
+                                            })
+                                          }
+                                          placeholder="0"
+                                          className="w-full px-2 py-1 rounded border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 font-mono-num text-right"
+                                        />
+                                      </td>
+                                      <td className="py-1 px-2">
+                                        <input
+                                          type="text"
+                                          inputMode="numeric"
+                                          value={formatIntegerInput(det.qty)}
+                                          onChange={(e) =>
+                                            updateLpjDetailRow(it.id, det.id, {
+                                              qty: parseIntegerInput(e.target.value),
+                                            })
+                                          }
+                                          placeholder="1"
+                                          className="w-full px-2 py-1 rounded border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-800 font-mono-num text-right"
+                                        />
+                                      </td>
+                                      <td className="py-1.5 px-2 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400">
+                                        {formatNumID(rowTotal)}
+                                      </td>
+                                      <td className="py-1 px-2 text-center">
+                                        <button
+                                          type="button"
+                                          onClick={() => removeLpjDetailRow(it.id, det.id)}
+                                          className="text-rose-500 hover:text-rose-600"
+                                          title="Hapus baris"
+                                        >
+                                          <Trash2 className="w-3.5 h-3.5" />
+                                        </button>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                              <tfoot>
+                                <tr className="bg-[#FAF5E4]/80 dark:bg-slate-800/80 font-bold border-t border-[#E8E2CC] dark:border-slate-700">
+                                  <td colSpan={4} className="py-1.5 px-2 text-right">
+                                    Total Rincian Realisasi
+                                  </td>
+                                  <td className="py-1.5 px-2 text-right font-mono-num text-emerald-700 dark:text-emerald-400">
+                                    {formatNumID(detailsSum)}
+                                  </td>
+                                  <td />
+                                </tr>
+                              </tfoot>
+                            </table>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <div className="font-mono-num">
-                      Anggaran: <strong>{formatIDR(it.requestedAmount)}</strong>
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-semibold mb-0.5">
-                        Realisasi Aktual (Rp)
-                      </label>
-                      <input
-                        type="number"
-                        value={it.realizedAmount}
-                        onChange={(e) =>
-                          setLpjItems((p) =>
-                            p.map((x) =>
-                              x.id === it.id
-                                ? { ...x, realizedAmount: Number(e.target.value) || 0 }
-                                : x
-                            )
-                          )
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-num"
-                      />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
             </div>
 
             <div className="space-y-2">
