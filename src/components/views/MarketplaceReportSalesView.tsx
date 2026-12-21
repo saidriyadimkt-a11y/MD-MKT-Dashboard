@@ -6,8 +6,10 @@ import { MarketplaceDailySalesView } from './MarketplaceDailySalesView';
 import {
   AlertTriangle,
   ArrowDown,
+  ArrowDownRight,
   ArrowUp,
   ArrowUpDown,
+  ArrowUpRight,
   Calendar,
   Check,
   CheckCircle2,
@@ -75,6 +77,21 @@ import {
 import { MarketplaceSalesCharts } from './MarketplaceSalesCharts';
 import { TablePagination } from '../common/TablePagination';
 import { SingleCalendarRangePicker } from '../common/SingleCalendarRangePicker';
+import {
+  computeBudgetMonthColumn,
+  hydrateMasterTargetFromApi,
+  MARKETPLACE_PLATFORM_BRANCHES,
+  MASTER_TARGET_UPDATED_EVENT,
+  MasterTargetStoreData,
+  MonthCode,
+  readMasterTargetStore,
+} from '../../utils/masterTargetStorage';
+import {
+  computeMpTargetRow,
+  loadMpTargetStore,
+  MP_TARGET_SYNC_EVENT,
+  MpTargetStoreMap,
+} from '../../utils/marketplaceTargetEngine';
 
 type DetailTabKey = 'sales' | 'daily' | 'costs' | 'sku' | 'content';
 
@@ -203,6 +220,28 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
 
   // Active Detail Table Tab + Search / Sort / Pagination
   const [channelMenuOpen, setChannelMenuOpen] = useState(false);
+  const [masterTargetStore, setMasterTargetStore] = useState<MasterTargetStoreData>(() =>
+    readMasterTargetStore('marketplace')
+  );
+  const [mpTargetStore, setMpTargetStore] = useState<MpTargetStoreMap>({});
+
+  useEffect(() => {
+    void hydrateMasterTargetFromApi('marketplace').then(() => {
+      setMasterTargetStore(readMasterTargetStore('marketplace'));
+    });
+    void loadMpTargetStore().then((s) => setMpTargetStore(s));
+
+    const onMasterUpdate = () => setMasterTargetStore(readMasterTargetStore('marketplace'));
+    const onMpTargetUpdate = () => {
+      void loadMpTargetStore().then((s) => setMpTargetStore(s));
+    };
+    window.addEventListener(MASTER_TARGET_UPDATED_EVENT, onMasterUpdate);
+    window.addEventListener(MP_TARGET_SYNC_EVENT, onMpTargetUpdate);
+    return () => {
+      window.removeEventListener(MASTER_TARGET_UPDATED_EVENT, onMasterUpdate);
+      window.removeEventListener(MP_TARGET_SYNC_EVENT, onMpTargetUpdate);
+    };
+  }, []);
   const channelTriggerRef = useRef<HTMLButtonElement | null>(null);
   const channelPopoverRef = useRef<HTMLDivElement | null>(null);
   const [channelMenuPos, setChannelMenuPos] = useState<{ top: number; left: number; width: number }>({
@@ -579,12 +618,13 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
     >();
 
     for (const r of filteredSalesRows) {
-      const pk = r.sortKey || r.label;
+      const ymMatch = String(r.sortKey || '').match(/^\d{4}-\d{2}/);
+      const pk = (r.label || '').trim() || (ymMatch ? ymMatch[0] : r.sortKey);
       let grp = map.get(pk);
       if (!grp) {
         grp = {
           periodKey: pk,
-          sortKey: r.sortKey,
+          sortKey: ymMatch ? ymMatch[0] : r.sortKey,
           label: r.label,
           isActiveMtd: Boolean(r.isActiveMtd),
           lyRangeLabel: r.lyRangeLabel,
@@ -1046,6 +1086,244 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
   const TH_STICKY =
     'sticky top-0 z-20 px-3 py-2.5 font-bold whitespace-nowrap bg-[#DDD5B8]/80 dark:bg-slate-800 text-[#3B2314] dark:text-slate-100 border-b border-[#C9BE98] dark:border-slate-700';
 
+  const kpiTargets = useMemo(() => {
+    const startISO = analytics.effectiveStartISO;
+    const endISO = analytics.effectiveEndISO;
+    if (!startISO || !endISO || startISO > endISO) {
+      return { ns: 0, orders: 0, fees: 0, settlement: 0, visitors: 0 };
+    }
+    const sY = Number(startISO.slice(0, 4));
+    const sM = Number(startISO.slice(5, 7));
+    const eY = Number(endISO.slice(0, 4));
+    const eM = Number(endISO.slice(5, 7));
+    let totalNs = 0;
+    let totalOrders = 0;
+    let totalFees = 0;
+    let totalSettlement = 0;
+    let totalVisitors = 0;
+
+    let cy = sY;
+    let cm = sM;
+    let guard = 0;
+    while ((cy < eY || (cy === eY && cm <= eM)) && guard < 48) {
+      guard += 1;
+      const ym = `${String(cy).padStart(4, '0')}-${String(cm).padStart(2, '0')}`;
+      const daysInMon = new Date(Date.UTC(cy, cm, 0)).getUTCDate();
+      const monStart = `${ym}-01`;
+      const monEnd = `${ym}-${String(daysInMon).padStart(2, '0')}`;
+      const overlapStart = startISO > monStart ? startISO : monStart;
+      const overlapEnd = endISO < monEnd ? endISO : monEnd;
+      const activeDays =
+        overlapStart <= overlapEnd
+          ? Math.round(
+              (Date.parse(`${overlapEnd}T00:00:00Z`) - Date.parse(`${overlapStart}T00:00:00Z`)) /
+                86400000
+            ) + 1
+          : 0;
+      const ratio = daysInMon > 0 ? Math.min(1, Math.max(0, activeDays / daysInMon)) : 0;
+
+      if (ratio > 0) {
+        const yearData = masterTargetStore.years[String(cy)];
+        if (yearData) {
+          const scope =
+            channelFilter === 'all'
+              ? 'all'
+              : channelFilter === 'shopee'
+                ? { branchId: 'mp-shopee' }
+                : { branchId: 'mp-tiktok' };
+          const col = computeBudgetMonthColumn({
+            yearData,
+            year: cy,
+            monthCode: String(cm).padStart(2, '0') as MonthCode,
+            branches: MARKETPLACE_PLATFORM_BRANCHES,
+            scope,
+            channel: 'marketplace',
+          });
+          totalNs += col.ns * ratio;
+          totalOrders += col.struk * ratio;
+        }
+
+        const periodData = mpTargetStore[ym];
+        if (periodData) {
+          const rawRows =
+            channelFilter === 'all'
+              ? [...(periodData.shopee || []), ...(periodData.tokpedTiktok || [])]
+              : channelFilter === 'shopee'
+                ? periodData.shopee || []
+                : periodData.tokpedTiktok || [];
+          let monFees = 0;
+          let monSales = 0;
+          let monVisitors = 0;
+          for (const raw of rawRows) {
+            const c = computeMpTargetRow(raw);
+            monFees += c.totalCost;
+            monSales += c.targetSales;
+            monVisitors += c.targetVisitor;
+          }
+          totalFees += monFees * ratio;
+          totalSettlement += Math.max(0, monSales - monFees) * ratio;
+          totalVisitors += monVisitors * ratio;
+        }
+      }
+
+      cm += 1;
+      if (cm > 12) {
+        cm = 1;
+        cy += 1;
+      }
+    }
+
+    return {
+      ns: Math.round(totalNs),
+      orders: Math.round(totalOrders),
+      fees: Math.round(totalFees),
+      settlement: Math.round(totalSettlement),
+      visitors: Math.round(totalVisitors),
+    };
+  }, [analytics.effectiveStartISO, analytics.effectiveEndISO, masterTargetStore, mpTargetStore, channelFilter]);
+
+  const formatGrowthPctSigned = (pct: number | null | undefined): string => {
+    if (pct === null || pct === undefined || !Number.isFinite(pct)) return '-';
+    const sign = pct > 0 ? '+' : '';
+    return `${sign}${pct.toFixed(1).replace('.', ',')}%`;
+  };
+
+  const renderMarketplaceKpiCard = (opts: {
+    label: string;
+    subtitle: string;
+    icon: React.ReactNode;
+    iconBgClass: string;
+    mainValue: string;
+    mainValueClass?: string;
+    targetLabel: string;
+    targetValue: string;
+    lmLabel: string;
+    lmValue: string;
+    lyLabel: string;
+    lyValue: string;
+    achievementPct: number | null;
+    hasTarget: boolean;
+    growthLmPct: number | null | undefined;
+    growthLyPct: number | null | undefined;
+    inverseColor?: boolean;
+  }) => {
+    const achMet =
+      opts.hasTarget &&
+      opts.achievementPct !== null &&
+      (opts.inverseColor ? opts.achievementPct <= 100 : opts.achievementPct >= 100);
+
+    const renderGrowthBlock = (pct: number | null | undefined, vsLabel: string) => {
+      const hasVal = pct !== null && pct !== undefined && Number.isFinite(pct);
+      const isUp = hasVal && pct >= 0;
+      const isGood = hasVal ? (opts.inverseColor ? pct <= 0 : pct >= 0) : false;
+      const textColor = !hasVal
+        ? 'text-slate-400 dark:text-slate-500'
+        : isGood
+          ? 'text-emerald-600 dark:text-emerald-400'
+          : 'text-rose-600 dark:text-rose-400';
+
+      return (
+        <div className="border-l border-[#EFE9D4] dark:border-slate-800 pl-3">
+          <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">
+            {isEn ? 'Growth' : 'Pertumbuhan'}
+          </div>
+          <div className="flex items-center gap-0.5 mt-0.5">
+            {hasVal &&
+              (isUp ? (
+                <ArrowUpRight className={`w-3.5 h-3.5 shrink-0 ${textColor}`} />
+              ) : (
+                <ArrowDownRight className={`w-3.5 h-3.5 shrink-0 ${textColor}`} />
+              ))}
+            <span className={`text-sm font-bold font-mono-num tabular-nums ${textColor}`}>
+              {formatGrowthPctSigned(pct)}
+            </span>
+          </div>
+          <div className="text-[10px] font-medium text-[#7A6A22]/80 dark:text-slate-500 mt-0.5">
+            {vsLabel}
+          </div>
+        </div>
+      );
+    };
+
+    return (
+      <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs flex flex-col justify-between gap-3.5">
+        <div>
+          <div className="flex items-center justify-between gap-3 mb-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div
+                className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${opts.iconBgClass}`}
+              >
+                {opts.icon}
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-semibold text-[#3B2314] dark:text-slate-100 truncate">
+                  {opts.label}
+                </div>
+                <div className="text-[11px] text-[#7A6A22] dark:text-slate-500 truncate">
+                  {opts.subtitle}
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={`text-xl sm:text-2xl font-bold font-mono-num tabular-nums tracking-tight whitespace-nowrap ${
+                opts.mainValueClass ?? 'text-[#3B2314] dark:text-white'
+              }`}
+            >
+              {opts.mainValue}
+            </div>
+          </div>
+
+          <div className="mt-3 pt-3 border-t border-[#EFE9D4] dark:border-slate-800/80 space-y-1.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#7A6A22] dark:text-slate-400">{opts.targetLabel}</span>
+              <span className="font-mono-num tabular-nums font-semibold text-[#3B2314] dark:text-slate-200">
+                {opts.targetValue}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#7A6A22] dark:text-slate-400">{opts.lmLabel}</span>
+              <span className="font-mono-num tabular-nums font-semibold text-[#3B2314] dark:text-slate-200">
+                {opts.lmValue}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#7A6A22] dark:text-slate-400">{opts.lyLabel}</span>
+              <span className="font-mono-num tabular-nums font-semibold text-[#3B2314] dark:text-slate-200">
+                {opts.lyValue}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="pt-3 border-t border-[#EFE9D4] dark:border-slate-800 grid grid-cols-3 gap-2">
+          <div>
+            <div className="text-[11px] text-[#7A6A22] dark:text-slate-400">Achievement</div>
+            <div
+              className={`text-sm font-bold font-mono-num tabular-nums mt-0.5 ${
+                !opts.hasTarget || opts.achievementPct === null
+                  ? 'text-slate-400 dark:text-slate-500'
+                  : achMet
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              {opts.hasTarget && opts.achievementPct !== null
+                ? `${opts.achievementPct.toFixed(1).replace('.', ',')}%`
+                : '-'}
+            </div>
+            <div className="text-[10px] font-medium text-[#7A6A22]/80 dark:text-slate-500 mt-0.5">
+              VS Target
+            </div>
+          </div>
+
+          {renderGrowthBlock(opts.growthLmPct, 'VS LM')}
+          {renderGrowthBlock(opts.growthLyPct, 'VS LY')}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Page Header & Action Bar */}
@@ -1346,211 +1624,180 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
         </div>
       </div>
 
-      {/* 6 KPI Cards with TY, LY & YoY Growth (%) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
+      {/* 6 KPI Cards with Target, LM, LY, Achievement & Growth (%) */}
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
         {/* KPI 1: Net Sales */}
-        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-[#FAF6EF] dark:bg-indigo-950/60 border border-[#E8E2CC] dark:border-indigo-800/60 flex items-center justify-center">
-                <ShoppingBag className="w-4 h-4 text-[#D4A017] dark:text-indigo-400" />
-              </span>
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                  {orderStatusMode === 'created'
-                    ? isEn
-                      ? 'Gross Sales (Created)'
-                      : 'Gross Sales (Pesanan Dibuat)'
-                    : isEn
-                      ? 'Net Sales (Paid Orders)'
-                      : 'Net Sales (Pesanan Dibayar)'}
-                </div>
-                <div className="text-[10px] text-[#7A6A22] dark:text-slate-500">
-                  {analytics.periodSubtitle}
-                </div>
-              </div>
-            </div>
-            {renderYoYBadge(kpis.sales.yoyPct)}
-          </div>
-          <div className="font-mono-num tabular-nums text-2xl font-bold text-[#3B2314] dark:text-white">
-            {formatCompactIDR(kpis.sales.ty)}
-          </div>
-          <div className="flex items-center justify-between text-[11px] pt-2 border-t border-[#EFE9D4] dark:border-slate-800">
-            <span className="text-[#7A6A22] dark:text-slate-400 font-mono-num">
-              LY: <strong>{formatCompactIDR(kpis.sales.ly)}</strong>
-            </span>
-            <span className="font-semibold text-[#5C4E0E] dark:text-slate-300 font-mono-num">
-              Net/Gross: {kpis.sales.netToGrossPct.toFixed(1)}%
-            </span>
-          </div>
-        </div>
+        {renderMarketplaceKpiCard({
+          label:
+            orderStatusMode === 'created'
+              ? isEn
+                ? 'Gross Sales (Created)'
+                : 'Gross Sales (Pesanan Dibuat)'
+              : isEn
+                ? 'Net Sales (Paid Orders)'
+                : 'Net Sales (Pesanan Dibayar)',
+          subtitle: `Net/Gross: ${kpis.sales.netToGrossPct.toFixed(1)}% · ${analytics.periodSubtitle}`,
+          icon: <ShoppingBag className="w-4 h-4 text-[#D4A017] dark:text-indigo-400" />,
+          iconBgClass: 'bg-[#FAF6EF] dark:bg-indigo-950/60 border-[#E8E2CC] dark:border-indigo-800/60',
+          mainValue: formatIDR(Math.round(kpis.sales.ty)),
+          targetLabel: 'NS Target',
+          targetValue: kpiTargets.ns > 0 ? formatIDR(kpiTargets.ns) : '-',
+          lmLabel: 'NS LM',
+          lmValue: (kpis.sales.lm ?? 0) > 0 ? formatIDR(Math.round(kpis.sales.lm ?? 0)) : '-',
+          lyLabel: 'NS LY',
+          lyValue: kpis.sales.ly > 0 ? formatIDR(Math.round(kpis.sales.ly)) : '-',
+          achievementPct: kpiTargets.ns > 0 ? (kpis.sales.ty / kpiTargets.ns) * 100 : null,
+          hasTarget: kpiTargets.ns > 0,
+          growthLmPct: kpis.sales.momPct,
+          growthLyPct: kpis.sales.yoyPct,
+        })}
 
         {/* KPI 2: Net Settlement */}
-        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800/60 flex items-center justify-center">
-                <Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
-              </span>
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                  {isEn ? 'Net Settlement (Payout)' : 'Dana Cair Bersih (Net Settlement)'}
-                </div>
-              </div>
-            </div>
-            {renderYoYBadge(kpis.netSettlement.yoyPct)}
-          </div>
-          <div className="font-mono-num tabular-nums text-2xl font-bold text-emerald-700 dark:text-emerald-400">
-            {formatCompactIDR(kpis.netSettlement.ty)}
-          </div>
-          <div className="flex items-center justify-between text-[11px] pt-2 border-t border-[#EFE9D4] dark:border-slate-800">
-            <span className="text-[#7A6A22] dark:text-slate-400 font-mono-num">
-              LY: <strong>{formatCompactIDR(kpis.netSettlement.ly)}</strong>
-            </span>
-            <span className="font-semibold text-emerald-700 dark:text-emerald-400 font-mono-num">
-              Settlement Rate: {kpis.netSettlement.settlementRatePct.toFixed(1)}%
-            </span>
-          </div>
-        </div>
+        {renderMarketplaceKpiCard({
+          label: isEn ? 'Net Settlement (Payout)' : 'Dana Cair Bersih (Net Settlement)',
+          subtitle: `Settlement Rate: ${kpis.netSettlement.settlementRatePct.toFixed(1)}%`,
+          icon: <Wallet className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />,
+          iconBgClass: 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/60',
+          mainValue: formatIDR(Math.round(kpis.netSettlement.ty)),
+          mainValueClass: 'text-emerald-700 dark:text-emerald-400',
+          targetLabel: 'Settlement Target',
+          targetValue: kpiTargets.settlement > 0 ? formatIDR(kpiTargets.settlement) : '-',
+          lmLabel: 'Settlement LM',
+          lmValue:
+            (kpis.netSettlement.lm ?? 0) > 0
+              ? formatIDR(Math.round(kpis.netSettlement.lm ?? 0))
+              : '-',
+          lyLabel: 'Settlement LY',
+          lyValue: kpis.netSettlement.ly > 0 ? formatIDR(Math.round(kpis.netSettlement.ly)) : '-',
+          achievementPct:
+            kpiTargets.settlement > 0 ? (kpis.netSettlement.ty / kpiTargets.settlement) * 100 : null,
+          hasTarget: kpiTargets.settlement > 0,
+          growthLmPct: kpis.netSettlement.momPct,
+          growthLyPct: kpis.netSettlement.yoyPct,
+        })}
 
-        {/* KPI 3: Total Marketplace Costs (lower is better!) */}
-        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800/60 flex items-center justify-center">
-                <Percent className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-              </span>
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                  {isEn ? 'Total Marketplace Fees' : 'Total Biaya Marketplace'}
-                </div>
-              </div>
-            </div>
-            {renderYoYBadge(kpis.totalCost.yoyPct, true)}
-          </div>
-          <div className="font-mono-num tabular-nums text-2xl font-bold text-rose-600 dark:text-rose-400">
-            {formatCompactIDR(kpis.totalCost.ty)}
-          </div>
-          <div className="flex items-center justify-between text-[11px] pt-2 border-t border-[#EFE9D4] dark:border-slate-800">
-            <span className="text-[#7A6A22] dark:text-slate-400 font-mono-num">
-              LY: <strong>{formatCompactIDR(kpis.totalCost.ly)}</strong> ({kpis.totalCost.costRatioLyPct.toFixed(1)}%)
-            </span>
-            <span className="font-semibold text-rose-600 dark:text-rose-400 font-mono-num">
-              Ratio: {kpis.totalCost.costRatioPct.toFixed(1)}%
-              {kpis.totalCost.costRatioLyPct > 0 && (
-                <span className="ml-1 text-[10px]">
-                  ({kpis.totalCost.costRatioPct - kpis.totalCost.costRatioLyPct >= 0 ? '+' : ''}
-                  {(kpis.totalCost.costRatioPct - kpis.totalCost.costRatioLyPct).toFixed(1)} pp)
-                </span>
-              )}
-            </span>
-          </div>
-        </div>
+        {/* KPI 3: Total Marketplace Fees (lower is better!) */}
+        {renderMarketplaceKpiCard({
+          label: isEn ? 'Total Marketplace Fees' : 'Total Biaya Marketplace',
+          subtitle: `Ratio: ${kpis.totalCost.costRatioPct.toFixed(1)}%${
+            kpis.totalCost.costRatioLyPct > 0
+              ? ` (${kpis.totalCost.costRatioPct - kpis.totalCost.costRatioLyPct >= 0 ? '+' : ''}${(
+                  kpis.totalCost.costRatioPct - kpis.totalCost.costRatioLyPct
+                ).toFixed(1)} pp vs LY)`
+              : ''
+          }`,
+          icon: <Percent className="w-4 h-4 text-rose-600 dark:text-rose-400" />,
+          iconBgClass: 'bg-rose-50 dark:bg-rose-950/50 border-rose-200 dark:border-rose-800/60',
+          mainValue: formatIDR(Math.round(kpis.totalCost.ty)),
+          mainValueClass: 'text-rose-600 dark:text-rose-400',
+          targetLabel: 'Fees Target',
+          targetValue: kpiTargets.fees > 0 ? formatIDR(kpiTargets.fees) : '-',
+          lmLabel: 'Fees LM',
+          lmValue:
+            (kpis.totalCost.lm ?? 0) > 0
+              ? `${formatIDR(Math.round(kpis.totalCost.lm ?? 0))} (${(
+                  kpis.totalCost.costRatioLmPct ?? 0
+                ).toFixed(1)}%)`
+              : '-',
+          lyLabel: 'Fees LY',
+          lyValue:
+            kpis.totalCost.ly > 0
+              ? `${formatIDR(Math.round(kpis.totalCost.ly))} (${kpis.totalCost.costRatioLyPct.toFixed(1)}%)`
+              : '-',
+          achievementPct: kpiTargets.fees > 0 ? (kpis.totalCost.ty / kpiTargets.fees) * 100 : null,
+          hasTarget: kpiTargets.fees > 0,
+          growthLmPct: kpis.totalCost.momPct,
+          growthLyPct: kpis.totalCost.yoyPct,
+          inverseColor: true,
+        })}
 
         {/* KPI 4: Cancellations & Returns (lower is better!) */}
-        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950/50 border border-amber-200 dark:border-amber-800/60 flex items-center justify-center">
-                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              </span>
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                  {isEn ? 'Cancelled & Returned Orders' : 'Pesanan Batal & Retur'}
-                </div>
-                <div className="text-[10px] text-[#7A6A22] dark:text-slate-500">
-                  {kpis.cancelReturn.cancelOrdersTy.toLocaleString('id-ID')}{' '}
-                  {isEn ? 'orders cancelled/returned' : 'pesanan batal/retur'}
-                </div>
-              </div>
-            </div>
-            {renderYoYBadge(kpis.cancelReturn.yoyPct, true)}
-          </div>
-          <div className="font-mono-num tabular-nums text-2xl font-bold text-[#5C4E0E] dark:text-white">
-            {formatCompactIDR(kpis.cancelReturn.ty)}
-          </div>
-          <div className="flex items-center justify-between text-[11px] pt-2 border-t border-[#EFE9D4] dark:border-slate-800">
-            <span className="text-[#7A6A22] dark:text-slate-400 font-mono-num">
-              LY: <strong>{formatCompactIDR(kpis.cancelReturn.ly)}</strong>
-            </span>
-            <span className="font-semibold text-amber-700 dark:text-amber-400 font-mono-num">
-              Cancel Rate: {kpis.cancelReturn.cancelRatePct.toFixed(1)}%
-            </span>
-          </div>
-        </div>
+        {renderMarketplaceKpiCard({
+          label: isEn ? 'Cancelled & Returned Orders' : 'Pesanan Batal & Retur',
+          subtitle: `${kpis.cancelReturn.cancelOrdersTy.toLocaleString('id-ID')} ${
+            isEn ? 'orders' : 'pesanan'
+          } · Cancel Rate: ${kpis.cancelReturn.cancelRatePct.toFixed(1)}%`,
+          icon: <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400" />,
+          iconBgClass: 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/60',
+          mainValue: formatIDR(Math.round(kpis.cancelReturn.ty)),
+          targetLabel: 'Batal/Retur Target',
+          targetValue: '-',
+          lmLabel: 'Batal/Retur LM',
+          lmValue:
+            (kpis.cancelReturn.lm ?? 0) > 0
+              ? formatIDR(Math.round(kpis.cancelReturn.lm ?? 0))
+              : '-',
+          lyLabel: 'Batal/Retur LY',
+          lyValue: kpis.cancelReturn.ly > 0 ? formatIDR(Math.round(kpis.cancelReturn.ly)) : '-',
+          achievementPct: null,
+          hasTarget: false,
+          growthLmPct: kpis.cancelReturn.momPct,
+          growthLyPct: kpis.cancelReturn.yoyPct,
+          inverseColor: true,
+        })}
 
         {/* KPI 5: Total Orders & AOV */}
-        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-[#FAF6EF] dark:bg-indigo-950/50 border border-[#E8E2CC] dark:border-indigo-800/60 flex items-center justify-center">
-                <Receipt className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />
-              </span>
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                  {isEn ? 'Total Orders & Basket Size (AOV)' : 'Total Pesanan & Basket Size (AOV)'}
-                </div>
-                <div className="text-[10px] text-[#7A6A22] dark:text-slate-500">
-                  AOV LY: {formatIDR(Math.round(kpis.ordersAov.aovLy))}
-                </div>
-              </div>
-            </div>
-            {renderYoYBadge(kpis.ordersAov.yoyPct)}
-          </div>
-          <div className="flex items-baseline gap-2.5 flex-wrap">
-            <span className="font-mono-num tabular-nums text-2xl font-bold text-[#3B2314] dark:text-white">
-              {kpis.ordersAov.ty.toLocaleString('id-ID')}
-            </span>
-            <span className="text-xs font-mono-num font-bold text-[#7A6A22] dark:text-indigo-300">
-              AOV: {formatIDR(Math.round(kpis.ordersAov.aovTy))}
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-[11px] pt-2 border-t border-[#EFE9D4] dark:border-slate-800">
-            <span className="text-[#7A6A22] dark:text-slate-400 font-mono-num">
-              Orders LY: <strong>{kpis.ordersAov.ly.toLocaleString('id-ID')}</strong>
-            </span>
-            <span className="font-semibold text-[#5C4E0E] dark:text-slate-300 font-mono-num">
-              {isEn ? 'Paid/Created' : 'Per Pesanan'}
-            </span>
-          </div>
-        </div>
+        {renderMarketplaceKpiCard({
+          label: isEn ? 'Total Orders & Basket Size (AOV)' : 'Total Pesanan & Basket Size (AOV)',
+          subtitle: `AOV: ${formatIDR(Math.round(kpis.ordersAov.aovTy))} (${
+            isEn ? 'Paid/Created' : 'Per Pesanan'
+          })`,
+          icon: <Receipt className="w-4 h-4 text-[#7A6A22] dark:text-indigo-400" />,
+          iconBgClass: 'bg-[#FAF6EF] dark:bg-indigo-950/50 border-[#E8E2CC] dark:border-indigo-800/60',
+          mainValue: kpis.ordersAov.ty.toLocaleString('id-ID'),
+          targetLabel: 'Orders Target',
+          targetValue: kpiTargets.orders > 0 ? kpiTargets.orders.toLocaleString('id-ID') : '-',
+          lmLabel: 'Orders LM',
+          lmValue:
+            (kpis.ordersAov.lm ?? 0) > 0
+              ? `${Math.round(kpis.ordersAov.lm ?? 0).toLocaleString('id-ID')} (AOV: ${formatIDR(
+                  Math.round(kpis.ordersAov.aovLm ?? 0)
+                )})`
+              : '-',
+          lyLabel: 'Orders LY',
+          lyValue:
+            kpis.ordersAov.ly > 0
+              ? `${kpis.ordersAov.ly.toLocaleString('id-ID')} (AOV: ${formatIDR(
+                  Math.round(kpis.ordersAov.aovLy)
+                )})`
+              : '-',
+          achievementPct: kpiTargets.orders > 0 ? (kpis.ordersAov.ty / kpiTargets.orders) * 100 : null,
+          hasTarget: kpiTargets.orders > 0,
+          growthLmPct: kpis.ordersAov.momPct,
+          growthLyPct: kpis.ordersAov.yoyPct,
+        })}
 
         {/* KPI 6: Visitors & Conversion Rate */}
-        <div className="bg-white dark:bg-[#151C2C] rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-col justify-between gap-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div className="inline-flex items-center gap-2">
-              <span className="w-8 h-8 rounded-xl bg-sky-50 dark:bg-sky-950/50 border border-sky-200 dark:border-sky-800/60 flex items-center justify-center">
-                <MousePointerClick className="w-4 h-4 text-sky-600 dark:text-sky-400" />
-              </span>
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
-                  {isEn ? 'Visitors & Conversion Rate (%)' : 'Pengunjung & Tingkat Konversi (%)'}
-                </div>
-                <div className="text-[10px] text-[#7A6A22] dark:text-slate-500">
-                  {isEn ? 'Clicks' : 'Produk Diklik'}:{' '}
-                  {kpis.visitorsConv.clicksTy.toLocaleString('id-ID')}
-                </div>
-              </div>
-            </div>
-            {renderYoYBadge(kpis.visitorsConv.yoyPct)}
-          </div>
-          <div className="flex items-baseline gap-2.5 flex-wrap">
-            <span className="font-mono-num tabular-nums text-2xl font-bold text-[#3B2314] dark:text-white">
-              {kpis.visitorsConv.ty.toLocaleString('id-ID')}
-            </span>
-            <span className="text-xs font-mono-num font-bold text-sky-700 dark:text-sky-400">
-              CVR: {kpis.visitorsConv.convTy.toFixed(2)}%
-            </span>
-          </div>
-          <div className="flex items-center justify-between text-[11px] pt-2 border-t border-[#EFE9D4] dark:border-slate-800">
-            <span className="text-[#7A6A22] dark:text-slate-400 font-mono-num">
-              LY: <strong>{kpis.visitorsConv.ly.toLocaleString('id-ID')}</strong>
-            </span>
-            <span className="font-semibold text-[#5C4E0E] dark:text-slate-300 font-mono-num">
-              CVR LY: {kpis.visitorsConv.convLy.toFixed(2)}%
-            </span>
-          </div>
-        </div>
+        {renderMarketplaceKpiCard({
+          label: isEn ? 'Visitors & Conversion Rate (%)' : 'Pengunjung & Tingkat Konversi (%)',
+          subtitle: `CVR: ${kpis.visitorsConv.convTy.toFixed(2)}% · ${
+            isEn ? 'Clicks' : 'Diklik'
+          }: ${kpis.visitorsConv.clicksTy.toLocaleString('id-ID')}`,
+          icon: <MousePointerClick className="w-4 h-4 text-sky-600 dark:text-sky-400" />,
+          iconBgClass: 'bg-sky-50 dark:bg-sky-950/50 border-sky-200 dark:border-sky-800/60',
+          mainValue: kpis.visitorsConv.ty.toLocaleString('id-ID'),
+          targetLabel: 'Visitors Target',
+          targetValue: kpiTargets.visitors > 0 ? kpiTargets.visitors.toLocaleString('id-ID') : '-',
+          lmLabel: 'Visitors LM',
+          lmValue:
+            (kpis.visitorsConv.lm ?? 0) > 0
+              ? `${Math.round(kpis.visitorsConv.lm ?? 0).toLocaleString('id-ID')} (CVR: ${(
+                  kpis.visitorsConv.convLm ?? 0
+                ).toFixed(2)}%)`
+              : '-',
+          lyLabel: 'Visitors LY',
+          lyValue:
+            kpis.visitorsConv.ly > 0
+              ? `${kpis.visitorsConv.ly.toLocaleString('id-ID')} (CVR: ${kpis.visitorsConv.convLy.toFixed(
+                  2
+                )}%)`
+              : '-',
+          achievementPct:
+            kpiTargets.visitors > 0 ? (kpis.visitorsConv.ty / kpiTargets.visitors) * 100 : null,
+          hasTarget: kpiTargets.visitors > 0,
+          growthLmPct: kpis.visitorsConv.momPct,
+          growthLyPct: kpis.visitorsConv.yoyPct,
+        })}
       </div>
 
       {/* 2-Column Charts Grid */}

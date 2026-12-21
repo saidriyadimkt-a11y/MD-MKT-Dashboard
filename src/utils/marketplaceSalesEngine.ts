@@ -3268,6 +3268,8 @@ export interface KpiComparisonMetric {
   ty: number;
   ly: number;
   yoyPct: number | null;
+  lm?: number;
+  momPct?: number | null;
 }
 
 export interface MarketplaceSalesSummaryRow {
@@ -3386,10 +3388,10 @@ export interface MarketplaceAnalyticsResult {
   kpis: {
     sales: KpiComparisonMetric & { netToGrossPct: number };
     netSettlement: KpiComparisonMetric & { settlementRatePct: number };
-    totalCost: KpiComparisonMetric & { costRatioPct: number; costRatioLyPct: number };
+    totalCost: KpiComparisonMetric & { costRatioPct: number; costRatioLmPct?: number; costRatioLyPct: number };
     cancelReturn: KpiComparisonMetric & { cancelOrdersTy: number; cancelRatePct: number };
-    ordersAov: KpiComparisonMetric & { aovTy: number; aovLy: number };
-    visitorsConv: KpiComparisonMetric & { clicksTy: number; convTy: number; convLy: number };
+    ordersAov: KpiComparisonMetric & { aovTy: number; aovLm?: number; aovLy: number };
+    visitorsConv: KpiComparisonMetric & { clicksTy: number; convTy: number; convLm?: number; convLy: number };
   };
   costSourceSummary: {
     actualDaysTy: number;
@@ -3938,7 +3940,29 @@ export function computeMarketplaceSalesAnalytics(params: {
     allScopeLySlices.push(...collectLySlicesForChannel(ch, allScopeLyDatesSorted));
   });
 
+  // Compute Last Month (LM) comparison slices by shifting [effectiveStartISO .. effectiveEndISO] back 1 month
+  const shiftMonthISO = (iso: string, deltaMonths: number): string => {
+    const y = Number(iso.slice(0, 4));
+    const m = Number(iso.slice(5, 7));
+    const d = Number(iso.slice(8, 10));
+    if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return iso;
+    const totalMonths = y * 12 + (m - 1) + deltaMonths;
+    const targetY = Math.floor(totalMonths / 12);
+    const targetM = (totalMonths % 12 + 12) % 12 + 1;
+    const maxDay = new Date(targetY, targetM, 0).getDate();
+    const clampedD = Math.min(d, maxDay);
+    return `${String(targetY).padStart(4, '0')}-${String(targetM).padStart(2, '0')}-${String(clampedD).padStart(2, '0')}`;
+  };
+  const lmStartISO = shiftMonthISO(effectiveStartISO, -1);
+  const lmEndISO = shiftMonthISO(effectiveEndISO, -1);
+  const lmDatesList = enumerateDateRangeISO(lmStartISO, lmEndISO, 800);
+  const allScopeLmSlices: WeightedRec[] = [];
+  channelsInScope.forEach((ch) => {
+    allScopeLmSlices.push(...collectLySlicesForChannel(ch, lmDatesList));
+  });
+
   const tySum = sumMetrics(allScopeTySlices);
+  const lmSum = sumMetrics(allScopeLmSlices);
   const lySum = sumMetrics(allScopeLySlices);
 
   // Bottom table Grand Total scope: YTD [Jan 1 .. effectiveEndISO] in MTD mode, otherwise matches active scope
@@ -4313,43 +4337,58 @@ export function computeMarketplaceSalesAnalytics(params: {
     kpis: {
       sales: {
         ty: tySum.sales,
+        lm: lmSum.sales,
         ly: lySum.sales,
+        momPct: calcYoY(tySum.sales, lmSum.sales),
         yoyPct: calcYoY(tySum.sales, lySum.sales),
         netToGrossPct: tySum.gross > 0 ? (tySum.net / tySum.gross) * 100 : 0,
       },
       netSettlement: {
         ty: tySum.settlement,
+        lm: lmSum.settlement,
         ly: lySum.settlement,
+        momPct: calcYoY(tySum.settlement, lmSum.settlement),
         yoyPct: calcYoY(tySum.settlement, lySum.settlement),
         settlementRatePct: tySum.net > 0 ? (tySum.settlement / tySum.net) * 100 : 0,
       },
       totalCost: {
         ty: tySum.cost,
+        lm: lmSum.cost,
         ly: lySum.cost,
+        momPct: calcYoY(tySum.cost, lmSum.cost),
         yoyPct: calcYoY(tySum.cost, lySum.cost),
         costRatioPct: tySum.net > 0 ? (tySum.cost / tySum.net) * 100 : 0,
+        costRatioLmPct: lmSum.net > 0 ? (lmSum.cost / lmSum.net) * 100 : 0,
         costRatioLyPct: lySum.net > 0 ? (lySum.cost / lySum.net) * 100 : 0,
       },
       cancelReturn: {
         ty: tySum.cancelReturnSales,
+        lm: lmSum.cancelReturnSales,
         ly: lySum.cancelReturnSales,
+        momPct: calcYoY(tySum.cancelReturnSales, lmSum.cancelReturnSales),
         yoyPct: calcYoY(tySum.cancelReturnSales, lySum.cancelReturnSales),
         cancelOrdersTy: tySum.cancelReturnOrders,
         cancelRatePct: tySum.gross > 0 ? (tySum.cancelReturnSales / tySum.gross) * 100 : 0,
       },
       ordersAov: {
         ty: tySum.orders,
+        lm: lmSum.orders,
         ly: lySum.orders,
+        momPct: calcYoY(tySum.orders, lmSum.orders),
         yoyPct: calcYoY(tySum.orders, lySum.orders),
         aovTy: tySum.aov,
+        aovLm: lmSum.aov,
         aovLy: lySum.aov,
       },
       visitorsConv: {
         ty: tySum.visitors,
+        lm: lmSum.visitors,
         ly: lySum.visitors,
+        momPct: calcYoY(tySum.visitors, lmSum.visitors),
         yoyPct: calcYoY(tySum.visitors, lySum.visitors),
         clicksTy: tySum.clicks,
         convTy: tySum.convPct,
+        convLm: lmSum.convPct,
         convLy: lySum.convPct,
       },
     },
