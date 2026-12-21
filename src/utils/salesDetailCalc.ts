@@ -912,6 +912,8 @@ export function computeDetailSalesData(
   // Third pass: reconcile Target against authoritative Sales Perform MTD Target
   if (authoritativeTotals && authoritativeTotals.nsTrgt > 0) {
     reconciledMap.forEach((rec) => {
+      const origNsTrgt = rec.nsTrgt;
+      const origGpTrgt = rec.gpTrgt;
       if (unfilteredBaseTrgtNs > 0) {
         rec.nsTrgt = rec.nsTrgt * (authoritativeTotals.nsTrgt / unfilteredBaseTrgtNs);
       } else {
@@ -924,7 +926,10 @@ export function computeDetailSalesData(
         rec.nsTrgt = authoritativeTotals.nsTrgt * trgtWeight;
       }
 
-      if (unfilteredBaseTrgtGp > 0 && authoritativeTotals.gpTrgt > 0) {
+      if (useStrictPostedItemTargets) {
+        // Lock posted GM% per item/group so Trgt %GM is not distorted by Master Target GP differences
+        rec.gpTrgt = origNsTrgt > 0 && rec.nsTrgt > 0 ? rec.nsTrgt * (origGpTrgt / origNsTrgt) : 0;
+      } else if (unfilteredBaseTrgtGp > 0 && authoritativeTotals.gpTrgt > 0) {
         rec.gpTrgt = rec.gpTrgt * (authoritativeTotals.gpTrgt / unfilteredBaseTrgtGp);
       } else if (rec.nsTrgt > 0) {
         rec.gpTrgt = authoritativeTotals.gpTrgt * (rec.nsTrgt / authoritativeTotals.nsTrgt);
@@ -1311,6 +1316,8 @@ export function computeSalesDetailChildren(params: {
 
   if (parentRow.nsTrgt > 0) {
     recChildren.forEach((rec) => {
+      const origNsTrgt = rec.nsTrgt;
+      const origGpTrgt = rec.gpTrgt;
       if (sumBaseTrgtNs > 0) {
         rec.nsTrgt = rec.nsTrgt * (parentRow.nsTrgt / sumBaseTrgtNs);
       } else {
@@ -1323,7 +1330,10 @@ export function computeSalesDetailChildren(params: {
         rec.nsTrgt = parentRow.nsTrgt * w;
       }
 
-      if (sumBaseTrgtGp > 0 && parentRow.gpTrgt > 0) {
+      if (sumRawTrgtNs > 0) {
+        // Lock posted GM% per child row so Trgt %GM matches Target Simulation / Target GM%
+        rec.gpTrgt = origNsTrgt > 0 && rec.nsTrgt > 0 ? rec.nsTrgt * (origGpTrgt / origNsTrgt) : 0;
+      } else if (sumBaseTrgtGp > 0 && parentRow.gpTrgt > 0) {
         rec.gpTrgt = rec.gpTrgt * (parentRow.gpTrgt / sumBaseTrgtGp);
       } else if (rec.nsTrgt > 0) {
         rec.gpTrgt = parentRow.gpTrgt * (rec.nsTrgt / parentRow.nsTrgt);

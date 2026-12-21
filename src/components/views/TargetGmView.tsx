@@ -699,11 +699,16 @@ export const TargetGmView: React.FC = () => {
     return { visibleRows: rows, allExpandableKeys: expandable };
   }, [filteredItems, expandedNodes, directRuleLookup, targetGmTotalPct]);
 
-  // Auto-expand matching branches when user types in Search or selects specific Items,
+  // Auto-expand matching branches when user types in Search or selects specific Items/Hierarchy filters,
   // while keeping manual expand/collapse toggles 100% functional afterwards.
   useEffect(() => {
     const hasSearch = searchQuery.trim().length > 0 || selectedItems.length > 0;
-    if (!hasSearch) return;
+    const hasHierFilter =
+      selectedDepts.length > 0 ||
+      selectedSubdepts.length > 0 ||
+      selectedCategories.length > 0 ||
+      selectedSubcategories.length > 0;
+    if (!hasSearch && !hasHierFilter) return;
     const keysToOpen = new Set<string>();
     for (let i = 0; i < filteredItems.length; i++) {
       const it = filteredItems[i];
@@ -711,13 +716,39 @@ export const TargetGmView: React.FC = () => {
       const sdKey = `${dKey}||sd::${it.subdept}`;
       const cKey = `${sdKey}||c::${it.category}`;
       const scKey = `${cKey}||sc::${it.subcategory}`;
-      keysToOpen.add(dKey);
-      keysToOpen.add(sdKey);
-      keysToOpen.add(cKey);
-      keysToOpen.add(scKey);
+      if (hasSearch) {
+        keysToOpen.add(dKey);
+        keysToOpen.add(sdKey);
+        keysToOpen.add(cKey);
+        keysToOpen.add(scKey);
+      } else {
+        if (selectedDepts.length > 0) keysToOpen.add(dKey);
+        if (selectedSubdepts.length > 0) {
+          keysToOpen.add(dKey);
+          keysToOpen.add(sdKey);
+        }
+        if (selectedCategories.length > 0) {
+          keysToOpen.add(dKey);
+          keysToOpen.add(sdKey);
+          keysToOpen.add(cKey);
+        }
+        if (selectedSubcategories.length > 0) {
+          keysToOpen.add(dKey);
+          keysToOpen.add(sdKey);
+          keysToOpen.add(cKey);
+        }
+      }
     }
     setExpandedNodes(keysToOpen);
-  }, [searchQuery, selectedItems, filteredItems]);
+  }, [
+    searchQuery,
+    selectedItems,
+    selectedDepts,
+    selectedSubdepts,
+    selectedCategories,
+    selectedSubcategories,
+    filteredItems,
+  ]);
 
   const pagedRows = useMemo(() => {
     const start = (page - 1) * pageSize;
@@ -1171,32 +1202,27 @@ export const TargetGmView: React.FC = () => {
 
   return (
     <div className="space-y-5 animate-fade-in">
-      {/* Header Card */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight flex items-center gap-2">
-                <Percent className="w-5 h-5 text-[#7A6A22] dark:text-[#F9A602]" />
-                Target GM%
-              </h1>
-              <span className="px-2.5 py-0.5 rounded-full bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold text-[#5C4E0E] dark:text-indigo-300 font-mono-num">
-                {filteredItems.length.toLocaleString('id-ID')} SKU Aktif
+      {/* Header Card (Clean & Single-Row Controls) */}
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-3.5 sm:px-5 shadow-xs">
+        <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <h1 className="font-display text-xl font-bold text-[#5C4E0E] dark:text-white tracking-tight flex items-center gap-2 whitespace-nowrap">
+              <Percent className="w-5 h-5 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
+              Target GM%
+            </h1>
+            <span className="px-2.5 py-0.5 rounded-full bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold text-[#5C4E0E] dark:text-indigo-300 font-mono-num whitespace-nowrap">
+              {filteredItems.length.toLocaleString('id-ID')} SKU Aktif
+            </span>
+            {isDirty && (
+              <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                • Belum disimpan
               </span>
-              {isDirty && (
-                <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-400">
-                  • Belum disimpan
-                </span>
-              )}
-            </div>
-            <p className="text-xs text-[#7A6A22] dark:text-slate-400 mt-1">
-              Atur Target GM% berjenjang dari <strong>Dept › Subdept › Category › Subcategory › Item</strong>. Prioritas aturan paling spesifik (Item → Subcat → Cat → Subdept → Dept → Product Role → Default) otomatis dipakai di Simulasi Harga.
-            </p>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
             {/* Fallback Default GM% */}
-            <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs whitespace-nowrap">
               <span className="font-semibold text-[#7A6A22] dark:text-slate-300">Default GM%:</span>
               <input
                 type="number"
@@ -1208,7 +1234,7 @@ export const TargetGmView: React.FC = () => {
                   setTargetGmTotalPct(Math.max(1, Math.min(95, Number(e.target.value) || 30)));
                   setIsDirty(true);
                 }}
-                className="w-14 px-1.5 py-0.5 rounded border border-[#DDD5B8] dark:border-slate-600 bg-white dark:bg-slate-900 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white"
+                className="w-12 px-1.5 py-0.5 rounded border border-[#DDD5B8] dark:border-slate-600 bg-white dark:bg-slate-900 text-right font-mono-num font-bold text-[#5C4E0E] dark:text-white"
               />
               <span className="font-bold text-[#5C4E0E] dark:text-slate-300">%</span>
             </div>
@@ -1229,7 +1255,7 @@ export const TargetGmView: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#5E5CE6] hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#5E5CE6] hover:bg-indigo-700 text-white text-xs font-bold shadow-xs transition-colors whitespace-nowrap"
                 >
                   <Upload className="w-3.5 h-3.5" />
                   Import Excel
@@ -1237,7 +1263,7 @@ export const TargetGmView: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleDownloadTemplate}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
                   Template
@@ -1249,7 +1275,7 @@ export const TargetGmView: React.FC = () => {
               <button
                 type="button"
                 onClick={handleExportExcel}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300 transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300 transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export
@@ -1259,33 +1285,12 @@ export const TargetGmView: React.FC = () => {
             <button
               type="button"
               onClick={handleSave}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold shadow-xs transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-xs font-bold shadow-xs transition-colors whitespace-nowrap"
             >
               <Save className="w-3.5 h-3.5" />
               Simpan
             </button>
           </div>
-        </div>
-
-        {/* Rule Summary Chips */}
-        <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-[#E8E2CC]/70 dark:border-slate-800 text-[11px]">
-          <span className="font-semibold text-[#7A6A22] dark:text-slate-400">Aturan Aktif:</span>
-          {(
-            [
-              { label: 'Dept', count: ruleCounts.dept, cls: LEVEL_BADGE.dept.cls },
-              { label: 'Subdept', count: ruleCounts.subdept, cls: LEVEL_BADGE.subdept.cls },
-              { label: 'Category', count: ruleCounts.category, cls: LEVEL_BADGE.category.cls },
-              { label: 'Subcategory', count: ruleCounts.subcategory, cls: LEVEL_BADGE.subcategory.cls },
-              { label: 'Item', count: ruleCounts.itemCode, cls: LEVEL_BADGE.itemCode.cls },
-            ] as const
-          ).map((b) => (
-            <span
-              key={b.label}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-semibold font-mono-num ${b.cls}`}
-            >
-              {b.label}: {b.count}
-            </span>
-          ))}
         </div>
       </div>
 
