@@ -52,6 +52,7 @@ import {
   TargetDimensionKey,
   TargetDimensionSummaryRow,
   TargetPlanningPeriodData,
+  TargetAllocationDerived,
   TargetScopeState,
   TargetSourceMode,
   TargetStockRule,
@@ -70,6 +71,8 @@ import {
   formatPeriodLabel,
   generateTargetPlanningForScopeAsync,
   generateTargetPlanningViaServer,
+  MASTER_TARGET_GM_UPDATED_EVENT,
+  MasterTargetGmConfig,
   loadMasterTargetGmConfigAsync,
   getPostedPromoItemsMap,
   listSavedHargaPeriods,
@@ -80,6 +83,7 @@ import {
   parseFlexibleNumber,
   parseManualTargetImportRows,
   postTargetSimulationToReports,
+  readMasterTargetGmConfig,
   resolveLatestMasterHarga,
   resolveTargetGmForRow,
   resolveTargetUnitPriceIncPpn,
@@ -479,6 +483,11 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
   const [stockStatusFilter, setStockStatusFilter] = useState<string[]>([]);
   const [sortKey, setSortKey] = useState<ItemSortKey>('targetDpp');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
+  const [itemColFilters, setItemColFilters] = useState<Record<string, string[]>>({});
+  const [itemExcelSort, setItemExcelSort] = useState<ExcelSortState>({
+    col: 'targetDpp',
+    dir: 'desc',
+  });
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -499,6 +508,37 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
   const [newTagAction, setNewTagAction] = useState<TagTargetAction>('IN');
   const [showTagDropdown, setShowTagDropdown] = useState(false);
   const tagDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  const [masterGmConfig, setMasterGmConfig] = useState<MasterTargetGmConfig | null>(() =>
+    readMasterTargetGmConfig()
+  );
+
+  useEffect(() => {
+    let active = true;
+    const syncMasterGm = () => {
+      void loadMasterTargetGmConfigAsync().then((cfg) => {
+        if (active && cfg) setMasterGmConfig(cfg);
+      });
+    };
+    syncMasterGm();
+    const onGmUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<MasterTargetGmConfig>).detail;
+      if (detail && Array.isArray(detail.rules)) {
+        setMasterGmConfig(detail);
+      } else {
+        syncMasterGm();
+      }
+    };
+    window.addEventListener(MASTER_TARGET_GM_UPDATED_EVENT, onGmUpdated);
+    window.addEventListener('mdmkt:remote-sync', syncMasterGm);
+    window.addEventListener('mdmkt:global-refresh', syncMasterGm);
+    return () => {
+      active = false;
+      window.removeEventListener(MASTER_TARGET_GM_UPDATED_EVENT, onGmUpdated);
+      window.removeEventListener('mdmkt:remote-sync', syncMasterGm);
+      window.removeEventListener('mdmkt:global-refresh', syncMasterGm);
+    };
+  }, []);
 
   // Close popovers on click outside / Escape
   useEffect(() => {
@@ -932,6 +972,23 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           ? Math.max(0, Number(livePromo.promoDiscountRp) || Number(it.promoDiscountRp) || 0)
           : Math.max(0, Number(it.promoDiscountRp) || 0);
 
+      const nextTargetGmPct = masterGmConfig
+        ? resolveTargetGmForRow(
+            {
+              itemCode: it.itemCode,
+              subcategory: it.subcategory,
+              category: it.category,
+              subdept: it.subdept,
+              dept: it.dept,
+              productRole: finalRole,
+              tagProduct: finalTag,
+            },
+            masterGmConfig.targetGmTotalPct,
+            masterGmConfig.rules,
+            periodKey
+          ).targetGmPct
+        : it.targetGmPct;
+
       let safeBaseSellPrice =
         isDefaultPriceMode && masterHarga.sellPrice > 0
           ? resolveTargetUnitPriceIncPpn({
@@ -941,7 +998,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
               masterSellPrice: masterHarga.sellPrice,
               hasDailySellPrice: masterHarga.hasDailySellPrice,
               hpp: safeHpp,
-              targetGmPct: it.targetGmPct,
+              targetGmPct: nextTargetGmPct,
             })
           : Math.max(0, Number(it.baseSellPrice) || Number(it.unitPrice) || 0);
 
@@ -953,7 +1010,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           masterSellPrice: masterHarga.sellPrice,
           hasDailySellPrice: masterHarga.hasDailySellPrice,
           hpp: safeHpp,
-          targetGmPct: it.targetGmPct,
+          targetGmPct: nextTargetGmPct,
         });
       }
 
@@ -970,6 +1027,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         finalTag === it.tag &&
         finalRole === it.productRole &&
         safeHpp === it.hpp &&
+        nextTargetGmPct === it.targetGmPct &&
         safeBaseSellPrice === (it.baseSellPrice ?? 0) &&
         safePromoDiscountRp === (it.promoDiscountRp ?? 0) &&
         safeUnitPrice === it.unitPrice &&
@@ -985,6 +1043,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         tag: finalTag,
         productRole: finalRole,
         hpp: safeHpp,
+        targetGmPct: nextTargetGmPct,
         baseSellPrice: safeBaseSellPrice,
         promoDiscountRp: safePromoDiscountRp,
         unitPrice: safeUnitPrice,
@@ -1094,6 +1153,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     postedPromoMap,
     liveHistoryOverlay,
     currentScopeState.selectedPricePeriodKey,
+    masterGmConfig,
+    periodKey,
   ]);
 
   const activeItemsDerived = useMemo(
@@ -1576,9 +1637,14 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           .join(' ')
       : currentScopeState.redistributionNotice;
 
-  // Panel 1: Detail Target per Dimensi (uses server-precomputed PostgreSQL summary when available)
+  // Panel 1: Detail Target per Dimensi (uses server-precomputed PostgreSQL summary when available & no live GM config override)
   const dimensionSummaryRows = useMemo<TargetDimensionSummaryRow[]>(() => {
-    if (dimensionKey !== 'item' && serverDimSummaries && serverDimSummaries.scope === activeStoreTab) {
+    if (
+      dimensionKey !== 'item' &&
+      !masterGmConfig &&
+      serverDimSummaries &&
+      serverDimSummaries.scope === activeStoreTab
+    ) {
       return serverDimSummaries.summaries[dimensionKey] ?? [];
     }
 
@@ -1597,6 +1663,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         nonPromoTargetNs: number;
         targetDpp: number;
         targetGp: number;
+        gmSum: number;
+        gmCnt: number;
       }
     >();
 
@@ -1619,6 +1687,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         nonPromoTargetNs: 0,
         targetDpp: 0,
         targetGp: 0,
+        gmSum: 0,
+        gmCnt: 0,
       };
       cur.itemCount += 1;
       cur.totalStok += d.totalStok;
@@ -1633,17 +1703,24 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
       }
       cur.targetDpp += d.targetDpp;
       cur.targetGp += d.targetGp;
+      cur.gmSum += d.actualTargetGmPct;
+      cur.gmCnt += 1;
       map.set(key, cur);
     });
 
     return Array.from(map.values())
-      .map((r) => ({
+      .map(({ gmSum, gmCnt, ...r }) => ({
         ...r,
         growthPct: r.histNs > 0 ? ((r.targetDpp - r.histNs) / r.histNs) * 100 : 0,
-        gmPct: computeWeightedGmPct(r.targetGp, r.targetDpp),
+        gmPct:
+          r.targetDpp > 0
+            ? computeWeightedGmPct(r.targetGp, r.targetDpp)
+            : gmCnt > 0
+              ? gmSum / gmCnt
+              : 0,
       }))
       .sort((a, b) => b.targetDpp - a.targetDpp);
-  }, [activeItemsDerived, dimensionKey, serverDimSummaries, activeStoreTab]);
+  }, [activeItemsDerived, dimensionKey, serverDimSummaries, activeStoreTab, masterGmConfig]);
 
   const dimensionFilterGetters: Record<string, (row: TargetDimensionSummaryRow) => string | number | null | undefined> = useMemo(
     () => ({
@@ -1859,8 +1936,49 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
       });
   }, [liveTagRules, newTagInput]);
 
+  const itemFilterGetters = useMemo<
+    Record<string, (row: TargetAllocationDerived) => string | number | null | undefined>
+  >(
+    () => ({
+      itemCode: (r) => r.itemCode,
+      itemName: (r) => r.itemName,
+      tag: (r) => r.tag,
+      productRole: (r) => r.productRole,
+      dept: (r) => r.dept,
+      subdept: (r) => r.subdept,
+      category: (r) => r.category,
+      subcategory: (r) => r.subcategory,
+      stokDc: (r) => r.stokDc,
+      stokToko: (r) => r.stokToko,
+      totalStok: (r) => r.totalStok,
+      historyQty: (r) => r.historyQty,
+      targetQty: (r) => r.targetQty,
+      growthQtyPct: (r) => Number(r.growthQtyPct.toFixed(1)),
+      historyDpp: (r) =>
+        Math.round(r.historyDpp !== undefined ? r.historyDpp : r.historyNs / PPN_DIVISOR),
+      targetDpp: (r) => Math.round(r.targetDpp),
+      nsGrowthPct: (r) => Number(r.nsGrowthPct.toFixed(1)),
+      targetGp: (r) => Math.round(r.targetGp),
+      actualTargetGmPct: (r) => Number(r.actualTargetGmPct.toFixed(1)),
+      dasarAlokasi: (r) => r.dasarAlokasi,
+      statusStok: (r) => r.statusStok,
+    }),
+    []
+  );
+
+  const setItemColFilter = (colKey: string, vals: string[], isAll: boolean) => {
+    setItemColFilters((prev) => {
+      const next = { ...prev };
+      if (isAll || vals.length === 0) delete next[colKey];
+      else next[colKey] = vals;
+      return next;
+    });
+    setPage(1);
+  };
+
   const filteredItems = useMemo(() => {
     const q = itemSearch.trim().toLowerCase();
+    const activeColEntries = Object.entries(itemColFilters).filter(([, vals]) => vals.length > 0);
     return activeItemsDerived
       .filter((d) => {
         if (
@@ -1880,9 +1998,28 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             d.subcategory.toLowerCase().includes(q);
           if (!hit) return false;
         }
+        for (let i = 0; i < activeColEntries.length; i++) {
+          const [colKey, allowed] = activeColEntries[i];
+          const getter = itemFilterGetters[colKey];
+          if (getter && !matchColumnFilterValue(getter(d), allowed)) {
+            return false;
+          }
+        }
         return true;
       })
       .sort((a, b) => {
+        if (itemExcelSort) {
+          const getter = itemFilterGetters[itemExcelSort.col];
+          if (getter) {
+            const av = getter(a);
+            const bv = getter(b);
+            const mult = itemExcelSort.dir === 'asc' ? 1 : -1;
+            if (typeof av === 'number' && typeof bv === 'number') {
+              return (av - bv) * mult;
+            }
+            return String(av ?? '').localeCompare(String(bv ?? ''), 'id', { numeric: true }) * mult;
+          }
+        }
         const av = a[sortKey];
         const bv = b[sortKey];
         if (typeof av === 'number' && typeof bv === 'number') {
@@ -1901,6 +2038,9 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     deptFilter,
     stockStatusFilter,
     itemSearch,
+    itemColFilters,
+    itemFilterGetters,
+    itemExcelSort,
     sortKey,
     sortDir,
   ]);
@@ -3100,6 +3240,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
               roleFilter.length > 0 ||
               deptFilter.length > 0 ||
               stockStatusFilter.length > 0 ||
+              Object.keys(itemColFilters).length > 0 ||
               itemSearch.trim().length > 0) && (
               <button
                 type="button"
@@ -3108,6 +3249,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                   setRoleFilter([]);
                   setDeptFilter([]);
                   setStockStatusFilter([]);
+                  setItemColFilters({});
                   setItemSearch('');
                   setPage(1);
                 }}
@@ -3160,54 +3302,112 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           <table className="w-full text-[11px] border-separate border-spacing-0">
             <thead>
               <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
-                <th
-                  onClick={() => toggleSort('itemCode')}
-                  className="sticky top-0 left-0 z-30 w-[92px] min-w-[92px] max-w-[92px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    SKU <ArrowUpDown className="w-3 h-3" />
-                  </span>
+                <th className="sticky top-0 left-0 z-30 w-[112px] min-w-[112px] max-w-[112px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left">
+                  <ExcelHeaderFilter
+                    label="SKU"
+                    colKey="itemCode"
+                    getOptions={() =>
+                      buildColumnFilterOptions(activeItemsDerived, itemFilterGetters.itemCode)
+                    }
+                    selectedValues={itemColFilters.itemCode ?? []}
+                    onApplyFilter={(vals, isAll) => setItemColFilter('itemCode', vals, isAll)}
+                    sortState={itemExcelSort}
+                    onSortChange={(next) => {
+                      setItemExcelSort(next);
+                      setPage(1);
+                    }}
+                    searchPlaceholder="Cari SKU..."
+                  />
                 </th>
-                <th
-                  onClick={() => toggleSort('itemName')}
-                  className="sticky top-0 left-[92px] z-30 w-[185px] min-w-[185px] max-w-[185px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left cursor-pointer shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    Item Name <ArrowUpDown className="w-3 h-3" />
-                  </span>
+                <th className="sticky top-0 left-[112px] z-30 w-[205px] min-w-[205px] max-w-[205px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]">
+                  <ExcelHeaderFilter
+                    label="Item Name"
+                    colKey="itemName"
+                    getOptions={() =>
+                      buildColumnFilterOptions(activeItemsDerived, itemFilterGetters.itemName)
+                    }
+                    selectedValues={itemColFilters.itemName ?? []}
+                    onApplyFilter={(vals, isAll) => setItemColFilter('itemName', vals, isAll)}
+                    sortState={itemExcelSort}
+                    onSortChange={(next) => {
+                      setItemExcelSort(next);
+                      setPage(1);
+                    }}
+                    searchPlaceholder="Cari nama item..."
+                    widthClass="w-96"
+                  />
                 </th>
                 {[
-                  { label: 'Tag' },
-                  { label: 'Product Role' },
-                  { label: 'Dept' },
-                  { label: 'Sub Dept' },
-                  { label: 'Category' },
-                  { label: 'Subcategory' },
-                  { label: 'Stok DC', align: 'right' },
-                  { label: 'Stok Toko', align: 'right' },
-                  { label: 'Total Stok', align: 'right', sort: 'totalStok' as ItemSortKey },
-                  { label: 'History Qty', align: 'right', sort: 'historyQty' as ItemSortKey },
-                  { label: 'Target Qty', align: 'right', sort: 'targetQty' as ItemSortKey },
-                  { label: 'Growth Qty', align: 'right' },
-                  { label: 'History NS DPP', align: 'right' },
-                  { label: 'Target NS DPP', align: 'right', sort: 'targetDpp' as ItemSortKey },
-                  { label: 'Growth', align: 'right' },
-                  { label: 'Target GP', align: 'right' },
-                  { label: 'Target GM%', align: 'right', sort: 'actualTargetGmPct' as ItemSortKey },
-                  { label: 'Dasar Alokasi' },
-                  { label: 'Status Stok' },
+                  { label: 'Tag', colKey: 'tag' },
+                  { label: 'Product Role', colKey: 'productRole' },
+                  { label: 'Dept', colKey: 'dept' },
+                  { label: 'Sub Dept', colKey: 'subdept' },
+                  { label: 'Category', colKey: 'category' },
+                  { label: 'Subcategory', colKey: 'subcategory' },
+                  { label: 'Stok DC', colKey: 'stokDc', align: 'right' as const, isNumeric: true },
+                  { label: 'Stok Toko', colKey: 'stokToko', align: 'right' as const, isNumeric: true },
+                  { label: 'Total Stok', colKey: 'totalStok', align: 'right' as const, isNumeric: true },
+                  { label: 'History Qty', colKey: 'historyQty', align: 'right' as const, isNumeric: true },
+                  { label: 'Target Qty', colKey: 'targetQty', align: 'right' as const, isNumeric: true },
+                  { label: 'Growth Qty', colKey: 'growthQtyPct', align: 'right' as const, isNumeric: true },
+                  {
+                    label: 'History NS DPP',
+                    colKey: 'historyDpp',
+                    align: 'right' as const,
+                    isNumeric: true,
+                    isCurrency: true,
+                  },
+                  {
+                    label: 'Target NS DPP',
+                    colKey: 'targetDpp',
+                    align: 'right' as const,
+                    isNumeric: true,
+                    isCurrency: true,
+                  },
+                  { label: 'Growth', colKey: 'nsGrowthPct', align: 'right' as const, isNumeric: true },
+                  {
+                    label: 'Target GP',
+                    colKey: 'targetGp',
+                    align: 'right' as const,
+                    isNumeric: true,
+                    isCurrency: true,
+                  },
+                  {
+                    label: 'Target GM%',
+                    colKey: 'actualTargetGmPct',
+                    align: 'right' as const,
+                    isNumeric: true,
+                  },
+                  { label: 'Dasar Alokasi', colKey: 'dasarAlokasi' },
+                  { label: 'Status Stok', colKey: 'statusStok' },
                 ].map((col) => (
                   <th
-                    key={col.label}
-                    onClick={() => col.sort && toggleSort(col.sort)}
+                    key={col.colKey}
                     className={`sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 whitespace-nowrap ${
                       col.align === 'right' ? 'text-right' : 'text-left'
-                    } ${col.sort ? 'cursor-pointer' : ''}`}
+                    }`}
                   >
-                    <span className="inline-flex items-center gap-1">
-                      {col.label}
-                      {col.sort && <ArrowUpDown className="w-3 h-3 opacity-60" />}
-                    </span>
+                    <ExcelHeaderFilter
+                      label={col.label}
+                      colKey={col.colKey}
+                      align={col.align}
+                      isNumeric={col.isNumeric}
+                      getOptions={() =>
+                        buildColumnFilterOptions(activeItemsDerived, itemFilterGetters[col.colKey], {
+                          isNumeric: col.isNumeric,
+                          formatLabel: col.isCurrency
+                            ? (v) => formatTargetCurrency(Number(v), currencyUnit)
+                            : undefined,
+                        })
+                      }
+                      selectedValues={itemColFilters[col.colKey] ?? []}
+                      onApplyFilter={(vals, isAll) => setItemColFilter(col.colKey, vals, isAll)}
+                      sortState={itemExcelSort}
+                      onSortChange={(next) => {
+                        setItemExcelSort(next);
+                        setPage(1);
+                      }}
+                    />
                   </th>
                 ))}
               </tr>
@@ -3215,40 +3415,102 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             <tbody>
               {pagedItems.map((d) => {
                 const handleUpdateTargetQty = (qty: number) => {
-                  if (!canEdit || activeStoreTab === 'all-store' || d.isPromoLocked) return;
+                  if (!canEdit || d.isPromoLocked) return;
                   setServerDimSummaries(null);
-                  setData((prev) => ({
-                    ...prev,
-                    [editableScopeKey]: {
-                      ...prev[editableScopeKey],
-                      items: prev[editableScopeKey].items.map((it) =>
-                        it.itemCode === d.itemCode
-                          ? {
-                              ...it,
-                              targetQty: qty,
-                              allocatedTargetDpp: undefined,
-                              allocatedTargetNs: undefined,
-                              manualTargetNs: undefined,
-                              manualTargetDpp: undefined,
-                              manualTargetGp: undefined,
-                              dasarAlokasi: 'Edit Manual Item',
-                            }
-                          : it
-                      ),
-                    },
-                  }));
+
+                  const applyItemsQtyUpdate = (
+                    items: TargetAllocationItemRow[],
+                    newQty: number
+                  ): { nextItems: TargetAllocationItemRow[]; totalDpp: number } => {
+                    const nextItems = items.map((it) =>
+                      it.itemCode === d.itemCode
+                        ? {
+                            ...it,
+                            targetQty: newQty,
+                            allocatedTargetDpp: undefined,
+                            allocatedTargetNs: undefined,
+                            manualTargetNs: undefined,
+                            manualTargetDpp: undefined,
+                            manualTargetGp: undefined,
+                            dasarAlokasi: 'Edit Manual Item',
+                          }
+                        : it
+                    );
+                    const totalDpp = Math.round(
+                      nextItems.reduce((sum, it) => sum + computeTargetItemDerived(it).targetDpp, 0)
+                    );
+                    return { nextItems, totalDpp };
+                  };
+
+                  setData((prev) => {
+                    if (activeStoreTab !== 'all-store') {
+                      manualTargetOverrideRef.current[editableScopeKey] = true;
+                      const { nextItems, totalDpp } = applyItemsQtyUpdate(
+                        prev[editableScopeKey].items,
+                        qty
+                      );
+                      return {
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          items: nextItems,
+                          targetNetSales: totalDpp,
+                        },
+                      };
+                    }
+
+                    // All Store tab: distribute manual Qty across Same Store & New Store proportionally (or to whichever owns the SKU)
+                    const inSame = prev.sameStore.items.find((it) => it.itemCode === d.itemCode);
+                    const inNew = prev.newStore.items.find((it) => it.itemCode === d.itemCode);
+                    let sameQty = inSame?.targetQty ?? 0;
+                    let newQty = inNew?.targetQty ?? 0;
+                    if (inSame && inNew) {
+                      const prevSum = sameQty + newQty;
+                      sameQty = prevSum > 0 ? Math.round((qty * sameQty) / prevSum) : qty;
+                      newQty = Math.max(0, qty - sameQty);
+                    } else if (inSame) {
+                      sameQty = qty;
+                    } else if (inNew) {
+                      newQty = qty;
+                    }
+
+                    const nextSame = inSame
+                      ? applyItemsQtyUpdate(prev.sameStore.items, sameQty)
+                      : null;
+                    const nextNew = inNew ? applyItemsQtyUpdate(prev.newStore.items, newQty) : null;
+                    if (nextSame) manualTargetOverrideRef.current.sameStore = true;
+                    if (nextNew) manualTargetOverrideRef.current.newStore = true;
+
+                    return {
+                      ...prev,
+                      sameStore: nextSame
+                        ? {
+                            ...prev.sameStore,
+                            items: nextSame.nextItems,
+                            targetNetSales: nextSame.totalDpp,
+                          }
+                        : prev.sameStore,
+                      newStore: nextNew
+                        ? {
+                            ...prev.newStore,
+                            items: nextNew.nextItems,
+                            targetNetSales: nextNew.totalDpp,
+                          }
+                        : prev.newStore,
+                    };
+                  });
                 };
                 return (
                   <tr
                     key={d.itemCode}
                     className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/60"
                   >
-                    <td className="sticky left-0 z-10 w-[92px] min-w-[92px] max-w-[92px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
+                    <td className="sticky left-0 z-10 w-[112px] min-w-[112px] max-w-[112px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
                       {d.itemCode}
                     </td>
                     <td
                       title={d.itemName}
-                      className="sticky left-[92px] z-10 w-[185px] min-w-[185px] max-w-[185px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-medium text-[#5C4E0E] dark:text-white truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                      className="sticky left-[112px] z-10 w-[205px] min-w-[205px] max-w-[205px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-medium text-[#5C4E0E] dark:text-white truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                     >
                       {d.itemName}
                     </td>
@@ -3288,15 +3550,16 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                       {d.historyQty.toLocaleString('id-ID')}
                     </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-bold">
-                      {canEdit && activeStoreTab !== 'all-store' && !d.isPromoLocked ? (
+                      {canEdit && !d.isPromoLocked ? (
                         <input
-                          type="number"
-                          min={0}
-                          value={d.targetQty}
-                          onChange={(e) =>
-                            handleUpdateTargetQty(Math.max(0, Math.round(Number(e.target.value) || 0)))
-                          }
-                          title="Edit manual Target Qty (khusus user dengan akses Edit Data)"
+                          type="text"
+                          inputMode="numeric"
+                          value={d.targetQty > 0 ? d.targetQty.toLocaleString('id-ID') : '0'}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, '');
+                            handleUpdateTargetQty(digits ? Number.parseInt(digits, 10) : 0);
+                          }}
+                          title="Edit manual Target Qty (otomatis menghitung ulang total Target Sales)"
                           className="w-20 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#C9BE98] dark:border-amber-600/70 focus:border-[#7A6A22] dark:focus:border-[#F9A602] rounded px-1.5 py-0.5 text-[#5C4E0E] dark:text-white focus:outline-none"
                         />
                       ) : (

@@ -833,12 +833,15 @@ function computeAllDimensionSummaries(
   const result = {} as Record<ServerTargetDimensionKey, ServerDimensionSummaryRow[]>;
 
   for (const dim of dimensions) {
-    const map = new Map<string, ServerDimensionSummaryRow>();
+    const map = new Map<string, ServerDimensionSummaryRow & { gmSum: number; gmCnt: number }>();
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       const safeQty = Math.max(0, Number(it.targetQty) || 0);
       const safeHpp = Math.max(0, Number(it.hpp) || 0);
-      const safeTargetGm = Math.min(85, Math.max(5, Number(it.targetGmPct) || 32));
+      const safeTargetGm = Math.min(
+        95,
+        Math.max(0, Number(it.targetGmPct) > 0 ? Number(it.targetGmPct) : 32)
+      );
       const safePromo = Math.max(0, Number(it.promoDiscountRp) || 0);
       const safeBase = Math.max(0, Number(it.baseSellPrice) || 0);
       let effectivePrice =
@@ -879,7 +882,7 @@ function computeAllDimensionSummaries(
           : safeQty;
       const resolvedQty =
         hasAllocatedDpp || hasAllocatedNs ? Math.max(0, Math.round(exactQty)) : safeQty;
-      const targetGp = targetDpp - exactQty * safeHpp;
+      const targetGp = targetDpp * (safeTargetGm / 100);
       const histDpp = it.historyDpp !== undefined ? it.historyDpp : it.historyNs / PPN_DIVISOR;
       const key = it[dim] || 'Lainnya';
 
@@ -900,6 +903,8 @@ function computeAllDimensionSummaries(
           targetGp: 0,
           growthPct: 0,
           gmPct: 0,
+          gmSum: 0,
+          gmCnt: 0,
         };
         map.set(key, cur);
       }
@@ -916,13 +921,22 @@ function computeAllDimensionSummaries(
       }
       cur.targetDpp += targetDpp;
       cur.targetGp += targetGp;
+      cur.gmSum += safeTargetGm;
+      cur.gmCnt += 1;
     }
 
-    const rows = Array.from(map.values()).map((r) => ({
-      ...r,
-      growthPct: r.histNs > 0 ? ((r.targetDpp - r.histNs) / r.histNs) * 100 : 0,
-      gmPct: computeWeightedGmPct(r.targetGp, r.targetDpp),
-    }));
+    const rows: ServerDimensionSummaryRow[] = Array.from(map.values()).map(
+      ({ gmSum, gmCnt, ...r }) => ({
+        ...r,
+        growthPct: r.histNs > 0 ? ((r.targetDpp - r.histNs) / r.histNs) * 100 : 0,
+        gmPct:
+          r.targetDpp > 0
+            ? computeWeightedGmPct(r.targetGp, r.targetDpp)
+            : gmCnt > 0
+              ? gmSum / gmCnt
+              : 0,
+      })
+    );
     rows.sort((a, b) => b.targetDpp - a.targetDpp);
     result[dim] = rows;
   }
@@ -1051,6 +1065,7 @@ export async function runServerTargetSimulation(
     masterTagDatasetRes,
     promoRes,
     hargaRes,
+    masterTargetGmRes,
     txCountRes,
   ] = await Promise.all([
     pool.query<BranchRow>(
@@ -1086,6 +1101,10 @@ export async function runServerTargetSimulation(
           [uniquePriceKeys]
         )
       : Promise.resolve({ rows: [] as Array<{ period_key: string; data: unknown }> }),
+    pool.query<{ data: unknown }>(
+      'SELECT data FROM report_configs WHERE key = $1 LIMIT 1',
+      ['master_target_gm_config_v1']
+    ),
     pool.query<{ cnt: number }>('SELECT COUNT(*)::int AS cnt FROM transactions'),
   ]);
 
@@ -1266,6 +1285,101 @@ export async function runServerTargetSimulation(
       }
     }
   }
+
+  // Parse Master Target GM% config (Item -> Subcategory -> Category -> Subdept -> Dept -> Product Role -> Target Umum)
+  interface ServerTargetGmRule {
+    level?: string;
+    value?: string;
+    targetGmPct?: number;
+    monthlyTargetGmPct?: Record<string, number>;
+  }
+  const rawMasterGm = masterTargetGmRes.rows[0]?.data as
+    | { targetGmTotalPct?: unknown; rules?: unknown }
+    | null
+    | undefined;
+  const hasMasterTargetGm = Boolean(rawMasterGm && Array.isArray(rawMasterGm.rules));
+  const masterGmDefaultPct =
+    hasMasterTargetGm &&
+    typeof rawMasterGm?.targetGmTotalPct === 'number' &&
+    Number.isFinite(rawMasterGm.targetGmTotalPct) &&
+    rawMasterGm.targetGmTotalPct > 0
+      ? rawMasterGm.targetGmTotalPct
+      : 30;
+  const masterGmRulesByLevel = new Map<string, Map<string, number>>();
+  const masterGmItemByLoose = new Map<string, number>();
+
+  const extractRuleCodeServer = (raw: string): string => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    const sepIdx = trimmed.search(/\s+[—–-]\s+/);
+    return sepIdx > 0 ? trimmed.slice(0, sepIdx).trim() : trimmed;
+  };
+  const normGmDimVal = (level: string, raw: string): string => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed || trimmed === '-') return '';
+    if (level === 'itemCode') {
+      const codePart = extractRuleCodeServer(trimmed);
+      return normalizeItemCodeExact(codePart) || codePart.toLowerCase();
+    }
+    return trimmed.replace(/\s+/g, ' ').toLowerCase();
+  };
+
+  if (hasMasterTargetGm) {
+    for (const r of rawMasterGm!.rules as ServerTargetGmRule[]) {
+      if (!r || typeof r !== 'object' || !r.level) continue;
+      const monthlyVal = r.monthlyTargetGmPct?.[req.periodKey];
+      const pct =
+        typeof monthlyVal === 'number' && Number.isFinite(monthlyVal) && monthlyVal > 0
+          ? monthlyVal
+          : typeof r.targetGmPct === 'number' && Number.isFinite(r.targetGmPct) && r.targetGmPct > 0
+            ? r.targetGmPct
+            : 0;
+      if (pct <= 0) continue;
+      const normVal = normGmDimVal(r.level, String(r.value ?? ''));
+      if (!normVal) continue;
+      let lMap = masterGmRulesByLevel.get(r.level);
+      if (!lMap) {
+        lMap = new Map<string, number>();
+        masterGmRulesByLevel.set(r.level, lMap);
+      }
+      lMap.set(normVal, pct);
+      if (r.level === 'itemCode') {
+        const loose = normalizeItemCodeLoose(extractRuleCodeServer(String(r.value ?? '')));
+        if (loose) masterGmItemByLoose.set(loose, pct);
+      }
+    }
+  }
+
+  const resolveMasterTargetGmPctServer = (row: {
+    itemCode: string;
+    subcategory: string;
+    category: string;
+    subdept: string;
+    dept: string;
+    productRole: string;
+  }): number | null => {
+    if (!hasMasterTargetGm) return null;
+    const itemExact = normGmDimVal('itemCode', row.itemCode);
+    const itemMap = masterGmRulesByLevel.get('itemCode');
+    if (itemExact && itemMap?.has(itemExact)) return itemMap.get(itemExact)!;
+    const itemLoose = normalizeItemCodeLoose(row.itemCode);
+    if (itemLoose && masterGmItemByLoose.has(itemLoose)) return masterGmItemByLoose.get(itemLoose)!;
+
+    const hierarchyPairs: Array<[string, string]> = [
+      ['subcategory', row.subcategory],
+      ['category', row.category],
+      ['subdept', row.subdept],
+      ['dept', row.dept],
+      ['productRole', row.productRole],
+    ];
+    for (const [lvl, rawVal] of hierarchyPairs) {
+      const nv = normGmDimVal(lvl, rawVal);
+      if (!nv) continue;
+      const hit = masterGmRulesByLevel.get(lvl)?.get(nv);
+      if (hit !== undefined) return hit;
+    }
+    return masterGmDefaultPct;
+  };
 
   // Parse Simulasi Harga period maps (only populated when user selected a Simulasi Harga period)
   const hargaMapByPeriod = new Map<
@@ -1597,7 +1711,15 @@ export async function runServerTargetSimulation(
       const masterSell = dailySell > 0 ? dailySell : Math.max(0, Number(p.sell_price) || 0);
       const histUnitHpp = hist.qty > 0 && hist.hpp > 0 ? hist.hpp / hist.qty : 0;
       const hpp = (priceMeta && priceMeta.hpp > 0 ? priceMeta.hpp : 0) || masterHpp || histUnitHpp || 0;
-      const targetGmPct = priceMeta?.targetGmPct ?? 32;
+      const masterGmPct = resolveMasterTargetGmPctServer({
+        itemCode: p.item_code,
+        subcategory: p.subcategory,
+        category: p.category,
+        subdept: p.subdept,
+        dept: p.dept,
+        productRole,
+      });
+      const targetGmPct = masterGmPct ?? priceMeta?.targetGmPct ?? 32;
 
       const baseSellPrice = resolveTargetUnitPriceIncPpnServer({
         simulasiHargaUnitPrice: priceMeta?.basePrice ?? 0,

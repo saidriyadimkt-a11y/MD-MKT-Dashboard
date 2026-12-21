@@ -1859,7 +1859,10 @@ export interface TargetPlanningPeriodData {
 export function computeTargetItemDerived(item: TargetAllocationItemRow): TargetAllocationDerived {
   const safeQty = Math.max(0, Number(item.targetQty) || 0);
   const safeHpp = Math.max(0, Number(item.hpp) || 0);
-  const safeTargetGm = Math.min(85, Math.max(5, Number(item.targetGmPct) || 32));
+  const safeTargetGm = Math.min(
+    95,
+    Math.max(0, Number(item.targetGmPct) > 0 ? Number(item.targetGmPct) : 32)
+  );
   const safePromoPerUnit = Math.max(0, Number(item.promoDiscountRp) || 0);
   const safeBasePrice = Math.max(0, Number(item.baseSellPrice) || 0);
 
@@ -1931,11 +1934,12 @@ export function computeTargetItemDerived(item: TargetAllocationItemRow): TargetA
     : safeQty;
   const resolvedTargetQty = isAllocatedDriven ? Math.max(0, Math.round(exactTargetQty)) : safeQty;
 
-  // GP = Target NS DPP (setelah promo) - Total Harga Beli / HPP / Avg Cost
+  // GP = Target NS DPP * Target GM% (from Master Target GM% hierarchy), unless manually overridden
   const targetGp = hasManualGp
     ? (item.manualTargetGp as number)
-    : targetDpp - exactTargetQty * safeHpp;
-  const actualTargetGmPct = computeWeightedGmPct(targetGp, targetDpp);
+    : targetDpp * (safeTargetGm / 100);
+  const actualTargetGmPct =
+    targetDpp > 0 ? computeWeightedGmPct(targetGp, targetDpp) : safeTargetGm;
   const growthQtyPct =
     item.historyQty > 0
       ? ((resolvedTargetQty - item.historyQty) / item.historyQty) * 100
@@ -2307,7 +2311,25 @@ export function buildBaselineHistoryItemsForScope(
       masterHarga.hpp ||
       histUnitHpp ||
       0;
-    const targetGmPct = priceMeta?.targetGmPct ?? 32;
+    const persistedMasterGm = readMasterTargetGmConfig();
+    const masterGmResolution = persistedMasterGm
+      ? resolveTargetGmForRow(
+          {
+            itemCode: p.itemCode,
+            subcategory: p.subcategory,
+            category: p.category,
+            subdept: p.subdept,
+            dept: p.dept,
+            productRole: role,
+            tagProduct: tag,
+          },
+          persistedMasterGm.targetGmTotalPct,
+          persistedMasterGm.rules,
+          priceData?.periodKey
+        )
+      : null;
+    const targetGmPct =
+      masterGmResolution?.targetGmPct ?? priceMeta?.targetGmPct ?? 32;
 
     const baseSellPrice = resolveTargetUnitPriceIncPpn({
       simulasiHargaUnitPrice: priceMeta?.basePrice ?? 0,
@@ -3172,11 +3194,12 @@ export async function buildBaselineHistoryItemsForScopeAsync(params: {
               tagProduct: tag,
             },
             persistedMasterGm.targetGmTotalPct,
-            persistedMasterGm.rules
+            persistedMasterGm.rules,
+            priceData?.periodKey
           )
         : null;
       const targetGmPct =
-        priceMeta?.targetGmPct ?? masterGmResolution?.targetGmPct ?? 32;
+        masterGmResolution?.targetGmPct ?? priceMeta?.targetGmPct ?? 32;
 
       const baseSellPrice = resolveTargetUnitPriceIncPpn({
         simulasiHargaUnitPrice: priceMeta?.basePrice ?? 0,
