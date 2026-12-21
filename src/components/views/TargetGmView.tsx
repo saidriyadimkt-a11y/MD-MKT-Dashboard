@@ -524,7 +524,6 @@ export const TargetGmView: React.FC = () => {
       sc.items.push(it);
     }
 
-    const forceExpandForSearch = searchQuery.trim().length > 0 || selectedItems.length > 0;
     const rows: TreeFlatRow[] = [];
     const expandable: string[] = [];
 
@@ -543,7 +542,7 @@ export const TargetGmView: React.FC = () => {
     sortedDepts.forEach((d) => {
       const dKey = `d::${d.name}`;
       expandable.push(dKey);
-      const dExpanded = forceExpandForSearch || expandedNodes.has(dKey);
+      const dExpanded = expandedNodes.has(dKey);
       const dDirect = getDirectRule('dept', d.name);
 
       rows.push({
@@ -569,7 +568,7 @@ export const TargetGmView: React.FC = () => {
       sortedSubdepts.forEach((sd) => {
         const sdKey = `${dKey}||sd::${sd.name}`;
         expandable.push(sdKey);
-        const sdExpanded = forceExpandForSearch || expandedNodes.has(sdKey);
+        const sdExpanded = expandedNodes.has(sdKey);
         const sdDirect = getDirectRule('subdept', sd.name);
         const inheritedPct = sdDirect?.targetGmPct ?? dDirect?.targetGmPct ?? null;
 
@@ -600,7 +599,7 @@ export const TargetGmView: React.FC = () => {
         sortedCats.forEach((c) => {
           const cKey = `${sdKey}||c::${c.name}`;
           expandable.push(cKey);
-          const cExpanded = forceExpandForSearch || expandedNodes.has(cKey);
+          const cExpanded = expandedNodes.has(cKey);
           const cDirect = getDirectRule('category', c.name);
           const inheritedCatPct =
             cDirect?.targetGmPct ?? sdDirect?.targetGmPct ?? dDirect?.targetGmPct ?? null;
@@ -634,7 +633,7 @@ export const TargetGmView: React.FC = () => {
           sortedSubcats.forEach((sc) => {
             const scKey = `${cKey}||sc::${sc.name}`;
             expandable.push(scKey);
-            const scExpanded = forceExpandForSearch || expandedNodes.has(scKey);
+            const scExpanded = expandedNodes.has(scKey);
             const scDirect = getDirectRule('subcategory', sc.name);
             const inheritedScPct =
               scDirect?.targetGmPct ??
@@ -698,11 +697,44 @@ export const TargetGmView: React.FC = () => {
     });
 
     return { visibleRows: rows, allExpandableKeys: expandable };
-  }, [filteredItems, expandedNodes, searchQuery, selectedItems, directRuleLookup, targetGmTotalPct]);
+  }, [filteredItems, expandedNodes, directRuleLookup, targetGmTotalPct]);
+
+  // Auto-expand matching branches when user types in Search or selects specific Items,
+  // while keeping manual expand/collapse toggles 100% functional afterwards.
+  useEffect(() => {
+    const hasSearch = searchQuery.trim().length > 0 || selectedItems.length > 0;
+    if (!hasSearch) return;
+    const keysToOpen = new Set<string>();
+    for (let i = 0; i < filteredItems.length; i++) {
+      const it = filteredItems[i];
+      const dKey = `d::${it.dept}`;
+      const sdKey = `${dKey}||sd::${it.subdept}`;
+      const cKey = `${sdKey}||c::${it.category}`;
+      const scKey = `${cKey}||sc::${it.subcategory}`;
+      keysToOpen.add(dKey);
+      keysToOpen.add(sdKey);
+      keysToOpen.add(cKey);
+      keysToOpen.add(scKey);
+    }
+    setExpandedNodes(keysToOpen);
+  }, [searchQuery, selectedItems, filteredItems]);
 
   const pagedRows = useMemo(() => {
     const start = (page - 1) * pageSize;
-    return visibleRows.slice(start, start + pageSize);
+    const slice = visibleRows.slice(start, start + pageSize);
+    if (start <= 0 || slice.length === 0 || slice[0].depth === 0) {
+      return slice;
+    }
+    // Preserve parent hierarchy context (DEPT > SUBDEPT > CAT > SUBCAT) at top of page 2+
+    const ancestors: TreeFlatRow[] = [];
+    let neededDepth = slice[0].depth - 1;
+    for (let i = start - 1; i >= 0 && neededDepth >= 0; i--) {
+      if (visibleRows[i].depth === neededDepth) {
+        ancestors.unshift(visibleRows[i]);
+        neededDepth -= 1;
+      }
+    }
+    return [...ancestors, ...slice];
   }, [visibleRows, page, pageSize]);
 
   // Rule mutation helpers
