@@ -1863,7 +1863,10 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     const q = itemSearch.trim().toLowerCase();
     return activeItemsDerived
       .filter((d) => {
-        if (selectedDimensionFilter !== 'all' && d[dimensionKey] !== selectedDimensionFilter) {
+        if (
+          selectedDimensionFilter !== 'all' &&
+          (d as unknown as Record<string, unknown>)[dimensionKey] !== selectedDimensionFilter
+        ) {
           return false;
         }
         if (tagFilter.length > 0 && !tagFilter.includes(d.tag)) return false;

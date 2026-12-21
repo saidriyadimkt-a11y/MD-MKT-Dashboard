@@ -406,6 +406,21 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
     );
   };
 
+  const renderQtyCell = (val: number, bold = false) => {
+    const rounded = Math.round(val);
+    const colorClass =
+      rounded < 0
+        ? 'text-red-600 dark:text-rose-400'
+        : rounded === 0
+          ? 'text-slate-500 dark:text-slate-400'
+          : 'text-slate-900 dark:text-emerald-400';
+    return (
+      <span className={`font-mono-num ${bold ? 'font-bold' : 'font-medium'} ${colorClass}`}>
+        {rounded.toLocaleString('id-ID')}
+      </span>
+    );
+  };
+
   const renderPercentCell = (val: number, decimals: number, bold = false) => {
     const rounded = Number(val.toFixed(decimals));
     const colorClass =
@@ -644,6 +659,12 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                         colSpan={8}
                         className="py-1.5 px-2 text-center bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700"
                       >
+                        Sales QTY (Pcs)
+                      </th>
+                      <th
+                        colSpan={8}
+                        className="py-1.5 px-2 text-center bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700"
+                      >
                         NS (Net Sales)
                       </th>
                       <th
@@ -689,6 +710,17 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                       <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">Trgt</th>
                       <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">Grt LM</th>
                       <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">Grt LY</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700">
+                        ACHV.
+                      </th>
+
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">{ly2MonthLabel}</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">{ly1MonthLabel}</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">{lmMonthLabel}</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">{currMonthLabel}</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">Trgt</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">Grt LM</th>
+                      <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">Grt LY</th>
                       <th className="py-2 px-2 text-center bg-[#FFFBEB] dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700">ACHV.</th>
                     </tr>
                   </thead>
@@ -696,7 +728,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                     {detailRows.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={26}
+                          colSpan={34}
                           className="py-8 text-center text-slate-400 dark:text-slate-500 border-b border-slate-100 dark:border-slate-800"
                         >
                           Tidak ada pilihan {activeColTitle.toLowerCase()} yang dicentang.
@@ -711,7 +743,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                               className="bg-slate-50/70 dark:bg-slate-900/60 hover:bg-slate-100/80 dark:hover:bg-slate-800/60"
                             >
                               <td
-                                colSpan={26}
+                                colSpan={34}
                                 style={{ paddingLeft: `${12 + item.depth * 18}px` }}
                                 className="py-1.5 pr-3 border-b border-slate-100 dark:border-slate-800"
                               >
@@ -805,6 +837,31 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                           </td>
 
                           <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderQtyCell(row.qtyLy2)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderQtyCell(row.qtyLy1)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderQtyCell(row.qtyLm)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderQtyCell(row.qtyCm, !isChild)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderQtyCell(row.qtyTrgt)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderGrowth(row.qtyGrtLm)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
+                            {renderGrowth(row.qtyGrtLy)}
+                          </td>
+                          <td className="py-2.5 px-2 text-right border-b border-r border-slate-100 dark:border-slate-800">
+                            {renderPercentCell(row.qtyAchv, 1, !isChild)}
+                          </td>
+
+                          <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
                             {renderAmountCell(row.nsLy2)}
                           </td>
                           <td className="py-2.5 px-2 text-right border-b border-slate-100 dark:border-slate-800">
@@ -890,6 +947,31 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                       </td>
                       <td className="py-3 px-2.5 text-right sticky left-[260px] z-30 w-[92px] min-w-[92px] whitespace-nowrap bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
                         {renderPercentCell(grandTotal.contNs, 2, true)}
+                      </td>
+
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderQtyCell(grandTotal.qtyLy2, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderQtyCell(grandTotal.qtyLy1, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderQtyCell(grandTotal.qtyLm, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderQtyCell(grandTotal.qtyCm, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderQtyCell(grandTotal.qtyTrgt, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderGrowth(grandTotal.qtyGrtLm, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">
+                        {renderGrowth(grandTotal.qtyGrtLy, true)}
+                      </td>
+                      <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600">
+                        {renderPercentCell(grandTotal.qtyAchv, 1, true)}
                       </td>
 
                       <td className="py-3 px-2 text-right bg-slate-100 dark:bg-slate-800 border-t-2 border-slate-300 dark:border-slate-600">

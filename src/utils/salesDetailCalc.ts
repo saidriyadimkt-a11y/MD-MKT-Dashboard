@@ -38,11 +38,57 @@ export interface SalesDetailLeafRecord {
   gpLm: number;
   nsCm: number;
   gpCm: number;
+  qtyLy2: number;
+  qtyLy1: number;
+  qtyLm: number;
+  qtyCm: number;
   rawTrgtNs: number;
   rawTrgtGp: number;
 }
 
-export interface SalesDetailRow {
+export interface SalesDetailQtyMetrics {
+  qtyLy2: number;
+  qtyLy1: number;
+  qtyLm: number;
+  qtyCm: number;
+  qtyTrgt: number;
+  qtyGrtLm: number | null;
+  qtyGrtLy: number | null;
+  qtyAchv: number;
+}
+
+/**
+ * Sales Qty metrics (Des-24, Des-25, Nov, Des, Trgt, Grt LM, Grt LY, ACHV) mengikuti format NS.
+ * Target Qty diturunkan dari Target NS dibagi rata-rata harga per unit (Qty ÷ NS) periode berjalan,
+ * fallback ke LM lalu LY1 bila periode berjalan belum ada penjualan.
+ */
+export function buildQtyMetrics(
+  q: { qtyLy2: number; qtyLy1: number; qtyLm: number; qtyCm: number },
+  rawNs: { nsLy1: number; nsLm: number; nsCm: number },
+  nsTrgt: number
+): SalesDetailQtyMetrics {
+  const ratio =
+    rawNs.nsCm > 0 && q.qtyCm > 0
+      ? q.qtyCm / rawNs.nsCm
+      : rawNs.nsLm > 0 && q.qtyLm > 0
+        ? q.qtyLm / rawNs.nsLm
+        : rawNs.nsLy1 > 0 && q.qtyLy1 > 0
+          ? q.qtyLy1 / rawNs.nsLy1
+          : 0;
+  const qtyTrgt = nsTrgt > 0 ? nsTrgt * ratio : 0;
+  return {
+    qtyLy2: q.qtyLy2,
+    qtyLy1: q.qtyLy1,
+    qtyLm: q.qtyLm,
+    qtyCm: q.qtyCm,
+    qtyTrgt,
+    qtyGrtLm: q.qtyLm > 0 ? ((q.qtyCm - q.qtyLm) / q.qtyLm) * 100 : null,
+    qtyGrtLy: q.qtyLy1 > 0 ? ((q.qtyCm - q.qtyLy1) / q.qtyLy1) * 100 : null,
+    qtyAchv: qtyTrgt > 0 ? (q.qtyCm / qtyTrgt) * 100 : 0,
+  };
+}
+
+export interface SalesDetailRow extends SalesDetailQtyMetrics {
   key: string;
   label: string;
   contNs: number;
@@ -458,6 +504,10 @@ export function computeDetailSalesData(
         gpLm: 0,
         nsCm: 0,
         gpCm: 0,
+        qtyLy2: 0,
+        qtyLy1: 0,
+        qtyLm: 0,
+        qtyCm: 0,
         rawTrgtNs: 0,
         rawTrgtGp: 0,
       };
@@ -554,6 +604,10 @@ export function computeDetailSalesData(
     gpLm: number;
     nsCm: number;
     gpCm: number;
+    qtyLy2: number;
+    qtyLy1: number;
+    qtyLm: number;
+    qtyCm: number;
   }
 
   const emptyRawEntry = (): RawGroupEntry => ({
@@ -565,6 +619,10 @@ export function computeDetailSalesData(
     gpLm: 0,
     nsCm: 0,
     gpCm: 0,
+    qtyLy2: 0,
+    qtyLy1: 0,
+    qtyLm: 0,
+    qtyCm: 0,
   });
 
   const rawAggMap = new Map<string, RawGroupEntry>();
@@ -640,6 +698,23 @@ export function computeDetailSalesData(
 
       const { ns, gp } = resolveLineNsAndGp(it, h.costPrice, Boolean(h.hasDailyCost), tx.dateISO);
       const leaf = inFilteredHierarchy ? getOrCreateLeaf(h) : null;
+      const lineQty = Number(it.qty) || 0;
+      if (inLy2) {
+        entry.qtyLy2 += lineQty;
+        if (leaf) leaf.qtyLy2 += lineQty;
+      }
+      if (inLy1) {
+        entry.qtyLy1 += lineQty;
+        if (leaf) leaf.qtyLy1 += lineQty;
+      }
+      if (inLm) {
+        entry.qtyLm += lineQty;
+        if (leaf) leaf.qtyLm += lineQty;
+      }
+      if (inCm) {
+        entry.qtyCm += lineQty;
+        if (leaf) leaf.qtyCm += lineQty;
+      }
 
       if (inLy2) {
         entry.nsLy2 += ns;
@@ -899,9 +974,11 @@ export function computeDetailSalesData(
     const gmCm = computeWeightedGmPct(val.gpCm, val.nsCm);
     const gmTrgt = computeWeightedGmPct(gpTrgt, nsTrgt);
 
+    const rawQtyEntry = rawAggMap.get(key) ?? emptyRawEntry();
     return {
       key,
       label: key,
+      ...buildQtyMetrics(rawQtyEntry, rawQtyEntry, nsTrgt),
       contNs: totalNsCm > 0 ? (val.nsCm / totalNsCm) * 100 : 0,
       nsLy2: val.nsLy2,
       nsLy1: val.nsLy1,
@@ -945,9 +1022,25 @@ export function computeDetailSalesData(
   const gtGmCm = computeWeightedGmPct(totalGpCm, totalNsCm);
   const gtGmTrgt = computeWeightedGmPct(totalGpTrgt, totalNsTrgt);
 
+  const gtQty = rows.reduce(
+    (acc, r) => {
+      acc.qtyLy2 += r.qtyLy2;
+      acc.qtyLy1 += r.qtyLy1;
+      acc.qtyLm += r.qtyLm;
+      acc.qtyCm += r.qtyCm;
+      acc.qtyTrgt += r.qtyTrgt;
+      return acc;
+    },
+    { qtyLy2: 0, qtyLy1: 0, qtyLm: 0, qtyCm: 0, qtyTrgt: 0 }
+  );
+
   const grandTotal: SalesDetailRow = {
     key: 'GRAND_TOTAL',
     label: 'Grand Total',
+    ...gtQty,
+    qtyGrtLm: gtQty.qtyLm > 0 ? ((gtQty.qtyCm - gtQty.qtyLm) / gtQty.qtyLm) * 100 : null,
+    qtyGrtLy: gtQty.qtyLy1 > 0 ? ((gtQty.qtyCm - gtQty.qtyLy1) / gtQty.qtyLy1) * 100 : null,
+    qtyAchv: gtQty.qtyTrgt > 0 ? (gtQty.qtyCm / gtQty.qtyTrgt) * 100 : 0,
     contNs: rows.length > 0 ? 100 : 0,
     nsLy2: totalNsLy2,
     nsLy1: totalNsLy1,
@@ -1024,6 +1117,10 @@ export function computeSalesDetailChildren(params: {
     gpLm: number;
     nsCm: number;
     gpCm: number;
+    qtyLy2: number;
+    qtyLy1: number;
+    qtyLm: number;
+    qtyCm: number;
     rawTrgtNs: number;
     rawTrgtGp: number;
   }
@@ -1054,6 +1151,10 @@ export function computeSalesDetailChildren(params: {
         gpLm: 0,
         nsCm: 0,
         gpCm: 0,
+        qtyLy2: 0,
+        qtyLy1: 0,
+        qtyLm: 0,
+        qtyCm: 0,
         rawTrgtNs: 0,
         rawTrgtGp: 0,
       };
@@ -1067,6 +1168,10 @@ export function computeSalesDetailChildren(params: {
     entry.gpLm += leaf.gpLm;
     entry.nsCm += leaf.nsCm;
     entry.gpCm += leaf.gpCm;
+    entry.qtyLy2 += leaf.qtyLy2;
+    entry.qtyLy1 += leaf.qtyLy1;
+    entry.qtyLm += leaf.qtyLm;
+    entry.qtyCm += leaf.qtyCm;
     entry.rawTrgtNs += leaf.rawTrgtNs;
     entry.rawTrgtGp += leaf.rawTrgtGp;
   }
@@ -1243,9 +1348,11 @@ export function computeSalesDetailChildren(params: {
     const gmCm = computeWeightedGmPct(val.gpCm, val.nsCm);
     const gmTrgt = computeWeightedGmPct(gpTrgt, nsTrgt);
 
+    const rawChild = accMap.get(key)!;
     childRows.push({
       key: `${parentRow.key}::${nextLevel}::${key}`,
       label: key,
+      ...buildQtyMetrics(rawChild, rawChild, nsTrgt),
       contNs: grandTotalNsCm > 0 ? (val.nsCm / grandTotalNsCm) * 100 : 0,
       nsLy2: val.nsLy2,
       nsLy1: val.nsLy1,
