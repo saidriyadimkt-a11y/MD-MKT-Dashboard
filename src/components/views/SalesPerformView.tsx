@@ -62,11 +62,16 @@ import {
   readMasterTargetStore,
 } from '../../utils/masterTargetStorage';
 import {
+  MASTER_TARGET_GM_UPDATED_EVENT,
+  MasterTargetGmConfig,
   TargetAllocationItemRow,
   TargetPlanningPeriodData,
   combineSameAndNewStoreItems,
   computeTargetItemDerived,
+  loadMasterTargetGmConfigAsync,
   loadTargetPeriodData,
+  readMasterTargetGmConfig,
+  resolveTargetGmForRow,
 } from '../../utils/promoMerchEngine';
 import {
   ReportSlide,
@@ -265,14 +270,40 @@ export const SalesPerformView: React.FC = () => {
   );
   const [postedTargetPeriodData, setPostedTargetPeriodData] =
     useState<TargetPlanningPeriodData | null>(null);
+  const [masterGmConfig, setMasterGmConfig] = useState<MasterTargetGmConfig | null>(() =>
+    readMasterTargetGmConfig()
+  );
   const [crossSyncTick, setCrossSyncTick] = useState(0);
 
   useEffect(() => {
-    const onGlobalRefresh = () => setRefreshTick((t) => t + 1);
+    let active = true;
+    const syncMasterGm = () => {
+      void loadMasterTargetGmConfigAsync().then((cfg) => {
+        if (active && cfg) setMasterGmConfig(cfg);
+      });
+    };
+    syncMasterGm();
+    const onGmUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<MasterTargetGmConfig>)?.detail;
+      if (detail && Array.isArray(detail.rules)) {
+        setMasterGmConfig(detail);
+      } else {
+        syncMasterGm();
+      }
+    };
+    const onGlobalRefresh = () => {
+      setRefreshTick((t) => t + 1);
+      syncMasterGm();
+    };
     const onCrossModuleSync = () => setCrossSyncTick((t) => t + 1);
+    window.addEventListener(MASTER_TARGET_GM_UPDATED_EVENT, onGmUpdated);
+    window.addEventListener('mdmkt:remote-sync', syncMasterGm);
     window.addEventListener('mdmkt:global-refresh', onGlobalRefresh);
     window.addEventListener('mdmkt:cross-module-sync', onCrossModuleSync);
     return () => {
+      active = false;
+      window.removeEventListener(MASTER_TARGET_GM_UPDATED_EVENT, onGmUpdated);
+      window.removeEventListener('mdmkt:remote-sync', syncMasterGm);
       window.removeEventListener('mdmkt:global-refresh', onGlobalRefresh);
       window.removeEventListener('mdmkt:cross-module-sync', onCrossModuleSync);
     };
@@ -1815,7 +1846,27 @@ export const SalesPerformView: React.FC = () => {
 
         for (let i = 0; i < sourceRows.length; i++) {
           const row = sourceRows[i];
-          const derived = computeTargetItemDerived(row);
+          const resolvedRow = masterGmConfig
+            ? {
+                ...row,
+                targetGmPct: resolveTargetGmForRow(
+                  {
+                    itemCode: row.itemCode,
+                    subcategory: row.subcategory,
+                    category: row.category,
+                    subdept: row.subdept,
+                    dept: row.dept,
+                    productRole: row.productRole,
+                    tagProduct: row.tag,
+                  },
+                  masterGmConfig.targetGmTotalPct,
+                  masterGmConfig.rules,
+                  pk
+                ).targetGmPct,
+                manualTargetGp: undefined,
+              }
+            : row;
+          const derived = computeTargetItemDerived(resolvedRow);
           const itemNs = Math.round(basis === 'inc-ppn' ? derived.targetNs : derived.targetDpp);
           const itemGp = Math.round(derived.targetGp);
           if (itemNs <= 0 && itemGp === 0 && derived.targetQty <= 0) continue;
@@ -1842,17 +1893,43 @@ export const SalesPerformView: React.FC = () => {
       }
     }
 
+    const applyLiveGmToFallback = (list: ItemTarget[]): ItemTarget[] => {
+      if (!masterGmConfig) return list;
+      return list.map((it) => {
+        const h = resolveItemHierarchy(it.itemCode);
+        const gmPct = resolveTargetGmForRow(
+          {
+            itemCode: it.itemCode,
+            subcategory: h.subcategory,
+            category: h.category,
+            subdept: h.subdept,
+            dept: h.dept,
+            tagProduct: '',
+            productRole: '',
+          },
+          masterGmConfig.targetGmTotalPct,
+          masterGmConfig.rules,
+          pk
+        ).targetGmPct;
+        return {
+          ...it,
+          targetGmPct: Number(gmPct.toFixed(2)),
+          targetGp: Math.round(it.targetNs * (gmPct / 100)),
+        };
+      });
+    };
+
     // Fallback 1: itemTargets in store explicitly posted for this YYYY-MM period
     const periodPrefix = `sim-post-${pk}-`;
     const matchedPosted = itemTargets.filter((it) => it.id.startsWith(periodPrefix));
     if (matchedPosted.length > 0) {
-      return { items: matchedPosted, hints: {}, isAuthoritative: true };
+      return { items: applyLiveGmToFallback(matchedPosted), hints: {}, isAuthoritative: true };
     }
 
     // Fallback 2: non-sim-post manual itemTargets (avoid leaking another month's sim-post targets)
     const nonSimPost = itemTargets.filter((it) => !it.id.startsWith('sim-post-'));
     return {
-      items: nonSimPost,
+      items: applyLiveGmToFallback(nonSimPost),
       hints: {},
       isAuthoritative: false,
     };
@@ -1862,6 +1939,8 @@ export const SalesPerformView: React.FC = () => {
     filters.selectedBranchId,
     scopedBranches,
     itemTargets,
+    masterGmConfig,
+    resolveItemHierarchy,
   ]);
 
   const detailSalesData = useMemo(
