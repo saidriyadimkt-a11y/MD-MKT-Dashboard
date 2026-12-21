@@ -42,6 +42,7 @@ import {
   normalizeUsername,
   verifyUserPassword,
 } from '../utils/passwordHash';
+import { getDefaultMtdH1Range } from '../utils/currentDate';
 import {
   clampSelectedBranchFilter,
   encodeSelectedBranchIds,
@@ -2073,12 +2074,15 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     removePendingServerSyncKey,
   ]);
 
-  const [filters, setFilters] = useState<GlobalFilterState>({
-    selectedBranchId: 'all',
-    dateRangePreset: '30d',
-    customStartDate: shiftDaysISO(REFERENCE_TODAY_ISO, -29),
-    customEndDate: REFERENCE_TODAY_ISO,
-    searchQuery: '',
+  const [filters, setFilters] = useState<GlobalFilterState>(() => {
+    const mtdH1 = getDefaultMtdH1Range();
+    return {
+      selectedBranchId: 'all',
+      dateRangePreset: 'custom',
+      customStartDate: mtdH1.startISO,
+      customEndDate: mtdH1.endISO,
+      searchQuery: '',
+    };
   });
 
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
@@ -2735,14 +2739,16 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const setSearchQuery = (searchQuery: string) =>
     setFilters((prev) => ({ ...prev, searchQuery }));
 
-  const resetFilters = () =>
+  const resetFilters = () => {
+    const mtdH1 = getDefaultMtdH1Range();
     setFilters({
       selectedBranchId: 'all',
-      dateRangePreset: '30d',
-      customStartDate: shiftDaysISO(REFERENCE_TODAY_ISO, -29),
-      customEndDate: REFERENCE_TODAY_ISO,
+      dateRangePreset: 'custom',
+      customStartDate: mtdH1.startISO,
+      customEndDate: mtdH1.endISO,
       searchQuery: '',
     });
+  };
 
   const setDisplayUnit = (displayUnit: DisplayUnit) =>
     setSettings((prev) => ({ ...prev, displayUnit }));

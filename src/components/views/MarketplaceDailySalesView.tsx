@@ -31,6 +31,7 @@ import {
   formatDateID,
   formatIDR,
 } from '../../utils/formatters';
+import { getDefaultMtdH1Range, getYesterdayISO } from '../../utils/currentDate';
 import { resolveMappedLyDate } from '../../utils/hijriCalendar';
 import {
   MARKETPLACE_PLATFORM_BRANCHES,
@@ -308,13 +309,23 @@ export const MarketplaceDailySalesView: React.FC<MarketplaceDailySalesViewProps>
   const channelMenuRef = useRef<HTMLDivElement | null>(null);
 
   const [startDate, setStartDate] = useState<string>(() => {
+    const yesterdayISO = getYesterdayISO();
     const dates = dataset.dailyRecords.map((r) => r.dateISO).filter(Boolean).sort();
-    const maxD = dates[dates.length - 1] || new Date().toISOString().slice(0, 10);
-    return addDaysISO(maxD, -29) < (dates[0] || maxD) ? dates[0] || maxD : addDaysISO(maxD, -29);
+    let maxD = dates[dates.length - 1] || yesterdayISO;
+    if (maxD > yesterdayISO && maxD.slice(0, 7) === yesterdayISO.slice(0, 7)) {
+      maxD = yesterdayISO;
+    }
+    const monthStart = `${maxD.slice(0, 7)}-01`;
+    return monthStart < (dates[0] || monthStart) ? dates[0] || monthStart : monthStart;
   });
   const [endDate, setEndDate] = useState<string>(() => {
+    const yesterdayISO = getYesterdayISO();
     const dates = dataset.dailyRecords.map((r) => r.dateISO).filter(Boolean).sort();
-    return dates[dates.length - 1] || new Date().toISOString().slice(0, 10);
+    let maxD = dates[dates.length - 1] || getDefaultMtdH1Range().endISO;
+    if (maxD > yesterdayISO && maxD.slice(0, 7) === yesterdayISO.slice(0, 7)) {
+      maxD = yesterdayISO;
+    }
+    return maxD;
   });
   const [calendarMode, setCalendarMode] = useState<MarketplaceCalendarMode>('masehi');
 

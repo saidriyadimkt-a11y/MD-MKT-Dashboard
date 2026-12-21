@@ -11,6 +11,23 @@ export function getTodayISO(): string {
   return `${y}-${m}-${d}`;
 }
 
+export function getYesterdayISO(): string {
+  const now = new Date();
+  now.setDate(now.getDate() - 1);
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getDefaultMtdH1Range(): { startISO: string; endISO: string } {
+  const endISO = getYesterdayISO();
+  return {
+    startISO: `${endISO.slice(0, 7)}-01`,
+    endISO,
+  };
+}
+
 export function getCurrentYearMonth(): { year: number; month: number } {
   const now = new Date();
   return { year: now.getFullYear(), month: now.getMonth() + 1 };

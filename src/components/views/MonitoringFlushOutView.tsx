@@ -39,7 +39,7 @@ import {
   writeFlushOutStore,
 } from '../../utils/flushOutStorage';
 import { formatDateID } from '../../utils/formatters';
-import { getTodayISO } from '../../utils/currentDate';
+import { getTodayISO, getYesterdayISO } from '../../utils/currentDate';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 
 export type FlushOutMode = 'food' | 'non-food';
@@ -227,12 +227,13 @@ function parseExcelDateISO(raw: unknown): string {
 export const MonitoringFlushOutView: React.FC<MonitoringFlushOutViewProps> = ({ mode }) => {
   const { pushToast } = useRetailStore();
   const todayISO = useMemo(() => getTodayISO(), []);
+  const yesterdayISO = useMemo(() => getYesterdayISO(), []);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [store, setStore] = useState<FlushOutStoreData>(() => readFlushOutStore());
-  const [periodMonth, setPeriodMonth] = useState<string>(() => todayISO.slice(5, 7));
-  const [periodYear, setPeriodYear] = useState<string>(() => todayISO.slice(0, 4));
-  const [checkDateISO, setCheckDateISO] = useState<string>(() => todayISO);
+  const [periodMonth, setPeriodMonth] = useState<string>(() => yesterdayISO.slice(5, 7));
+  const [periodYear, setPeriodYear] = useState<string>(() => yesterdayISO.slice(0, 4));
+  const [checkDateISO, setCheckDateISO] = useState<string>(() => yesterdayISO);
 
   // Filters
   const [siteFilter, setSiteFilter] = useState<string>('all');

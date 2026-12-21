@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { getCurrentYearMonth, getMonthStartEndISO } from '../../utils/currentDate';
+import { getCurrentYearMonth, getDefaultMtdH1Range, getMonthStartEndISO, getYesterdayISO } from '../../utils/currentDate';
 import { ExcelColumnFilter } from '../common/ExcelColumnFilter';
 import { MarketplaceDailySalesView } from './MarketplaceDailySalesView';
 import {
@@ -185,11 +185,12 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
     };
   }, []);
 
-  // Global Filter States: Per-Date Range + MTD / YTD Preset + Chart MtM/DtD Mode
+  // Global Filter States: Per-Date Range + MTD (H-1) Preset + Chart MtM/DtD Mode
+  const defaultMtdH1 = useMemo(() => getDefaultMtdH1Range(), []);
   const [calendarMode, setCalendarMode] = useState<MarketplaceCalendarMode>('masehi');
-  const [periodPreset, setPeriodPreset] = useState<MarketplacePeriodPreset>('ytd');
-  const [startDateISO, setStartDateISO] = useState<string>('2026-01-01');
-  const [endDateISO, setEndDateISO] = useState<string>('2026-11-30');
+  const [periodPreset, setPeriodPreset] = useState<MarketplacePeriodPreset>('mtd');
+  const [startDateISO, setStartDateISO] = useState<string>(defaultMtdH1.startISO);
+  const [endDateISO, setEndDateISO] = useState<string>(defaultMtdH1.endISO);
   const [trendMode, setTrendMode] = useState<MarketplaceTrendMode>('mtm');
   const [channelFilter, setChannelFilter] = useState<MarketplaceChannelFilter>('all');
   const [orderStatusMode, setOrderStatusMode] = useState<MarketplaceOrderStatusMode>('paid');
@@ -198,6 +199,7 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
   useEffect(() => {
     if (didInitDatesRef.current || dataset.dailyRecords.length === 0) return;
     didInitDatesRef.current = true;
+    const yesterdayISO = getYesterdayISO();
     const latest = dataset.dailyRecords.reduce(
       (max, r) => (r.dateISO > max ? r.dateISO : max),
       ''
@@ -210,12 +212,15 @@ export const MarketplaceReportSalesView: React.FC<{ initialTab?: DetailTabKey }>
     const recsInLatestMonth = dataset.dailyRecords.filter((r) => r.dateISO.slice(0, 7) === ym);
     const isSingleRowMonth = recsInLatestMonth.length === 1 && d === 1;
     const lastDayOfMon = new Date(Date.UTC(y, m, 0)).getUTCDate();
-    const resolvedEnd = isSingleRowMonth
+    let resolvedEnd = isSingleRowMonth
       ? `${ym}-${String(lastDayOfMon).padStart(2, '0')}`
       : latest;
+    if (resolvedEnd > yesterdayISO && resolvedEnd.slice(0, 7) === yesterdayISO.slice(0, 7)) {
+      resolvedEnd = yesterdayISO;
+    }
     setEndDateISO(resolvedEnd);
-    setStartDateISO(`${resolvedEnd.slice(0, 4)}-01-01`);
-    setPeriodPreset('ytd');
+    setStartDateISO(`${resolvedEnd.slice(0, 7)}-01`);
+    setPeriodPreset('mtd');
   }, [dataset.dailyRecords]);
 
   // Active Detail Table Tab + Search / Sort / Pagination

@@ -2240,16 +2240,19 @@ export const SalesPerformView: React.FC = () => {
   };
 
   return (
-    <div className="space-y-5">
-      {/* Header + Display Unit Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-            Sales Perform
-          </h1>
-        </div>
+    <div className="space-y-4">
+      {/* Clean Minimalist Header */}
+      <div>
+        <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
+          Sales Perform
+        </h1>
+      </div>
 
-        <div className="no-print flex flex-wrap items-center gap-2">
+      {/* Unified Filter & Action Toolbar (Left: Store/Period/LY · Right: Unit/Slideshow/Export) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
+
+        <div className="no-print flex flex-wrap items-center gap-2 ml-auto pl-3 border-l border-slate-200/80 dark:border-slate-800">
           {/* Penuh / Jutaan / Miliyaran Switch */}
           <div className="flex items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
             {(
@@ -2263,7 +2266,7 @@ export const SalesPerformView: React.FC = () => {
                 key={opt.id}
                 type="button"
                 onClick={() => setDisplayUnit(opt.id)}
-                className={`px-3 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap ${
                   unit === opt.id
                     ? 'bg-[#F9A602] text-white shadow-sm'
                     : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
@@ -2282,17 +2285,14 @@ export const SalesPerformView: React.FC = () => {
             <button
               type="button"
               onClick={handleExportPDF}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold transition-colors whitespace-nowrap"
             >
-              <FileDown className="w-4 h-4 text-[#F9A602]" />
+              <FileDown className="w-3.5 h-3.5 text-[#F9A602]" />
               <span>Ekspor PDF</span>
             </button>
           )}
         </div>
       </div>
-
-      {/* Inline Store, Period & LY Filter Strip */}
-      <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
 
       <ReportSlideDeck
         isOpen={slideshowOpen}
