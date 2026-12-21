@@ -699,8 +699,11 @@ export const TargetGmView: React.FC = () => {
     return { visibleRows: rows, allExpandableKeys: expandable };
   }, [filteredItems, expandedNodes, directRuleLookup, targetGmTotalPct]);
 
-  // Auto-expand matching branches when user types in Search or selects specific Items/Hierarchy filters,
-  // while keeping manual expand/collapse toggles 100% functional afterwards.
+  const filteredItemsRef = useRef(filteredItems);
+  filteredItemsRef.current = filteredItems;
+
+  // Auto-expand matching branches ONLY when user changes Search or Hierarchy/Item filters,
+  // never when editing Target GM% values (so expanded rows stay open while typing).
   useEffect(() => {
     const hasSearch = searchQuery.trim().length > 0 || selectedItems.length > 0;
     const hasHierFilter =
@@ -709,9 +712,10 @@ export const TargetGmView: React.FC = () => {
       selectedCategories.length > 0 ||
       selectedSubcategories.length > 0;
     if (!hasSearch && !hasHierFilter) return;
+    const currentItems = filteredItemsRef.current;
     const keysToOpen = new Set<string>();
-    for (let i = 0; i < filteredItems.length; i++) {
-      const it = filteredItems[i];
+    for (let i = 0; i < currentItems.length; i++) {
+      const it = currentItems[i];
       const dKey = `d::${it.dept}`;
       const sdKey = `${dKey}||sd::${it.subdept}`;
       const cKey = `${sdKey}||c::${it.category}`;
@@ -747,7 +751,6 @@ export const TargetGmView: React.FC = () => {
     selectedSubdepts,
     selectedCategories,
     selectedSubcategories,
-    filteredItems,
   ]);
 
   const pagedRows = useMemo(() => {

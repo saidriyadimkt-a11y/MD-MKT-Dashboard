@@ -264,17 +264,30 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
     onChangeEntries(entries.filter((e) => e.id !== id));
   };
 
+  const formatIntInput = (val: number): string => {
+    const rounded = Math.round(val);
+    return rounded > 0 ? rounded.toLocaleString('id-ID') : '';
+  };
+
+  const handleUpdateHpp = (id: string, rawStr: string) => {
+    const digits = rawStr.replace(/[^\d]/g, '');
+    const num = digits === '' ? null : Math.max(0, Number(digits) || 0);
+    onChangeEntries(
+      entries.map((e) => (e.id === id ? { ...e, hppOverride: num } : e))
+    );
+  };
+
   const handleUpdateSuggest = (id: string, rawStr: string) => {
-    const clean = rawStr.replace(/[^\d.]/g, '');
-    const num = clean === '' ? 0 : Math.max(0, Math.round(Number(clean) || 0));
+    const digits = rawStr.replace(/[^\d]/g, '');
+    const num = digits === '' ? 0 : Math.max(0, Number(digits) || 0);
     onChangeEntries(
       entries.map((e) => (e.id === id ? { ...e, hargaJualSuggest: num } : e))
     );
   };
 
   const handleUpdatePromo = (id: string, rawStr: string) => {
-    const clean = rawStr.replace(/[^\d.]/g, '');
-    const num = clean === '' ? null : Math.max(0, Math.round(Number(clean) || 0));
+    const digits = rawStr.replace(/[^\d]/g, '');
+    const num = digits === '' ? null : Math.max(0, Number(digits) || 0);
     onChangeEntries(
       entries.map((e) => (e.id === id ? { ...e, hargaPromoOverride: num } : e))
     );
@@ -653,8 +666,15 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
                       </span>
                     </td>
 
-                    <td className="px-3 py-2 text-right font-mono-num whitespace-nowrap text-[#3B2314] dark:text-slate-200">
-                      {r.hpp > 0 ? formatIDR(r.hpp) : '-'}
+                    <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formatIntInput(r.hpp)}
+                        placeholder="-"
+                        onChange={(e) => handleUpdateHpp(r.entry.id, e.target.value)}
+                        className="w-28 px-2 py-1 rounded-lg text-right font-mono-num text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:border-[#5E5CE6] text-[#3B2314] dark:text-slate-100 outline-none"
+                      />
                     </td>
 
                     <td className="px-3 py-2 text-right font-mono-num whitespace-nowrap text-[#3B2314] dark:text-slate-200">
@@ -663,10 +683,9 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
 
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">
                       <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        value={r.hargaPromo > 0 ? Math.round(r.hargaPromo) : ''}
+                        type="text"
+                        inputMode="numeric"
+                        value={formatIntInput(r.hargaPromo)}
                         placeholder="-"
                         onChange={(e) => handleUpdatePromo(r.entry.id, e.target.value)}
                         className="w-24 px-2 py-1 rounded-lg text-right font-mono-num text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:border-[#5E5CE6] text-slate-800 dark:text-slate-100 outline-none"
@@ -692,10 +711,9 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
 
                     <td className="px-2 py-1.5 text-right whitespace-nowrap bg-indigo-50/35 dark:bg-indigo-950/20">
                       <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        value={r.hargaJualSuggest > 0 ? Math.round(r.hargaJualSuggest) : ''}
+                        type="text"
+                        inputMode="numeric"
+                        value={formatIntInput(r.hargaJualSuggest)}
                         placeholder="0"
                         onChange={(e) => handleUpdateSuggest(r.entry.id, e.target.value)}
                         className="w-28 px-2 py-1 rounded-lg text-right font-mono-num text-xs font-bold bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 focus:border-[#5E5CE6] dark:focus:border-[#F9A602] text-[#3B2314] dark:text-white outline-none"
