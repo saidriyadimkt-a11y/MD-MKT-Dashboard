@@ -117,6 +117,39 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
   const [page, setPage] = useState(1);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [childVisibleLimits, setChildVisibleLimits] = useState<Record<string, number>>({});
+  const [labelColWidth, setLabelColWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('sales_detail_label_col_width'));
+      if (Number.isFinite(saved) && saved >= 180 && saved <= 720) return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return 260;
+  });
+
+  const startResizeLabelCol = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = labelColWidth;
+    let latestW = startW;
+
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.min(720, Math.max(180, Math.round(startW + (ev.clientX - startX))));
+      setLabelColWidth(latestW);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      try {
+        localStorage.setItem('sales_detail_label_col_width', String(latestW));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   const [openHierarchyLevel, setOpenHierarchyLevel] = useState<HierarchyLevel | null>(null);
   const [hierarchyPos, setHierarchyPos] = useState<{ top: number; left: number; maxHeight: number }>({
@@ -623,8 +656,13 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                       <th
                         rowSpan={2}
                         onClick={() => onSort('label')}
-                        title={`Urutkan ${activeColTitle}`}
-                        className="py-2.5 px-3 text-center sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap w-[260px] min-w-[260px] max-w-[260px] hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
+                        title={`Urutkan ${activeColTitle} (seret garis kanan untuk atur lebar kolom)`}
+                        style={{
+                          width: labelColWidth,
+                          minWidth: labelColWidth,
+                          maxWidth: labelColWidth,
+                        }}
+                        className="py-2.5 px-3 text-center sticky left-0 z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
                       >
                         <div className="inline-flex items-center justify-center gap-1.5 uppercase">
                           <span>{activeColTitle}</span>
@@ -643,12 +681,30 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                             </button>
                           )}
                         </div>
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Seret untuk mengatur lebar kolom (klik ganda untuk reset)"
+                          onMouseDown={startResizeLabelCol}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            setLabelColWidth(260);
+                            try {
+                              localStorage.setItem('sales_detail_label_col_width', '260');
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="no-print absolute top-0 right-0 bottom-0 w-2 cursor-col-resize hover:bg-[#F9A602]/60 active:bg-[#F9A602] transition-colors z-40"
+                        />
                       </th>
                       <th
                         rowSpan={2}
                         onClick={() => onSort('contNs')}
                         title="Urutkan berdasarkan %Cont NS"
-                        className="py-2.5 px-2.5 text-center sticky left-[260px] z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap w-[92px] min-w-[92px] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)] hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
+                        style={{ left: labelColWidth }}
+                        className="py-2.5 px-2.5 text-center sticky z-30 bg-amber-50 dark:bg-slate-800 border-b border-r border-slate-200 dark:border-slate-700 cursor-pointer select-none whitespace-nowrap w-[92px] min-w-[92px] shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)] hover:bg-amber-100/80 dark:hover:bg-slate-700 transition-colors"
                       >
                         <span className="inline-flex items-center justify-center gap-1">
                           %Cont NS
@@ -786,8 +842,13 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                         >
                           <td
                             title={row.label}
-                            style={{ paddingLeft: `${12 + item.depth * 18}px` }}
-                            className={`py-2.5 pr-3 sticky left-0 z-10 border-b border-r border-slate-100 dark:border-slate-800 whitespace-nowrap w-[260px] min-w-[260px] max-w-[260px] transition-colors ${stickyBgClass} ${
+                            style={{
+                              paddingLeft: `${12 + item.depth * 18}px`,
+                              width: labelColWidth,
+                              minWidth: labelColWidth,
+                              maxWidth: labelColWidth,
+                            }}
+                            className={`py-2.5 pr-3 sticky left-0 z-10 border-b border-r border-slate-100 dark:border-slate-800 whitespace-nowrap transition-colors ${stickyBgClass} ${
                               isChild
                                 ? 'font-medium text-slate-700 dark:text-slate-200'
                                 : 'font-semibold text-slate-800 dark:text-slate-100'
@@ -831,7 +892,8 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                             </div>
                           </td>
                           <td
-                            className={`py-2.5 px-2.5 text-right sticky left-[260px] z-10 w-[92px] min-w-[92px] whitespace-nowrap border-b border-r border-slate-100 dark:border-slate-800 transition-colors shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)] ${stickyBgClass}`}
+                            style={{ left: labelColWidth }}
+                            className={`py-2.5 px-2.5 text-right sticky z-10 w-[92px] min-w-[92px] whitespace-nowrap border-b border-r border-slate-100 dark:border-slate-800 transition-colors shadow-[2px_0_4px_-2px_rgba(15,23,42,0.08)] ${stickyBgClass}`}
                           >
                             {renderPercentCell(row.contNs, 2)}
                           </td>
@@ -942,10 +1004,20 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
                   </tbody>
                   <tfoot className="sticky bottom-0 z-20">
                     <tr className="bg-slate-100 dark:bg-slate-800 font-bold text-slate-900 dark:text-white">
-                      <td className="py-3 px-3 sticky left-0 z-30 w-[260px] min-w-[260px] max-w-[260px] bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 whitespace-nowrap">
+                      <td
+                        style={{
+                          width: labelColWidth,
+                          minWidth: labelColWidth,
+                          maxWidth: labelColWidth,
+                        }}
+                        className="py-3 px-3 sticky left-0 z-30 bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 whitespace-nowrap"
+                      >
                         Grand Total
                       </td>
-                      <td className="py-3 px-2.5 text-right sticky left-[260px] z-30 w-[92px] min-w-[92px] whitespace-nowrap bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]">
+                      <td
+                        style={{ left: labelColWidth }}
+                        className="py-3 px-2.5 text-right sticky z-30 w-[92px] min-w-[92px] whitespace-nowrap bg-slate-100 dark:bg-slate-800 border-t-2 border-r border-slate-300 dark:border-slate-600 shadow-[2px_0_4px_-2px_rgba(15,23,42,0.12)]"
+                      >
                         {renderPercentCell(grandTotal.contNs, 2, true)}
                       </td>
 

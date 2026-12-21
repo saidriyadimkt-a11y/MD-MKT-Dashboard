@@ -2804,13 +2804,12 @@ export function combineSameAndNewStoreItems(
   newItems: TargetAllocationItemRow[]
 ): TargetAllocationItemRow[] {
   const byCode = new Map<string, TargetAllocationItemRow>();
-  sameItems.forEach((it) => {
-    byCode.set(it.itemCode, { ...it });
-  });
-  newItems.forEach((it) => {
-    const existing = byCode.get(it.itemCode);
+
+  const mergeIntoMap = (it: TargetAllocationItemRow) => {
+    const key = normalizeItemCodeExact(it.itemCode) || it.itemCode;
+    const existing = byCode.get(key);
     if (!existing) {
-      byCode.set(it.itemCode, { ...it });
+      byCode.set(key, { ...it });
       return;
     }
     const prevDerived = computeTargetItemDerived(existing);
@@ -2830,6 +2829,7 @@ export function combineSameAndNewStoreItems(
     const hasAnyManualGp =
       existing.manualTargetGp !== undefined ||
       it.manualTargetGp !== undefined ||
+      (existing.targetGmPct !== it.targetGmPct && existing.targetQty > 0 && it.targetQty > 0) ||
       (existing.hpp !== it.hpp && existing.targetQty > 0 && it.targetQty > 0);
 
     existing.stokDc += it.stokDc;
@@ -2879,7 +2879,10 @@ export function combineSameAndNewStoreItems(
     ) {
       existing.dasarAlokasi = `${existing.dasarAlokasi} + Import Manual`;
     }
-  });
+  };
+
+  sameItems.forEach(mergeIntoMap);
+  newItems.forEach(mergeIntoMap);
   return Array.from(byCode.values());
 }
 
