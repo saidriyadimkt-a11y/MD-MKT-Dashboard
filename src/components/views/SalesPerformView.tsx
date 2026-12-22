@@ -711,7 +711,13 @@ export const SalesPerformView: React.FC = () => {
         for (let i = 0; i < tx.items.length; i++) {
           const it = tx.items[i];
           const resolved = resolveItemHierarchy(it.itemCode, it.productName, it.unitPrice, it, tx.dateISO);
-          const { ns, gp } = resolveLineNsAndGp(it, resolved.costPrice, Boolean(resolved.hasDailyCost));
+          const { ns, gp } = resolveLineNsAndGp(
+            it,
+            resolved.costPrice,
+            Boolean(resolved.hasDailyCost),
+            tx.dateISO,
+            defaultGmRatio
+          );
           txNs += ns;
           txGp += gp;
         }

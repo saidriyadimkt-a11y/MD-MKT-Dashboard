@@ -175,7 +175,8 @@ export function resolveLineNsAndGp(
   it: Pick<TransactionItem, 'dpp' | 'total' | 'vat' | 'qty' | 'costAmount' | 'grossProfit'>,
   resolvedUnitCost: number,
   hasExactDailyCost = false,
-  dateISO?: string
+  dateISO?: string,
+  fallbackGmRatio?: number
 ): { ns: number; hpp: number; gp: number; qty: number } {
   const qty = typeof it.qty === 'number' && Number.isFinite(it.qty) ? it.qty : Number(it.qty) || 0;
   const total = typeof it.total === 'number' && Number.isFinite(it.total) ? it.total : 0;
@@ -227,6 +228,18 @@ export function resolveLineNsAndGp(
   if (hasExplicitCost) {
     const hpp = it.costAmount as number;
     return { ns, hpp, gp: ns - hpp, qty };
+  }
+
+  if (
+    unitCost <= 0 &&
+    ns > 0 &&
+    typeof fallbackGmRatio === 'number' &&
+    Number.isFinite(fallbackGmRatio) &&
+    fallbackGmRatio > 0 &&
+    fallbackGmRatio < 1
+  ) {
+    const gp = ns * fallbackGmRatio;
+    return { ns, hpp: ns - gp, gp, qty };
   }
 
   const hpp = unitCost * qty;

@@ -649,22 +649,42 @@ export function computeLyDailyContributionRatio(params: {
   const overlapEnd = endISO < mEnd ? endISO : mEnd;
   if (overlapStart > overlapEnd) return 0;
 
-  let fullMonthLySum = 0;
-  let selectedLySum = 0;
+  const dailyWeights: Array<{ dISO: string; weight: number }> = [];
+  let posSum = 0;
+  let posCount = 0;
+
   for (let day = 1; day <= daysInM; day++) {
     const dISO = `${ym}-${String(day).padStart(2, '0')}`;
     const mappedLyISO = resolveMappedLyDate(dISO, hijriCalendarMap, calendarMode);
-    const lySales = salesByDate.get(mappedLyISO) ?? 0;
-    if (lySales > 0) {
-      fullMonthLySum += lySales;
-      if (dISO >= overlapStart && dISO <= overlapEnd) {
-        selectedLySum += lySales;
-      }
+    let lySales = salesByDate.get(mappedLyISO) ?? 0;
+    // Fallback ke tanggal Masehi LY bila tanggal Hijriyah jatuh di periode tanpa data history (mis. Jan 2026)
+    if (lySales <= 0 && calendarMode === 'hijriyah') {
+      const masehiLyISO = resolveMappedLyDate(dISO, hijriCalendarMap, 'masehi');
+      lySales = salesByDate.get(masehiLyISO) ?? 0;
     }
+    const w = lySales > 0 ? lySales : 0;
+    if (w > 0) {
+      posSum += w;
+      posCount += 1;
+    }
+    dailyWeights.push({ dISO, weight: w });
   }
 
-  if (fullMonthLySum > 0) {
-    return Math.min(1, Math.max(0, selectedLySum / fullMonthLySum));
+  if (posSum > 0) {
+    // Pastikan hari tanpa history tidak membuat pembagi mengecil dan menggelembungkan rasio MTD
+    const avgWeight = posSum / posCount;
+    let fullMonthLySum = 0;
+    let selectedLySum = 0;
+    for (const item of dailyWeights) {
+      const effectiveW = item.weight > 0 ? item.weight : avgWeight;
+      fullMonthLySum += effectiveW;
+      if (item.dISO >= overlapStart && item.dISO <= overlapEnd) {
+        selectedLySum += effectiveW;
+      }
+    }
+    if (fullMonthLySum > 0) {
+      return Math.min(1, Math.max(0, selectedLySum / fullMonthLySum));
+    }
   }
   return fallbackRatio;
 }

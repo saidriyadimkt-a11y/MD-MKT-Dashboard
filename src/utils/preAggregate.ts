@@ -106,7 +106,7 @@ export function syncTxAggregatedDailyPerf(
         (skuKey ? prodByCode.get(skuKey) ?? prodByLooseCode.get(normalizeItemCodeLoose(skuKey)) : undefined) ??
         prodByName.get(normalizeProductNameKey(it.productName));
       const { costPrice: unitCost, hasDailyCost } = resolveProductDailyCost(prod, dateISO);
-      const { ns, gp } = resolveLineNsAndGp(it, unitCost, hasDailyCost, dateISO);
+      const { ns, gp } = resolveLineNsAndGp(it, unitCost, hasDailyCost, dateISO, 0.33);
       txNsDpp += ns;
       txGp += gp;
     }
