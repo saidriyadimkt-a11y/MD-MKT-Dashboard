@@ -1140,6 +1140,16 @@ export function getEffectiveAllowedNavSet(permissions?: {
     if (out.has('mp-report-sales') || out.has('seting')) {
       if (validSelectableIds.has('mp-report-daily-sales')) out.add('mp-report-daily-sales');
     }
+    if (out.has('seting')) {
+      for (const mtId of [
+        'tgt-master-target-store-annual',
+        'tgt-master-target-store-daily',
+        'tgt-master-target-marketplace-annual',
+        'tgt-master-target-marketplace-daily',
+      ]) {
+        if (validSelectableIds.has(mtId)) out.add(mtId);
+      }
+    }
     return out;
   }
 

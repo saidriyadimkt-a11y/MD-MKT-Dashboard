@@ -1245,7 +1245,7 @@ function formatChartNodeVal(val: number, unit: DisplayUnit): string {
 
 function formatTableCellVal(val: number, unit: DisplayUnit): string {
   if (unit === 'full') {
-    return formatCompactIDR(val).replace('Rp ', '');
+    return formatIDR(Math.round(val));
   }
   if (unit === 'billion') {
     const inBillions = val / 1_000_000_000;
@@ -1668,13 +1668,19 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
           </div>
 
           {/* Attached 12-Month Numeric & Growth Table Directly Beneath Chart */}
-          <table className="w-full table-fixed border-collapse text-[11px] border border-slate-200 dark:border-slate-700">
-            <colgroup>
-              <col style={{ width: `${(labelColWidth / viewWidth) * 100}%` }} />
-              {data.map((d) => (
-                <col key={d.code} style={{ width: `${((viewWidth - labelColWidth) / viewWidth / data.length) * 100}%` }} />
-              ))}
-            </colgroup>
+          <table
+            className={`w-full ${
+              displayUnit === 'full' ? 'table-auto' : 'table-fixed'
+            } border-collapse text-[11px] border border-slate-200 dark:border-slate-700`}
+          >
+            {displayUnit !== 'full' && (
+              <colgroup>
+                <col style={{ width: `${(labelColWidth / viewWidth) * 100}%` }} />
+                {data.map((d) => (
+                  <col key={d.code} style={{ width: `${((viewWidth - labelColWidth) / viewWidth / data.length) * 100}%` }} />
+                ))}
+              </colgroup>
+            )}
             <thead>
               <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
                 <th className="py-1.5 px-2 text-left font-semibold text-slate-500 dark:text-slate-400 border-r border-slate-200 dark:border-slate-700">
@@ -1712,7 +1718,7 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                     key={d.code}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
-                    className={`py-1.5 px-1 text-right border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
+                    className={`py-1.5 px-1 text-right whitespace-nowrap border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
                       hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
                     } text-slate-700 dark:text-slate-200`}
                   >
@@ -1734,7 +1740,7 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                     key={d.code}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
-                    className={`py-1.5 px-1 text-right font-semibold border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
+                    className={`py-1.5 px-1 text-right font-semibold whitespace-nowrap border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
                       hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
                     } text-slate-900 dark:text-white`}
                   >
@@ -1758,7 +1764,7 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                     key={d.code}
                     onMouseEnter={() => setHoveredIdx(idx)}
                     onMouseLeave={() => setHoveredIdx(null)}
-                    className={`py-1.5 px-1 text-right font-semibold border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
+                    className={`py-1.5 px-1 text-right font-semibold whitespace-nowrap border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
                       hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
                     } text-amber-700 dark:text-amber-400`}
                   >

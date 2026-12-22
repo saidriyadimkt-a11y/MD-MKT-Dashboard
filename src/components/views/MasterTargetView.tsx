@@ -24,7 +24,7 @@ import {
   extractYearMonthFromISO,
   yearToRangeISO,
 } from '../common/SingleCalendarRangePicker';
-import { Branch, DisplayUnit } from '../../types/retail';
+import { Branch, CalendarComparisonMode, DisplayUnit } from '../../types/retail';
 import { resolveActiveYearMonth } from '../../utils/currentDate';
 import { DailyTargetPanel } from './DailyTargetPanel';
 import { buildCanonicalDailyPerfRecords } from '../../utils/salesDedup';
@@ -257,6 +257,7 @@ interface TargetMatrixTableProps {
   headerRight?: React.ReactNode;
   isMarketplace?: boolean;
   readOnlyBudget?: boolean;
+  calendarMode?: CalendarComparisonMode;
 }
 
 const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
@@ -275,10 +276,12 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
   headerRight,
   isMarketplace = false,
   readOnlyBudget = false,
+  calendarMode = 'masehi',
 }) => {
   const prevYear = year - 1;
   const yy = String(year).slice(-2);
   const prevYy = String(prevYear).slice(-2);
+  const lySuffix = calendarMode === 'hijriyah' ? ' (H)' : '';
 
   const badgeStyles: Record<NonNullable<TargetMatrixTableProps['badgeVariant']>, string> = {
     all: 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-indigo-950/70 dark:text-indigo-300',
@@ -313,7 +316,7 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
                 INDIKATOR
               </th>
               <th className="text-right px-2.5 py-2.5 font-bold uppercase tracking-wider whitespace-nowrap bg-[#6D5D14] dark:bg-slate-900 border-r border-[#7A6A22]/40 dark:border-slate-800 min-w-[104px]">
-                ACTUAL {prevYear}
+                ACTUAL {prevYear}{lySuffix}
               </th>
               <th className="text-right px-2.5 py-2.5 font-bold uppercase tracking-wider whitespace-nowrap bg-[#7A6A22] dark:bg-indigo-950/90 border-r-2 border-[#DDD5B8] dark:border-indigo-500/50 min-w-[108px]">
                 BUDGET {year}
@@ -335,7 +338,7 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
                   key={`a-${MONTH_CODES[idx]}`}
                   className="text-right px-2 py-2.5 font-semibold whitespace-nowrap bg-[#4B3F0B] dark:bg-slate-900/90 text-[#FAF5E4] dark:text-slate-300 border-r border-[#7A6A22]/25 dark:border-slate-800/70 min-w-[92px]"
                 >
-                  {mLabel}-{prevYy}
+                  {mLabel}-{prevYy}{lySuffix}
                 </th>
               ))}
             </tr>
@@ -470,6 +473,9 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
     currentUser,
     dateBounds,
     pushToast,
+    calendarComparisonMode,
+    setCalendarComparisonMode,
+    hijriCalendarMap,
   } = useRetailStore();
 
   const canImport = canUserImportData(currentUser?.permissions);
@@ -597,8 +603,10 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
         branches: retailBranches,
         scope: 'all',
         yearData: currentYearData,
+        calendarMode: calendarComparisonMode,
+        hijriCalendarMap,
       }),
-    [prevYear, canonicalPerfRecords, retailBranches, currentYearData]
+    [prevYear, canonicalPerfRecords, retailBranches, currentYearData, calendarComparisonMode, hijriCalendarMap]
   );
 
   const sameActual = useMemo(
@@ -609,8 +617,10 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
         branches: retailBranches,
         scope: 'same',
         yearData: currentYearData,
+        calendarMode: calendarComparisonMode,
+        hijriCalendarMap,
       }),
-    [prevYear, canonicalPerfRecords, retailBranches, currentYearData]
+    [prevYear, canonicalPerfRecords, retailBranches, currentYearData, calendarComparisonMode, hijriCalendarMap]
   );
 
   const newActual = useMemo(
@@ -621,8 +631,10 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
         branches: retailBranches,
         scope: 'new',
         yearData: currentYearData,
+        calendarMode: calendarComparisonMode,
+        hijriCalendarMap,
       }),
-    [prevYear, canonicalPerfRecords, retailBranches, currentYearData]
+    [prevYear, canonicalPerfRecords, retailBranches, currentYearData, calendarComparisonMode, hijriCalendarMap]
   );
 
   const branchMatrices = useMemo(() => {
@@ -642,11 +654,13 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
           branches: retailBranches,
           scope: { branchId: b.id },
           yearData: currentYearData,
+          calendarMode: calendarComparisonMode,
+          hijriCalendarMap,
         }),
       });
     }
     return map;
-  }, [retailBranches, buildBudgetMatrix, prevYear, canonicalPerfRecords, currentYearData]);
+  }, [retailBranches, buildBudgetMatrix, prevYear, canonicalPerfRecords, currentYearData, calendarComparisonMode, hijriCalendarMap]);
 
   const visibleDetailBranches = useMemo(() => {
     if (selectedStoreFilter.length === 0) return retailBranches;
@@ -1428,18 +1442,40 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
             {activeSubMenu === 'annual' && (() => {
               const { startDate, endDate } = yearToRangeISO(selectedYear);
               return (
-                <SingleCalendarRangePicker
-                  startDate={startDate}
-                  endDate={endDate}
-                  align="left"
-                  prefixLabel="Periode Tahun:"
-                  displayLabel={`${selectedYear} (Budget ${selectedYear} vs Actual ${selectedYear - 1})`}
-                  onChangeRange={(_, endISO) => {
-                    const { year } = extractYearMonthFromISO(endISO);
-                    setSelectedYear(year);
-                  }}
-                  buttonClassName="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-bold text-[#5C4E0E] dark:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                />
+                <>
+                  <SingleCalendarRangePicker
+                    startDate={startDate}
+                    endDate={endDate}
+                    align="left"
+                    prefixLabel="Periode Tahun:"
+                    displayLabel={`${selectedYear} (Budget ${selectedYear} vs Actual ${selectedYear - 1}${calendarComparisonMode === 'hijriyah' ? ' (H)' : ''})`}
+                    onChangeRange={(_, endISO) => {
+                      const { year } = extractYearMonthFromISO(endISO);
+                      setSelectedYear(year);
+                    }}
+                    buttonClassName="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-bold text-[#5C4E0E] dark:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  />
+
+                  <div className="inline-flex items-center gap-1.5 p-0.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
+                    <span className="pl-2 pr-1 text-[11px] font-bold uppercase tracking-wider text-[#7A6A22] dark:text-slate-400">
+                      LY:
+                    </span>
+                    {(['masehi', 'hijriyah'] as CalendarComparisonMode[]).map((cm) => (
+                      <button
+                        key={cm}
+                        type="button"
+                        onClick={() => setCalendarComparisonMode(cm)}
+                        className={`px-2.5 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
+                          calendarComparisonMode === cm
+                            ? 'bg-emerald-600 text-white shadow-xs'
+                            : 'text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-white'
+                        }`}
+                      >
+                        {cm === 'masehi' ? 'Masehi' : 'Hijriyah'}
+                      </button>
+                    ))}
+                  </div>
+                </>
               );
             })()}
 
@@ -1506,6 +1542,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
         actualMonths={allActual.months}
         actualTotal={allActual.total}
         actualOverriddenMonths={getOverriddenSet('all')}
+        calendarMode={calendarComparisonMode}
         onEditBudgetCell={(mc, metric, val) => handleEditBudget('all', mc, metric, val)}
         onEditActualCell={(mc, metric, val) => handleEditActual('all', mc, metric, val)}
         isMarketplace={isMarketplace}
@@ -1526,6 +1563,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
             actualMonths={sameActual.months}
             actualTotal={sameActual.total}
             actualOverriddenMonths={getOverriddenSet('same')}
+            calendarMode={calendarComparisonMode}
             onEditBudgetCell={(mc, metric, val) => handleEditBudget('same', mc, metric, val)}
             onEditActualCell={(mc, metric, val) => handleEditActual('same', mc, metric, val)}
           />
@@ -1542,6 +1580,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
             actualMonths={newActual.months}
             actualTotal={newActual.total}
             actualOverriddenMonths={getOverriddenSet('new')}
+            calendarMode={calendarComparisonMode}
             onEditBudgetCell={(mc, metric, val) => handleEditBudget('new', mc, metric, val)}
             onEditActualCell={(mc, metric, val) => handleEditActual('new', mc, metric, val)}
           />
@@ -1615,6 +1654,7 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
                 actualMonths={mat.actual.months}
                 actualTotal={mat.actual.total}
                 actualOverriddenMonths={getOverriddenSet({ branchId: branch.id })}
+                calendarMode={calendarComparisonMode}
                 onEditBudgetCell={(mc, metric, val) =>
                   handleEditBudget({ branchId: branch.id }, mc, metric, val)
                 }

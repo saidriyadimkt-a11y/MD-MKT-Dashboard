@@ -1,6 +1,7 @@
 import { apiFetch, isDbConnected } from '../lib/apiClient';
 import type { TargetChannel } from '../data/erpNavigation';
-import { Branch, DailySalesPerfRecord } from '../types/retail';
+import { Branch, CalendarComparisonMode, DailySalesPerfRecord } from '../types/retail';
+import { resolveMappedLyDate } from './hijriCalendar';
 import { idbGet, idbSet } from './indexedDb';
 import { resolvePerfNetSales } from './salesDedup';
 
@@ -443,8 +444,18 @@ export function computeActualYearMatrix(params: {
   branches: Branch[];
   scope: TargetScopeKey | { branchId: string };
   yearData?: MasterTargetYearData;
+  calendarMode?: CalendarComparisonMode;
+  hijriCalendarMap?: Parameters<typeof resolveMappedLyDate>[1];
 }): { months: Record<MonthCode, ComputedTargetColumn>; total: ComputedTargetColumn } {
-  const { actualYear, dailyPerfRecords, branches, scope, yearData } = params;
+  const {
+    actualYear,
+    dailyPerfRecords,
+    branches,
+    scope,
+    yearData,
+    calendarMode = 'masehi',
+    hijriCalendarMap = new Map(),
+  } = params;
   const yearPrefix = `${actualYear}-`;
   const retailBranches = getActiveRetailBranches(branches);
   const branchById = new Map(retailBranches.map((b) => [b.id, b]));
@@ -488,35 +499,81 @@ export function computeActualYearMatrix(params: {
     };
   }
 
-  for (const rec of dailyPerfRecords) {
-    if (!rec.dateISO || !rec.dateISO.startsWith(yearPrefix)) continue;
-    if (!matchingBranchIds.has(rec.branchId)) continue;
-    if (!branchById.has(rec.branchId) && typeof scope !== 'object') continue;
-
-    const mc = rec.dateISO.slice(5, 7) as MonthCode;
-    const bucket = monthAccum[mc];
-    if (!bucket) continue;
-
-    const ns = resolvePerfNetSales(rec);
-    const gp =
-      typeof rec.grossProfitActual === 'number' && Number.isFinite(rec.grossProfitActual)
-        ? rec.grossProfitActual
-        : 0;
-    const struk =
-      typeof rec.stdActual === 'number' && Number.isFinite(rec.stdActual) ? rec.stdActual : 0;
-
-    if (ns > 0 || struk > 0 || gp !== 0) {
-      bucket.distinctDates.add(rec.dateISO);
-      let bDates = bucket.branchDates.get(rec.branchId);
-      if (!bDates) {
-        bDates = new Set<string>();
-        bucket.branchDates.set(rec.branchId, bDates);
-      }
-      bDates.add(rec.dateISO);
+  if (calendarMode === 'hijriyah') {
+    const perfByDate = new Map<string, DailySalesPerfRecord[]>();
+    for (const rec of dailyPerfRecords) {
+      if (!rec.dateISO) continue;
+      if (!matchingBranchIds.has(rec.branchId)) continue;
+      if (!branchById.has(rec.branchId) && typeof scope !== 'object') continue;
+      const list = perfByDate.get(rec.dateISO);
+      if (list) list.push(rec);
+      else perfByDate.set(rec.dateISO, [rec]);
     }
-    bucket.struk += struk;
-    bucket.ns += ns;
-    bucket.gp += gp;
+
+    const targetYear = actualYear + 1;
+    for (const mc of MONTH_CODES) {
+      const bucket = monthAccum[mc];
+      const daysInTargetMonth = getCalendarDaysInMonth(targetYear, Number(mc));
+      for (let d = 1; d <= daysInTargetMonth; d++) {
+        const targetDateISO = `${targetYear}-${mc}-${String(d).padStart(2, '0')}`;
+        const lyDateISO = resolveMappedLyDate(targetDateISO, hijriCalendarMap, 'hijriyah');
+        const matched = perfByDate.get(lyDateISO);
+        if (!matched) continue;
+        for (const rec of matched) {
+          const ns = resolvePerfNetSales(rec);
+          const gp =
+            typeof rec.grossProfitActual === 'number' && Number.isFinite(rec.grossProfitActual)
+              ? rec.grossProfitActual
+              : 0;
+          const struk =
+            typeof rec.stdActual === 'number' && Number.isFinite(rec.stdActual) ? rec.stdActual : 0;
+
+          if (ns > 0 || struk > 0 || gp !== 0) {
+            bucket.distinctDates.add(rec.dateISO);
+            let bDates = bucket.branchDates.get(rec.branchId);
+            if (!bDates) {
+              bDates = new Set<string>();
+              bucket.branchDates.set(rec.branchId, bDates);
+            }
+            bDates.add(rec.dateISO);
+          }
+          bucket.struk += struk;
+          bucket.ns += ns;
+          bucket.gp += gp;
+        }
+      }
+    }
+  } else {
+    for (const rec of dailyPerfRecords) {
+      if (!rec.dateISO || !rec.dateISO.startsWith(yearPrefix)) continue;
+      if (!matchingBranchIds.has(rec.branchId)) continue;
+      if (!branchById.has(rec.branchId) && typeof scope !== 'object') continue;
+
+      const mc = rec.dateISO.slice(5, 7) as MonthCode;
+      const bucket = monthAccum[mc];
+      if (!bucket) continue;
+
+      const ns = resolvePerfNetSales(rec);
+      const gp =
+        typeof rec.grossProfitActual === 'number' && Number.isFinite(rec.grossProfitActual)
+          ? rec.grossProfitActual
+          : 0;
+      const struk =
+        typeof rec.stdActual === 'number' && Number.isFinite(rec.stdActual) ? rec.stdActual : 0;
+
+      if (ns > 0 || struk > 0 || gp !== 0) {
+        bucket.distinctDates.add(rec.dateISO);
+        let bDates = bucket.branchDates.get(rec.branchId);
+        if (!bDates) {
+          bDates = new Set<string>();
+          bucket.branchDates.set(rec.branchId, bDates);
+        }
+        bDates.add(rec.dateISO);
+      }
+      bucket.struk += struk;
+      bucket.ns += ns;
+      bucket.gp += gp;
+    }
   }
 
   const months = {} as Record<MonthCode, ComputedTargetColumn>;
@@ -532,9 +589,11 @@ export function computeActualYearMatrix(params: {
     });
 
     const ov: Partial<MonthlyTargetCell> | undefined =
-      typeof scope === 'object'
-        ? yearData?.actualOverrides?.branches?.[scope.branchId]?.[mc]
-        : yearData?.actualOverrides?.[scope]?.[mc];
+      calendarMode === 'hijriyah'
+        ? undefined
+        : typeof scope === 'object'
+          ? yearData?.actualOverrides?.branches?.[scope.branchId]?.[mc]
+          : yearData?.actualOverrides?.[scope]?.[mc];
 
     const finalStore = ov?.storeCount !== undefined ? ov.storeCount : autoStoreCount;
     const finalHk = ov?.hk !== undefined ? ov.hk : autoHk;

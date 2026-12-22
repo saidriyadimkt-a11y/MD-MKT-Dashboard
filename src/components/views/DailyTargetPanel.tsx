@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import * as XLSX from 'xlsx';
 import {
+  Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Send,
   Store,
@@ -23,11 +26,6 @@ import {
 } from '../../utils/salesDedup';
 import { resolveLineNsAndGp } from '../../utils/gmMetrics';
 import {
-  SingleCalendarRangePicker,
-  extractYearMonthFromISO,
-  monthYearToRangeISO,
-} from '../common/SingleCalendarRangePicker';
-import {
   MARKETPLACE_PLATFORM_BRANCHES,
   MASTER_TARGET_UPDATED_EVENT,
   MONTH_SHORT_EN,
@@ -40,6 +38,21 @@ import {
   getCalendarDaysInMonth,
   writeMasterTargetStore,
 } from '../../utils/masterTargetStorage';
+
+const MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
 
 export type DailyTargetViewMode = 'monthly' | 'daily';
 
@@ -275,6 +288,7 @@ export const DailyTargetPanel: React.FC<DailyTargetPanelProps> = ({
         if (ns <= 0 && r.stdActual <= 0) return;
         const cur = byDate.get(r.dateISO) ?? { ns: 0, gp: 0, struk: 0 };
         cur.ns += ns;
+        cur.gp += r.grossProfitActual ?? 0;
         cur.struk += r.stdActual ?? 0;
         byDate.set(r.dateISO, cur);
       });
@@ -345,10 +359,18 @@ export const DailyTargetPanel: React.FC<DailyTargetPanelProps> = ({
     for (let d = 1; d <= daysInMonth; d++) {
       const dISO = `${periodKey}-${String(d).padStart(2, '0')}`;
       const lyDateISO = resolveMappedLyDate(dISO, hijriCalendarMap, calendarMode);
+      const masehiLyDateISO = resolveMappedLyDate(dISO, hijriCalendarMap, 'masehi');
       const ownRec = lyDailyMetricsMap.scopedMap.get(lyDateISO);
-      const curveRec = useFallbackCurve
+      const primaryCurveRec = useFallbackCurve
         ? lyDailyMetricsMap.fallbackMap.get(lyDateISO)
         : ownRec;
+      // If Hijri-shifted LY date falls outside available history (e.g. Jan 2026), fallback to same-month Masehi LY date
+      const curveRec =
+        primaryCurveRec && primaryCurveRec.ns > 0
+          ? primaryCurveRec
+          : (useFallbackCurve
+              ? lyDailyMetricsMap.fallbackMap.get(masehiLyDateISO)
+              : lyDailyMetricsMap.scopedMap.get(masehiLyDateISO)) ?? primaryCurveRec;
 
       const histNs = Math.round(ownRec?.ns ?? 0);
       const histGp = Math.round(ownRec?.gp ?? 0);
@@ -371,6 +393,24 @@ export const DailyTargetPanel: React.FC<DailyTargetPanelProps> = ({
         weightNs: wNs,
         weightGp: wGp,
         weightStruk: wStruk,
+      });
+    }
+
+    // Ensure every day in the 1-month table receives a positive weight even if a subset of days lacks LY data
+    const posDays = rawDays.filter((r) => r.weightNs > 0);
+    if (posDays.length > 0 && posDays.length < rawDays.length) {
+      const avgNsW = totalWeightNs / posDays.length;
+      const avgGpW = totalWeightGp > 0 ? totalWeightGp / posDays.length : avgNsW;
+      const avgStrukW = totalWeightStruk > 0 ? totalWeightStruk / posDays.length : avgNsW;
+      rawDays.forEach((r) => {
+        if (r.weightNs <= 0) {
+          r.weightNs = avgNsW;
+          r.weightGp = avgGpW;
+          r.weightStruk = avgStrukW;
+          totalWeightNs += avgNsW;
+          totalWeightGp += avgGpW;
+          totalWeightStruk += avgStrukW;
+        }
       });
     }
 
@@ -617,26 +657,66 @@ export const DailyTargetPanel: React.FC<DailyTargetPanelProps> = ({
     XLSX.writeFile(wb, `Daily_Target_${channel}_${periodKey}_${viewMode}.xlsx`);
   };
 
-  const { startDate: pickerStart, endDate: pickerEnd } = monthYearToRangeISO(selectedYear, selectedMonth);
+  const shiftMonth = (delta: number) => {
+    const dt = new Date(selectedYear, selectedMonth - 1 + delta, 1);
+    setSelectedYear(dt.getFullYear());
+    setSelectedMonth(dt.getMonth() + 1);
+  };
+
+  const yearOptions = useMemo(() => {
+    const years = new Set<number>([2024, 2025, 2026, 2027, selectedYear]);
+    return Array.from(years).sort((a, b) => a - b);
+  }, [selectedYear]);
 
   return (
     <div className="space-y-4">
-      {/* Control Bar: Periode, Store, Kalender LY, Mode Monthly/Daily, Generate & Posting */}
+      {/* Control Bar: Periode Bulanan, Store, Kalender LY, Mode Monthly/Daily, Generate & Posting */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
-          <SingleCalendarRangePicker
-            startDate={pickerStart}
-            endDate={pickerEnd}
-            align="left"
-            prefixLabel="Periode:"
-            displayLabel={`${MONTH_SHORT_EN[selectedMonth - 1]} ${selectedYear}`}
-            onChangeRange={(_, endISO) => {
-              const { year, month } = extractYearMonthFromISO(endISO);
-              setSelectedYear(year);
-              setSelectedMonth(month);
-            }}
-            buttonClassName="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-bold text-[#5C4E0E] dark:text-white transition-colors whitespace-nowrap cursor-pointer"
-          />
+          <div className="inline-flex items-center gap-1 px-2 py-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
+            <Calendar className="w-3.5 h-3.5 ml-1 text-[#7A6A22] dark:text-[#F9A602] shrink-0" />
+            <span className="font-bold text-[#7A6A22] dark:text-slate-400 mr-0.5">Periode:</span>
+            <button
+              type="button"
+              onClick={() => shiftMonth(-1)}
+              className="p-1 rounded-lg hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-slate-200 transition-colors cursor-pointer"
+              title="Bulan sebelumnya"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+            </button>
+            <select
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(Number(e.target.value))}
+              className="bg-transparent font-bold text-[#5C4E0E] dark:text-white outline-none cursor-pointer px-1 py-0.5"
+              aria-label="Pilih Bulan"
+            >
+              {MONTH_NAMES_ID.map((label, idx) => (
+                <option key={label} value={idx + 1} className="bg-white dark:bg-slate-900">
+                  {label}
+                </option>
+              ))}
+            </select>
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(Number(e.target.value))}
+              className="bg-transparent font-bold text-[#5C4E0E] dark:text-white outline-none cursor-pointer px-1 py-0.5"
+              aria-label="Pilih Tahun"
+            >
+              {yearOptions.map((yr) => (
+                <option key={yr} value={yr} className="bg-white dark:bg-slate-900">
+                  {yr}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => shiftMonth(1)}
+              className="p-1 rounded-lg hover:bg-[#DDD5B8]/60 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-slate-200 transition-colors cursor-pointer"
+              title="Bulan berikutnya"
+            >
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
 
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-xs">
             <Store className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602]" />
