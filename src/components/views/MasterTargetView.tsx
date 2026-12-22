@@ -26,6 +26,7 @@ import {
 } from '../common/SingleCalendarRangePicker';
 import { Branch, DisplayUnit } from '../../types/retail';
 import { resolveActiveYearMonth } from '../../utils/currentDate';
+import { DailyTargetPanel } from './DailyTargetPanel';
 import { buildCanonicalDailyPerfRecords } from '../../utils/salesDedup';
 import {
   ComputedTargetColumn,
@@ -454,9 +455,13 @@ const TargetMatrixTable: React.FC<TargetMatrixTableProps> = ({
 
 export interface MasterTargetViewProps {
   channel?: TargetChannel;
+  initialSubMenu?: 'annual' | 'daily';
 }
 
-export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 'store' }) => {
+export const MasterTargetView: React.FC<MasterTargetViewProps> = ({
+  channel = 'store',
+  initialSubMenu = 'annual',
+}) => {
   const {
     branches,
     dailyPerfRecords,
@@ -472,6 +477,11 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
   const channelLabel = isMarketplace ? 'Marketplace' : 'Store';
 
   const initialYear = resolveActiveYearMonth(dateBounds.endISO).year;
+  const [activeSubMenu, setActiveSubMenu] = useState<'annual' | 'daily'>(initialSubMenu);
+
+  useEffect(() => {
+    setActiveSubMenu(initialSubMenu);
+  }, [initialSubMenu]);
   const [selectedYear, setSelectedYear] = useState<number>(initialYear);
   const [displayUnit, setDisplayUnit] = useState<DisplayUnit>('full');
   const [selectedStoreFilter, setSelectedStoreFilter] = useState<string[]>([]);
@@ -1318,74 +1328,104 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Submenu Switcher: Target Tahunan vs Target Bulanan (Daily Target) */}
+            <div className="inline-flex p-0.5 rounded-xl bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700">
+              <button
+                type="button"
+                onClick={() => setActiveSubMenu('annual')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeSubMenu === 'annual'
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F59E0B] dark:text-[#0B1021] shadow-xs'
+                    : 'text-[#7A6A22] dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
+                }`}
+              >
+                Target Tahunan
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveSubMenu('daily')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  activeSubMenu === 'daily'
+                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F59E0B] dark:text-[#0B1021] shadow-xs'
+                    : 'text-[#7A6A22] dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
+                }`}
+              >
+                Target Bulanan (Daily)
+              </button>
+            </div>
+
             <TableRefreshButton />
-            {canImport && (
-              <button
-                type="button"
-                onClick={openImportModal}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 text-xs font-semibold text-violet-800 dark:text-violet-200 transition-colors"
-                title="Import Master Target langsung dari file Excel (format All Store / SAME STORE / NEW STORE)"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                Import Excel
-              </button>
+            {activeSubMenu === 'annual' && (
+              <>
+                {canImport && (
+                  <button
+                    type="button"
+                    onClick={openImportModal}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 text-xs font-semibold text-violet-800 dark:text-violet-200 transition-colors"
+                    title="Import Master Target langsung dari file Excel (format All Store / SAME STORE / NEW STORE)"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import Excel
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCopyActualToBudget}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
+                  title={`Salin data Actual ${prevYear} ke Budget ${selectedYear} sebagai dasar perencanaan`}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Salin Actual {prevYear} → Budget
+                </button>
+
+                {hasAnyActualOverrides && (
+                  <button
+                    type="button"
+                    onClick={handleResetActualOverrides}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-xs font-semibold text-amber-800 dark:text-amber-300 transition-colors"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Actual Manual
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleExportExcel}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Export Excel
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleSave()}
+                  disabled={isSaving}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-semibold transition-colors shadow-xs ${
+                    hasUnsavedChanges
+                      ? 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500'
+                      : 'bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600'
+                  }`}
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {isSaving
+                    ? 'Menyimpan...'
+                    : hasUnsavedChanges
+                      ? 'Simpan Perubahan*'
+                      : 'Simpan Target'}
+                </button>
+              </>
             )}
-
-            <button
-              type="button"
-              onClick={handleCopyActualToBudget}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
-              title={`Salin data Actual ${prevYear} ke Budget ${selectedYear} sebagai dasar perencanaan`}
-            >
-              <Copy className="w-3.5 h-3.5" />
-              Salin Actual {prevYear} → Budget
-            </button>
-
-            {hasAnyActualOverrides && (
-              <button
-                type="button"
-                onClick={handleResetActualOverrides}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/50 text-xs font-semibold text-amber-800 dark:text-amber-300 transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Actual Manual
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleExportExcel}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export Excel
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              disabled={isSaving}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-white text-xs font-semibold transition-colors shadow-xs ${
-                hasUnsavedChanges
-                  ? 'bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-600 dark:hover:bg-emerald-500'
-                  : 'bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600'
-              }`}
-            >
-              <Save className="w-3.5 h-3.5" />
-              {isSaving
-                ? 'Menyimpan...'
-                : hasUnsavedChanges
-                  ? 'Simpan Perubahan*'
-                  : 'Simpan Target'}
-            </button>
           </div>
         </div>
 
         {/* Filter Bar: Year-Only Period + Display Unit Toggle */}
         <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            {/* Periode Tahun (Kalender Terpadu) */}
-            {(() => {
+            {/* Periode Tahun (Kalender Terpadu) — khusus Target Tahunan */}
+            {activeSubMenu === 'annual' && (() => {
               const { startDate, endDate } = yearToRangeISO(selectedYear);
               return (
                 <SingleCalendarRangePicker
@@ -1446,13 +1486,15 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
         </div>
       </div>
 
-      {/* Tabel 1: ALL STORE / ALL PLATFORM */}
-      <TargetMatrixTable
-        title={
-          isMarketplace
-            ? `1. Target All Platform — Tahun ${selectedYear}`
-            : `1. Target All Store — Tahun ${selectedYear}`
-        }
+      {activeSubMenu === 'annual' ? (
+        <>
+          {/* Tabel 1: ALL STORE / ALL PLATFORM */}
+          <TargetMatrixTable
+            title={
+              isMarketplace
+                ? `1. Target All Platform — Tahun ${selectedYear}`
+                : `1. Target All Store — Tahun ${selectedYear}`
+            }
         badgeText={
           isMarketplace ? `AUTO · TOTAL ${retailBranches.length} PLATFORM` : 'ALL STORE'
         }
@@ -1585,6 +1627,15 @@ export const MasterTargetView: React.FC<MasterTargetViewProps> = ({ channel = 's
           })
         )}
       </div>
+        </>
+      ) : (
+        <DailyTargetPanel
+          channel={channel}
+          storeData={storeData}
+          onUpdateStoreData={setStoreData}
+          displayUnit={displayUnit}
+        />
+      )}
 
       {/* Modal Import Excel Master Target (All Store / SAME STORE / NEW STORE) */}
       {showImportModal && (

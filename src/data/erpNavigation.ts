@@ -331,8 +331,22 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         label: 'Master Target',
         icon: FileBarChart2,
         section: 'Target & Pricing',
-        targetMenu: 'master-target',
-        targetChannel: 'store',
+        children: [
+          {
+            id: 'tgt-master-target-store-annual',
+            label: 'Target Tahunan',
+            icon: FileBarChart2,
+            targetMenu: 'master-target',
+            targetChannel: 'store',
+          },
+          {
+            id: 'tgt-master-target-store-daily',
+            label: 'Target Bulanan',
+            icon: CalendarCheck2,
+            targetMenu: 'master-target',
+            targetChannel: 'store',
+          },
+        ],
       },
     ],
   },
@@ -426,8 +440,22 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         label: 'Master Target',
         icon: FileBarChart2,
         section: 'Planning & Ads',
-        targetMenu: 'master-target',
-        targetChannel: 'marketplace',
+        children: [
+          {
+            id: 'tgt-master-target-marketplace-annual',
+            label: 'Target Tahunan',
+            icon: FileBarChart2,
+            targetMenu: 'master-target',
+            targetChannel: 'marketplace',
+          },
+          {
+            id: 'tgt-master-target-marketplace-daily',
+            label: 'Target Bulanan',
+            icon: CalendarCheck2,
+            targetMenu: 'master-target',
+            targetChannel: 'marketplace',
+          },
+        ],
       },
       {
         id: 'mp-ads',
@@ -877,7 +905,14 @@ export function deriveAllowedNavIdsFromMenus(allowedMenus: MenuKey[]): string[] 
     );
   }
   if (allowedSet.has('master-target') || allowedSet.has('master') || allowedSet.has('simulasi-target')) {
-    ids.push('tgt-master-target-store', 'tgt-master-target-marketplace');
+    ids.push(
+      'tgt-master-target-store',
+      'tgt-master-target-store-annual',
+      'tgt-master-target-store-daily',
+      'tgt-master-target-marketplace',
+      'tgt-master-target-marketplace-annual',
+      'tgt-master-target-marketplace-daily'
+    );
   }
   if (allowedSet.has('simulasi-target')) {
     ids.push('tgt-simulasi-target-store', 'tgt-simulasi-target-marketplace');
@@ -1002,8 +1037,30 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
   ],
   'md-simulasi-harga': ['tgt-simulasi-harga', 'tgt-target-gm'],
   'mrc-simulasi-harga': ['tgt-simulasi-harga', 'tgt-target-gm'],
-  'tgt-master-target': ['tgt-master-target-store', 'tgt-master-target-marketplace'],
-  'mst-target': ['tgt-master-target-store', 'tgt-master-target-marketplace'],
+  'tgt-master-target-store': [
+    'tgt-master-target-store-annual',
+    'tgt-master-target-store-daily',
+  ],
+  'tgt-master-target-marketplace': [
+    'tgt-master-target-marketplace-annual',
+    'tgt-master-target-marketplace-daily',
+  ],
+  'tgt-master-target': [
+    'tgt-master-target-store',
+    'tgt-master-target-store-annual',
+    'tgt-master-target-store-daily',
+    'tgt-master-target-marketplace',
+    'tgt-master-target-marketplace-annual',
+    'tgt-master-target-marketplace-daily',
+  ],
+  'mst-target': [
+    'tgt-master-target-store',
+    'tgt-master-target-store-annual',
+    'tgt-master-target-store-daily',
+    'tgt-master-target-marketplace',
+    'tgt-master-target-marketplace-annual',
+    'tgt-master-target-marketplace-daily',
+  ],
 
   // Old Report -> Analytic & Report
   'rpt-sales-performance': ['ar-sales-perform'],

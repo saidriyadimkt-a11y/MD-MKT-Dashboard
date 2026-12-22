@@ -12,7 +12,7 @@ import { useRetailStore } from '../../context/RetailStoreContext';
 import { TableRefreshButton } from '../common/TableRefreshButton';
 import { WorkspaceFilterBar } from '../common/WorkspaceFilterBar';
 import { Branch, DisplayUnit, ItemTarget } from '../../types/retail';
-import { addDaysUTCISO, resolveMappedLyDate } from '../../utils/hijriCalendar';
+import { addDaysUTCISO, computeLyDailyContributionRatio, resolveMappedLyDate } from '../../utils/hijriCalendar';
 import { computeWeightedGmPct, resolveLineNsAndGp } from '../../utils/gmMetrics';
 import {
   buildAuthoritativeSalesLedger,
@@ -602,6 +602,31 @@ export const SalesPerformView: React.FC = () => {
     activePeriod.ly2MtdStartISO,
     activePeriod.ly2MtdEndISO,
     ensureTransactionRangesLoaded,
+  ]);
+
+  // Scope-level authoritative daily sales map for LY daily contribution Target MTD weighting
+  const scopeSalesByDate = useMemo(() => {
+    const scopeIds = new Set(scopedBranches.map((b) => b.id));
+    return buildAuthoritativeSalesLedger({
+      dailyPerfRecords,
+      transactions,
+      loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
+      scopeBranchIds: scopeIds,
+      currYear: activePeriod.currYear,
+      currMonthKey: activePeriod.currMonthKey,
+      mtdStartISO: activePeriod.mtdStartISO,
+      mtdEndISO: activePeriod.mtdEndISO,
+    }).salesByDate;
+  }, [
+    scopedBranches,
+    dailyPerfRecords,
+    transactions,
+    isTransactionsPartial,
+    loadedTxFromDateISO,
+    activePeriod.currYear,
+    activePeriod.currMonthKey,
+    activePeriod.mtdStartISO,
+    activePeriod.mtdEndISO,
   ]);
 
   // Compute dynamic MTD & YTD per Branch synced to activePeriod and selectedBranchId
@@ -1239,10 +1264,19 @@ export const SalesPerformView: React.FC = () => {
           `${activePeriod.currMonthKey}-${String(activePeriod.daysInCurrMonth).padStart(2, '0')}`;
       const mtdDayRatio = isFullCurrMonthSelected
         ? 1
-        : Math.min(
-            1,
-            Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
-          );
+        : computeLyDailyContributionRatio({
+            year: activePeriod.currYear,
+            month1Based: activePeriod.currMonth,
+            startISO: activePeriod.mtdStartISO,
+            endISO: activePeriod.mtdEndISO,
+            salesByDate: scopeSalesByDate,
+            hijriCalendarMap,
+            calendarMode: calendarComparisonMode,
+            fallbackRatio: Math.min(
+              1,
+              Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
+            ),
+          });
 
       // Check whether Master Target has any budget entries configured for currYear
       const hasMasterTargetForCurrYear = Boolean(
@@ -1382,6 +1416,8 @@ export const SalesPerformView: React.FC = () => {
     resolveItemHierarchy,
     activePeriod,
     calendarComparisonMode,
+    hijriCalendarMap,
+    scopeSalesByDate,
     refreshVersion,
     refreshTick,
   ]);
@@ -1398,10 +1434,19 @@ export const SalesPerformView: React.FC = () => {
         `${activePeriod.currMonthKey}-${String(activePeriod.daysInCurrMonth).padStart(2, '0')}`;
     const mtdDayRatio = isFullCurrMonthSelected
       ? 1
-      : Math.min(
-          1,
-          Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
-        );
+      : computeLyDailyContributionRatio({
+          year: activePeriod.currYear,
+          month1Based: activePeriod.currMonth,
+          startISO: activePeriod.mtdStartISO,
+          endISO: activePeriod.mtdEndISO,
+          salesByDate: scopeSalesByDate,
+          hijriCalendarMap,
+          calendarMode: calendarComparisonMode,
+          fallbackRatio: Math.min(
+            1,
+            Math.max(0.01, activePeriod.mtdWorkingDays / Math.max(1, activePeriod.daysInCurrMonth))
+          ),
+        });
 
     const sumExtraBucket = (bucket: Record<string, MonthlyTargetCell> | undefined) => {
       let mtdNs = 0;
@@ -1526,10 +1571,19 @@ export const SalesPerformView: React.FC = () => {
       priorWeightSum > 0 ? (total2026PriorNs * w) / priorWeightSum : 0
     );
 
-    const mtdDayScale = Math.min(
-      1,
-      Math.max(0.01, activePeriod.mtdWorkingDays / activePeriod.daysInCurrMonth)
-    );
+    const mtdDayScale = computeLyDailyContributionRatio({
+      year: activePeriod.currYear,
+      month1Based: activePeriod.currMonth,
+      startISO: activePeriod.mtdStartISO,
+      endISO: activePeriod.mtdEndISO,
+      salesByDate: ledger.salesByDate,
+      hijriCalendarMap,
+      calendarMode: calendarComparisonMode,
+      fallbackRatio: Math.min(
+        1,
+        Math.max(0.01, activePeriod.mtdWorkingDays / activePeriod.daysInCurrMonth)
+      ),
+    });
 
     const sumDateRange = (sourceMap: Map<string, number>, startISO: string, endISO: string): number => {
       let sum = 0;
@@ -1646,6 +1700,34 @@ export const SalesPerformView: React.FC = () => {
       return Math.round(baselineFallbackSum);
     };
 
+    const currYearMasterData = masterTargetStore.years?.[String(activePeriod.currYear)];
+    const targetByBranchId = new Map(targets.map((t) => [t.branchId, t]));
+    const isFullCurrMonthSelected =
+      activePeriod.mtdStartISO <= `${activePeriod.currMonthKey}-01` &&
+      activePeriod.mtdEndISO >=
+        `${activePeriod.currMonthKey}-${String(activePeriod.daysInCurrMonth).padStart(2, '0')}`;
+
+    const getCurrYearMonthTargetNs = (month1Based: number, isActiveMtdCurrMonth: boolean): number => {
+      const mc = String(month1Based).padStart(2, '0') as MonthCode;
+      const mKey = `${activePeriod.currYear}-${mc}`;
+      let total = 0;
+      scopedBranches.forEach((br) => {
+        const mtCell = getMasterTargetBranchCell(currYearMasterData, br, mc);
+        if (mtCell && mtCell.ns > 0) {
+          total += mtCell.ns;
+          return;
+        }
+        const legacyMt = targetByBranchId.get(br.id)?.monthlyTargets?.[mKey];
+        if (legacyMt && legacyMt.targetNs > 0) {
+          total += legacyMt.targetNs;
+        }
+      });
+      if (isActiveMtdCurrMonth && !isFullCurrMonthSelected) {
+        total = total * mtdDayScale;
+      }
+      return Math.round(total);
+    };
+
     const rawPoints = ANNUAL_MONTH_CODES.map((code, idx) => {
       const monthNum = idx + 1;
       const isActiveCurrMonth = monthNum === activePeriod.currMonth;
@@ -1665,6 +1747,7 @@ export const SalesPerformView: React.FC = () => {
             : prevSales > 0 && monthNum <= activePeriod.currMonth
               ? 0
               : null;
+      const targetNs = getCurrYearMonthTargetNs(monthNum, isActiveCurrMonth);
 
       return {
         monthIndex: monthNum,
@@ -1672,6 +1755,7 @@ export const SalesPerformView: React.FC = () => {
         shortLabel: ANNUAL_MONTH_SHORT[idx],
         prevYearSales: prevSales,
         currYearSales: currSales,
+        targetNs,
       };
     });
 
@@ -1695,12 +1779,17 @@ export const SalesPerformView: React.FC = () => {
           : pt.prevYearSales > 0 && pt.currYearSales === null
             ? -100
             : null;
+      const achvPct =
+        pt.targetNs > 0 && pt.currYearSales !== null
+          ? (pt.currYearSales / pt.targetNs) * 100
+          : null;
 
       return {
         ...pt,
         mtmPrevPct,
         mtmCurrPct,
         ytyPct,
+        achvPct,
       };
     });
   }, [
@@ -1710,6 +1799,8 @@ export const SalesPerformView: React.FC = () => {
     isTransactionsPartial,
     loadedTxFromDateISO,
     histBaselines,
+    masterTargetStore,
+    targets,
     activePeriod.ly1Year,
     activePeriod.currYear,
     activePeriod.currMonth,
@@ -1970,7 +2061,16 @@ export const SalesPerformView: React.FC = () => {
         ly1DateSet: activePeriod.ly1MtdDateSet,
         ly2DateSet: activePeriod.ly2MtdDateSet,
         calendarComparisonMode,
-        targetDayScale: activePeriod.mtdWorkingDays / activePeriod.daysInCurrMonth,
+        targetDayScale: computeLyDailyContributionRatio({
+          year: activePeriod.currYear,
+          month1Based: activePeriod.currMonth,
+          startISO: activePeriod.mtdStartISO,
+          endISO: activePeriod.mtdEndISO,
+          salesByDate: scopeSalesByDate,
+          hijriCalendarMap,
+          calendarMode: calendarComparisonMode,
+          fallbackRatio: activePeriod.mtdWorkingDays / activePeriod.daysInCurrMonth,
+        }),
         authoritativeTotals: allStoreSummary
           ? {
               nsLy2: allStoreSummary.mtdLy2Ns,

@@ -493,7 +493,8 @@ const DashboardShell: React.FC = () => {
         return <MasterView key={activeNavId || activeMenu} />;
       case 'master-target': {
         const ch = activeNode?.targetChannel ?? 'store';
-        return <MasterTargetView key={`master-target-${ch}`} channel={ch} />;
+        const subMenu: 'annual' | 'daily' = activeNavId?.endsWith('-daily') ? 'daily' : 'annual';
+        return <MasterTargetView key={`master-target-${ch}`} channel={ch} initialSubMenu={subMenu} />;
       }
       case 'master-tag-product':
         return <MasterTagProductView />;

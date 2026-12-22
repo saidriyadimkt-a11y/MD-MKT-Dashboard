@@ -1209,9 +1209,11 @@ export interface AnnualMonthPoint {
   shortLabel: string; // 'Jan' .. 'Des'
   prevYearSales: number;
   currYearSales: number | null;
+  targetNs?: number | null;
   mtmPrevPct: number | null;
   mtmCurrPct: number | null;
   ytyPct: number | null;
+  achvPct?: number | null;
 }
 
 interface AnnualSalesComparisonChartProps {
@@ -1291,7 +1293,7 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
 
   const maxVal = useMemo(() => {
     const rawMax = Math.max(
-      ...data.flatMap((d) => [d.prevYearSales, d.currYearSales ?? 0]),
+      ...data.flatMap((d) => [d.prevYearSales, d.currYearSales ?? 0, d.targetNs ?? 0]),
       100_000
     );
     return rawMax * 1.24;
@@ -1305,13 +1307,27 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
         d.currYearSales !== null
           ? padTop + plotH - (d.currYearSales / maxVal) * plotH
           : null;
-      return { ...d, idx, x, yPrev, yCurr };
+      const yTarget =
+        d.targetNs !== undefined && d.targetNs !== null && d.targetNs > 0
+          ? padTop + plotH - (d.targetNs / maxVal) * plotH
+          : null;
+      return { ...d, idx, x, yPrev, yCurr, yTarget };
     });
   }, [data, padLeft, slotW, padTop, plotH, maxVal]);
 
   const prevPolyline = useMemo(
     () => coords.map((c) => `${c.x.toFixed(1)},${c.yPrev.toFixed(1)}`).join(' '),
     [coords]
+  );
+
+  const targetPoints = useMemo(
+    () => coords.filter((c): c is typeof c & { yTarget: number } => c.yTarget !== null),
+    [coords]
+  );
+
+  const targetPolyline = useMemo(
+    () => targetPoints.map((c) => `${c.x.toFixed(1)},${c.yTarget.toFixed(1)}`).join(' '),
+    [targetPoints]
   );
 
   const currPoints = useMemo(
@@ -1422,6 +1438,19 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                 />
               )}
 
+              {/* Target NS Polyline (Amber Dashed) */}
+              {targetPolyline && (
+                <polyline
+                  points={targetPolyline}
+                  fill="none"
+                  stroke="#F59E0B"
+                  strokeWidth="2"
+                  strokeDasharray="5 4"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                />
+              )}
+
               {/* Current Year Polyline (Coral Red) */}
               {currPolyline && (
                 <polyline
@@ -1487,6 +1516,30 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                             className="fill-rose-600 dark:fill-rose-400 text-[10px] font-bold font-mono-num"
                           >
                             {prevText}
+                          </text>
+                        )}
+                      </>
+                    )}
+
+                    {c.yTarget !== null && c.targetNs !== undefined && c.targetNs !== null && c.targetNs > 0 && (
+                      <>
+                        <circle
+                          cx={c.x}
+                          cy={c.yTarget}
+                          r={isHov ? 4.8 : 2.8}
+                          fill="#F59E0B"
+                          stroke="#FFFFFF"
+                          strokeWidth="1"
+                          className="transition-all"
+                        />
+                        {isHov && (
+                          <text
+                            x={c.x}
+                            y={Math.max(12, c.yTarget - 10)}
+                            textAnchor="middle"
+                            className="fill-amber-600 dark:fill-amber-400 text-[10px] font-bold font-mono-num"
+                          >
+                            {formatChartNodeVal(c.targetNs, displayUnit)}
                           </text>
                         )}
                       </>
@@ -1692,6 +1745,30 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                 ))}
               </tr>
 
+              {/* Row 3: TARGET NS */}
+              <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <td className="py-1.5 px-2 font-sans font-semibold text-amber-700 dark:text-amber-400 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 border-b-2 border-dashed border-amber-500 inline-block" />
+                    TARGET NS
+                  </span>
+                </td>
+                {data.map((d, idx) => (
+                  <td
+                    key={d.code}
+                    onMouseEnter={() => setHoveredIdx(idx)}
+                    onMouseLeave={() => setHoveredIdx(null)}
+                    className={`py-1.5 px-1 text-right font-semibold border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
+                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                    } text-amber-700 dark:text-amber-400`}
+                  >
+                    {d.targetNs !== undefined && d.targetNs !== null && d.targetNs > 0
+                      ? formatTableCellVal(d.targetNs, displayUnit)
+                      : ''}
+                  </td>
+                ))}
+              </tr>
+
               {/* Row 3: GRWTH MTM Prev Year */}
               <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                 <td className="py-1.5 px-2 font-sans font-semibold text-slate-600 dark:text-slate-300 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
@@ -1772,6 +1849,34 @@ export const AnnualSalesComparisonChart: React.FC<AnnualSalesComparisonChartProp
                     }`}
                   >
                     {formatChartPct(d.ytyPct)}
+                  </td>
+                ))}
+              </tr>
+
+              {/* Row 7: ACHV. */}
+              <tr className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                <td className="py-1.5 px-2 font-sans font-semibold text-slate-700 dark:text-slate-200 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-3 h-0.5 bg-amber-500 inline-block" />
+                    ACHV.
+                  </span>
+                </td>
+                {data.map((d, idx) => (
+                  <td
+                    key={d.code}
+                    onMouseEnter={() => setHoveredIdx(idx)}
+                    onMouseLeave={() => setHoveredIdx(null)}
+                    className={`py-1.5 px-1 text-right font-semibold border-r last:border-r-0 border-slate-200 dark:border-slate-700 ${
+                      hoveredIdx === idx ? 'bg-indigo-50/60 dark:bg-indigo-950/30' : ''
+                    } ${
+                      d.achvPct === null || d.achvPct === undefined
+                        ? 'text-slate-400'
+                        : d.achvPct >= 100
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {d.achvPct !== undefined && d.achvPct !== null ? formatChartPct(d.achvPct) : ''}
                   </td>
                 ))}
               </tr>

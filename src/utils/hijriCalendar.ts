@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { HijriCalendarEntry } from '../types/retail';
+import { CalendarComparisonMode, HijriCalendarEntry } from '../types/retail';
 import { parseAnyDateISO } from './excelImport';
 
 export const HIJRI_MONTH_NAMES = [
@@ -611,4 +611,60 @@ export function downloadHijriCalendarTemplateXLSX(): void {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, 'Template Kalender');
   XLSX.writeFile(wb, 'Template_Master_Kalender_Hijriyah.xlsx');
+}
+
+/**
+ * Hitung rasio pembagian Target NS MTD berdasarkan kontribusi Net Sales harian
+ * tahun lalu (Masehi atau Hijriyah sesuai calendarMode) pada bulan yang sama.
+ * Kontribusi hari d = LY_Sales(mapped(d)) / Total_LY_Sales_1_Bulan.
+ * Target MTD = Target_1_Bulan * sum_{d in [startISO..endISO]} contrib(d).
+ */
+export function computeLyDailyContributionRatio(params: {
+  year: number;
+  month1Based: number;
+  startISO: string;
+  endISO: string;
+  salesByDate: Map<string, number>;
+  hijriCalendarMap: Map<string, HijriCalendarEntry>;
+  calendarMode: CalendarComparisonMode;
+  fallbackRatio: number;
+}): number {
+  const {
+    year,
+    month1Based,
+    startISO,
+    endISO,
+    salesByDate,
+    hijriCalendarMap,
+    calendarMode,
+    fallbackRatio,
+  } = params;
+  const daysInM = new Date(Date.UTC(year, month1Based, 0)).getUTCDate() || 30;
+  const ym = `${String(year).padStart(4, '0')}-${String(month1Based).padStart(2, '0')}`;
+  const mStart = `${ym}-01`;
+  const mEnd = `${ym}-${String(daysInM).padStart(2, '0')}`;
+  if (startISO <= mStart && endISO >= mEnd) return 1;
+
+  const overlapStart = startISO > mStart ? startISO : mStart;
+  const overlapEnd = endISO < mEnd ? endISO : mEnd;
+  if (overlapStart > overlapEnd) return 0;
+
+  let fullMonthLySum = 0;
+  let selectedLySum = 0;
+  for (let day = 1; day <= daysInM; day++) {
+    const dISO = `${ym}-${String(day).padStart(2, '0')}`;
+    const mappedLyISO = resolveMappedLyDate(dISO, hijriCalendarMap, calendarMode);
+    const lySales = salesByDate.get(mappedLyISO) ?? 0;
+    if (lySales > 0) {
+      fullMonthLySum += lySales;
+      if (dISO >= overlapStart && dISO <= overlapEnd) {
+        selectedLySum += lySales;
+      }
+    }
+  }
+
+  if (fullMonthLySum > 0) {
+    return Math.min(1, Math.max(0, selectedLySum / fullMonthLySum));
+  }
+  return fallbackRatio;
 }

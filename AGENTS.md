@@ -95,5 +95,19 @@ Referensi lengkap tersimpan pada skill [Retail-Domain](.agents/skills/Retail-Dom
 - Pertahankan singkatan baku retail (`PLU`, `ASQ`, `LT`, `SS`, `PKM`, `Minor`, `Mindis`, `PB`, `OH`, `DSI`, `TO`, `TOP`, `OOS`, `HPP`, `SPD`, `GM%`) pada antarmuka maupun laporan.
 - **Jangan pernah menggunakan istilah `MPKM`** pada pengembangan fitur atau rumus baru; gunakan **`PKM` per toko**.
 
+## Unified Retail, Pricing (GM%) & UI Standard (`retail-lawang-agung`)
+
+Referensi lengkap tersimpan pada skill [retail-lawang-agung](.agents/skills/retail-lawang-agung/SKILL.md) dan **WAJIB selalu diterapkan otomatis** pada setiap pengembangan aplikasi **MD & MKT Dashboard** tanpa perlu memanggil `/skill`:
+
+1. **Simulasi Pricing & GM% (Bagian II):**
+   - `DPP = Harga Jual / (1 + Tarif PPN)` (default PPN `11%`, wajib configurable), `GM% = ((DPP - HPP) / DPP) × 100%`, `DPP Rekomendasi = HPP / (1 - Target GM%)`, dan `Harga Jual Rekomendasi = DPP Rekomendasi × (1 + Tarif PPN)`. Jangan pernah memakai markup sebagai pengganti GM.
+   - Pembulatan hanya dilakukan pada tahap harga jual akhir, lalu hitung ulang DPP & GM% aktual beserta peringatan jika di bawah target atau bernilai negatif.
+   - Hierarki Target GM% (spesifik ke umum): `Item` -> `Subcategory` -> `Category` -> `Subdept` -> `Dept` -> `Product Role` -> `Tag` -> `Default`.
+2. **Standar UI Header Tabel, Sort & Excel-Style Filter (Bagian III):**
+   - Gunakan `ExcelHeaderFilter` / `ExcelFilterPopover` dengan portal (`z-50` / `z-[9999]`), tombol Sort (`ArrowUpDown`) & Filter (`Filter`) di header kolom, draft state (komit hanya saat klik `OK`), search input, `(Select All Search Results)`, `Add current selection to filter`, dan footer `Terpilih X/Y`.
+3. **Standar UI Global Top Navbar & Page Header Control Bar (Bagian IV):**
+   - Pertahankan header dua baris yang clean, pill-shaped, dengan judul halaman ringkas, kontrol filter kiri (`Store`, `Date Range` default **H-1 / MTD tanggal 1 s.d. kemarin**, `LY Masehi / Hijriyah`), serta kontrol aksi kanan (`Unit Scale`, `Slide Show`, `Ekspor PDF`) sejajar dan terpisah rapi dari grup filter kiri.
+
+
 
 

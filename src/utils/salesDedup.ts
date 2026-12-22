@@ -284,13 +284,18 @@ export function buildCanonicalDailyPerfRecords(
     const apc = txCount > 0 ? Math.round(ns / txCount) : 0;
 
     if (existingPerf) {
+      const hasImportedStd =
+        existingPerf.source !== 'tx-aggregated' && existingPerf.stdActual > 0;
+      const resolvedStd = hasImportedStd ? existingPerf.stdActual : txCount;
+      const resolvedApc =
+        resolvedStd > 0 ? Math.round(ns / resolvedStd) : existingPerf.apcActual;
       canonicalByKey.set(key, {
         ...existingPerf,
         id: key,
         spdActual: ns,
         netSalesDpp: ns,
-        stdActual: txCount,
-        apcActual: apc,
+        stdActual: resolvedStd,
+        apcActual: resolvedApc,
         // Clear stale imported spdLm/spdLy on Master Sales-backed years so comparisons
         // always compute cleanly from actual History Sales / Master Sales periods
         spdLm: 0,
@@ -299,7 +304,7 @@ export function buildCanonicalDailyPerfRecords(
         spdLy: 0,
         stdLy: 0,
         apcLy: 0,
-        source: 'tx-aggregated',
+        source: hasImportedStd ? existingPerf.source : 'tx-aggregated',
       });
     } else {
       canonicalByKey.set(key, {

@@ -95,6 +95,7 @@ import {
   addDaysUTCISO,
   buildHijriCalendarMap,
   calcAnnualShiftDays,
+  computeLyDailyContributionRatio,
   detectSeasonalEvent,
   formatHijriString,
   generateHijriCalendarRange,
@@ -3054,6 +3055,21 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       let targetNetSales = sumDailySpdTarget * workingDays;
       let targetSpd = sumDailySpdTarget / storeCount;
 
+      const refBranchIdSet = new Set(refBranches.map((b) => b.id));
+      const lySalesByDate = new Map<string, number>();
+      canonicalPerfRecords.forEach((r) => {
+        if (!refBranchIdSet.has(r.branchId)) return;
+        const ns = resolvePerfNetSales(r);
+        if (ns > 0) lySalesByDate.set(r.dateISO, (lySalesByDate.get(r.dateISO) ?? 0) + ns);
+      });
+      if (lySalesByDate.size === 0) {
+        deduplicateTransactions(transactions).forEach((tx) => {
+          if (tx.status === 'Retur' || !refBranchIdSet.has(tx.branchId)) return;
+          const ns = resolveTransactionNetSalesDpp(tx);
+          if (ns > 0) lySalesByDate.set(tx.dateISO, (lySalesByDate.get(tx.dateISO) ?? 0) + ns);
+        });
+      }
+
       if (validRange) {
         let accumNs = 0;
         let accumFullDays = 0;
@@ -3103,7 +3119,16 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             accumNs += monthTargetNs;
             accumFullDays += daysInM;
           } else {
-            const ratio = Math.min(1, Math.max(0.01, workingDays / daysInM));
+            const ratio = computeLyDailyContributionRatio({
+              year: y,
+              month1Based: m,
+              startISO,
+              endISO,
+              salesByDate: lySalesByDate,
+              hijriCalendarMap,
+              calendarMode: calendarComparisonMode,
+              fallbackRatio: Math.min(1, Math.max(0.01, workingDays / daysInM)),
+            });
             accumNs += hasExplicitMonthTarget
               ? Math.round(monthTargetNs * ratio)
               : sumDailySpdTarget * workingDays;

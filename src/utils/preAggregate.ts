@@ -139,15 +139,16 @@ export function syncTxAggregatedDailyPerf(
     const bucket = txBuckets.get(canonicalId);
     if (bucket && (bucket.netSales !== 0 || bucket.grossProfit !== 0)) {
       const bucketSpd = round2(bucket.netSales);
-      const bucketStd = bucket.txCount;
-      const bucketApc = bucketStd > 0 ? round2(bucketSpd / bucketStd) : 0;
+      const preservedStd = rec.stdActual > 0 ? rec.stdActual : bucket.txCount;
+      const resolvedApc = preservedStd > 0 ? round2(bucketSpd / preservedStd) : rec.apcActual;
       mergedMap.set(canonicalId, {
         ...rec,
         id: canonicalId,
         spdActual: bucketSpd,
-        stdActual: bucketStd,
-        apcActual: bucketApc,
-        source: 'tx-aggregated' as const,
+        stdActual: preservedStd,
+        apcActual: resolvedApc,
+        // Preserve imported source so explicit DAILY SALES PERFORMANCE STD/APC is never overwritten by txCount
+        source: rec.source || ('imported' as const),
         netSalesDpp: bucketSpd,
         grossProfitActual: round2(bucket.grossProfit),
       });
