@@ -2603,14 +2603,14 @@ export const SalesPerformView: React.FC = () => {
           <TableRefreshButton size="xs" />
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-260px)]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-amber-50/90 dark:bg-slate-800/90 text-slate-700 dark:text-slate-200 font-semibold border-y border-slate-200 dark:border-slate-700">
-                <th rowSpan={2} className="py-2.5 px-3 sticky left-0 bg-amber-50/95 dark:bg-slate-800 z-10 border-r border-slate-200 dark:border-slate-700">
+            <thead className="sticky top-0 z-20">
+              <tr className="bg-amber-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold border-y border-slate-200 dark:border-slate-700">
+                <th rowSpan={2} className="py-2.5 px-3 w-[116px] min-w-[116px] max-w-[116px] sticky left-0 z-40 bg-amber-50 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 whitespace-nowrap">
                   KETERANGAN
                 </th>
-                <th rowSpan={2} className="py-2.5 px-2.5 text-center border-r border-slate-200 dark:border-slate-700">
+                <th rowSpan={2} className="py-2.5 px-2.5 w-[64px] min-w-[64px] text-center sticky left-[116px] z-40 bg-amber-50 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.18)] whitespace-nowrap">
                   DESC
                 </th>
                 <th colSpan={8} className="py-2 px-3 text-center border-b border-r border-slate-200 dark:border-slate-700">
@@ -2656,11 +2656,11 @@ export const SalesPerformView: React.FC = () => {
                     <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 border-t-2 border-slate-200/80 dark:border-slate-700">
                       <td
                         rowSpan={3}
-                        className="py-2.5 px-3 font-bold text-slate-900 dark:text-white align-middle sticky left-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 whitespace-nowrap"
+                        className="py-2.5 px-3 w-[116px] min-w-[116px] max-w-[116px] font-bold text-slate-900 dark:text-white align-middle sticky left-0 z-10 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 whitespace-nowrap"
                       >
                         {grp.label}
                       </td>
-                      <td className="py-2 px-2.5 text-center font-semibold text-slate-600 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">
+                      <td className="py-2 px-2.5 w-[64px] min-w-[64px] text-center font-semibold text-slate-600 dark:text-slate-300 sticky left-[116px] z-10 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.18)] whitespace-nowrap">
                         NS
                       </td>
                       <td className="py-2 px-2.5 text-right font-mono-num">
@@ -2709,7 +2709,7 @@ export const SalesPerformView: React.FC = () => {
 
                     {/* Row 2: GP */}
                     <tr className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
-                      <td className="py-2 px-2.5 text-center font-semibold text-slate-600 dark:text-slate-300 border-r border-slate-100 dark:border-slate-800">
+                      <td className="py-2 px-2.5 w-[64px] min-w-[64px] text-center font-semibold text-slate-600 dark:text-slate-300 sticky left-[116px] z-10 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-700 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.18)] whitespace-nowrap">
                         GP
                       </td>
                       <td className="py-2 px-2.5 text-right font-mono-num">
@@ -2758,7 +2758,7 @@ export const SalesPerformView: React.FC = () => {
 
                     {/* Row 3: %GM */}
                     <tr className="bg-slate-50/60 dark:bg-slate-800/30 font-semibold">
-                      <td className="py-2 px-2.5 text-center text-slate-700 dark:text-slate-200 border-r border-slate-100 dark:border-slate-800">
+                      <td className="py-2 px-2.5 w-[64px] min-w-[64px] text-center text-slate-700 dark:text-slate-200 sticky left-[116px] z-10 bg-slate-50 dark:bg-slate-800 border-r border-slate-200 dark:border-slate-700 shadow-[2px_0_6px_-2px_rgba(0,0,0,0.18)] whitespace-nowrap">
                         %GM
                       </td>
                       <td className="py-2 px-2.5 text-right font-mono-num">
