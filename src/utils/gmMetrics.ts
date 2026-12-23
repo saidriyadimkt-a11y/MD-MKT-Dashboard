@@ -144,7 +144,8 @@ export function resolveProductDailyCost(
           }
         }
         if (best && best.val > 0) {
-          return { costPrice: best.val, hasDailyCost: true };
+          // Cross-month nearest cost is only a fallback; do not override explicit Sales Excel Profit/HPP
+          return { costPrice: best.val, hasDailyCost: false };
         }
       }
     }
