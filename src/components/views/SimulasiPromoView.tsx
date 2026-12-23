@@ -654,6 +654,8 @@ export const SimulasiPromoView: React.FC = () => {
             (it.targetQtyOverride !== undefined && it.targetQtyOverride !== null);
           return {
             ...it,
+            hpp: derived.hpp,
+            price: derived.price,
             historyQty: derived.historyQty,
             historySameQty: derived.historySameQty,
             historyNewQty: derived.historyNewQty,
@@ -1323,8 +1325,8 @@ export const SimulasiPromoView: React.FC = () => {
                             'Free Item': item.freeItemCode,
                             'Min Qty': item.minQty,
                             'Pot/Unit': item.potPerUnit,
-                            HPP: item.hpp,
-                            Price: item.price,
+                            HPP: derived.hpp,
+                            Price: derived.price,
                             Diskon: item.diskonRp,
                             'Fix Price': derived.fixPrice,
                             'GM% Normal': Number(derived.gmNormalPct.toFixed(2)),
@@ -1810,10 +1812,10 @@ export const SimulasiPromoView: React.FC = () => {
 
                           {/* PRICE */}
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                            {formatIDR(item.hpp)}
+                            {formatIDR(derived.hpp)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                            {formatIDR(item.price)}
+                            {formatIDR(derived.price)}
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
                             <PromoNumberInput

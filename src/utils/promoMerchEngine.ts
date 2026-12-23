@@ -518,6 +518,8 @@ export interface PromoItemHistorySplit {
 export interface SimulasiProgramItemDerived {
   namaProgram: string;
   estKenaikanPct: number;
+  hpp: number;
+  price: number;
   fixPrice: number;
   gmNormalPct: number;
   gmPromoUnitPct: number;
@@ -551,6 +553,9 @@ export function computeProgramItemDerived(
   liveHistory?: PromoItemHistorySplit
 ): SimulasiProgramItemDerived {
   const estPct = program?.estKenaikanPct ?? 0;
+  const prod = productByCode.get(item.itemCode.trim().toLowerCase());
+  const effectiveHpp = prod && prod.costPrice > 0 ? prod.costPrice : item.hpp;
+  const effectivePrice = prod && prod.sellPrice > 0 ? prod.sellPrice : item.price;
 
   const historySameQty = liveHistory
     ? Math.max(0, liveHistory.sameQty)
@@ -605,27 +610,27 @@ export function computeProgramItemDerived(
     freeQty = Math.floor(paidQty / item.buyQty) * Math.max(0, item.getQty);
   }
 
-  let fixPrice = item.price;
+  let fixPrice = effectivePrice;
   if (item.tipePromo === 'Diskon Langsung') {
-    fixPrice = Math.max(0, item.price - item.diskonRp);
+    fixPrice = Math.max(0, effectivePrice - item.diskonRp);
   } else if (item.tipePromo === 'Potongan Rp + Min Qty') {
-    fixPrice = paidQty >= item.minQty ? Math.max(0, item.price - item.potPerUnit) : item.price;
+    fixPrice = paidQty >= item.minQty ? Math.max(0, effectivePrice - item.potPerUnit) : effectivePrice;
   }
 
-  const dppNormal = item.price / PPN_DIVISOR;
-  const gmNormalPct = dppNormal > 0 ? ((dppNormal - item.hpp) / dppNormal) * 100 : 0;
+  const dppNormal = effectivePrice / PPN_DIVISOR;
+  const gmNormalPct = dppNormal > 0 ? ((dppNormal - effectiveHpp) / dppNormal) * 100 : 0;
 
   const stockNeed = item.tipePromo === 'Buy X Get Y Item Sama' ? paidQty + freeQty : paidQty;
   const historySameNs = liveHistory
     ? Math.max(0, liveHistory.sameNs)
     : item.historySameNs !== undefined
       ? Math.max(0, item.historySameNs)
-      : historySameQty * item.price;
+      : historySameQty * effectivePrice;
   const historyNewNs = liveHistory
     ? Math.max(0, liveHistory.newNs)
     : item.historyNewNs !== undefined
       ? Math.max(0, item.historyNewNs)
-      : historyNewQty * item.price;
+      : historyNewQty * effectivePrice;
   const historyNs = historySameNs + historyNewNs;
 
   const targetSameNs = targetSameQty * fixPrice;
@@ -638,20 +643,20 @@ export function computeProgramItemDerived(
     : undefined;
   const freeItemHpp =
     item.tipePromo === 'Buy X Get Y Free Item Berbeda'
-      ? freeItemProd?.costPrice ?? item.hpp
-      : item.hpp;
+      ? freeItemProd?.costPrice ?? effectiveHpp
+      : effectiveHpp;
 
   let promoCost = 0;
   if (item.tipePromo === 'Diskon Langsung') {
     promoCost = item.diskonRp * paidQty;
   } else if (item.tipePromo === 'Potongan Rp + Min Qty') {
-    promoCost = Math.max(0, item.price - fixPrice) * paidQty;
+    promoCost = Math.max(0, effectivePrice - fixPrice) * paidQty;
   } else {
     promoCost = freeQty * freeItemHpp;
   }
 
   const cogsTotal =
-    paidQty * item.hpp +
+    paidQty * effectiveHpp +
     (item.tipePromo === 'Buy X Get Y Item Sama' || item.tipePromo === 'Buy X Get Y Free Item Berbeda'
       ? freeQty * freeItemHpp
       : 0);
@@ -660,7 +665,7 @@ export function computeProgramItemDerived(
 
   // Unit promo margin considering effective discount / free cost per paid unit
   const effUnitPromoDpp = paidQty > 0 ? targetDpp / paidQty : fixPrice / PPN_DIVISOR;
-  const effUnitPromoCogs = paidQty > 0 ? cogsTotal / paidQty : item.hpp;
+  const effUnitPromoCogs = paidQty > 0 ? cogsTotal / paidQty : effectiveHpp;
   const gmPromoUnitPct =
     effUnitPromoDpp > 0 ? ((effUnitPromoDpp - effUnitPromoCogs) / effUnitPromoDpp) * 100 : 0;
 
@@ -676,6 +681,8 @@ export function computeProgramItemDerived(
   return {
     namaProgram: program?.namaProgram ?? 'Program Promo',
     estKenaikanPct: estPct,
+    hpp: effectiveHpp,
+    price: effectivePrice,
     fixPrice,
     gmNormalPct,
     gmPromoUnitPct,
