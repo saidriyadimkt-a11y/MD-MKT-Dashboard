@@ -54,6 +54,15 @@ html:not(.dark) .text-\[\#F9A602\]:not(svg) {
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overscroll-behavior-x: none;
+  }
+
+  body,
+  .overflow-x-auto,
+  .overflow-auto,
+  .overflow-x-scroll,
+  .overflow-scroll {
+    overscroll-behavior-x: none;
   }
 
   h1, h2, h3, h4, .font-display {

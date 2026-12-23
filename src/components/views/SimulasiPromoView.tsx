@@ -4,8 +4,6 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
-  FolderPlus,
-  Plus,
   Save,
   Search,
   Sparkles,
@@ -184,7 +182,20 @@ const FreeItemProductPicker: React.FC<{
   products: Array<{ itemCode: string; sku: string; name: string; costPrice: number }>;
   selectedProduct?: { itemCode: string; name: string };
   onSelect: (itemCode: string) => void;
-}> = ({ value, products, selectedProduct, onSelect }) => {
+  placeholder?: string;
+  buttonClassName?: string;
+  allowClear?: boolean;
+  displayLabel?: string;
+}> = ({
+  value,
+  products,
+  selectedProduct,
+  onSelect,
+  placeholder = 'Pilih Free Item...',
+  buttonClassName,
+  allowClear = true,
+  displayLabel,
+}) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [pos, setPos] = useState<{ top: number; left: number; width: number }>({
@@ -264,7 +275,7 @@ const FreeItemProductPicker: React.FC<{
   const hasValue = Boolean(value && value.trim());
 
   return (
-    <div className="inline-flex items-center gap-1 max-w-[170px]">
+    <div className="inline-flex items-center gap-1 w-full">
       <button
         ref={triggerRef}
         type="button"
@@ -277,25 +288,30 @@ const FreeItemProductPicker: React.FC<{
             ? `${selectedProduct.itemCode} — ${selectedProduct.name}`
             : hasValue
               ? value
-              : 'Klik untuk cari & pilih Free Item dari Master Product'
+              : 'Klik untuk cari & pilih item dari Master Product'
         }
-        className={`flex items-center justify-between gap-1.5 w-[148px] px-2 py-0.5 rounded border text-left text-[11px] transition-colors cursor-pointer ${
-          hasValue
-            ? 'bg-[#FDF9EC] dark:bg-slate-800 border-[#C9BE98] dark:border-amber-600/60 text-[#5C4E0E] dark:text-slate-100 font-semibold'
-            : 'bg-white dark:bg-slate-900 border-[#E8E2CC] dark:border-slate-700 text-[#7A6A22]/75 dark:text-slate-400 hover:border-[#7A6A22]'
-        }`}
+        className={
+          buttonClassName ??
+          `flex items-center justify-between gap-1.5 w-[148px] px-2 py-0.5 rounded border text-left text-[11px] transition-colors cursor-pointer ${
+            hasValue
+              ? 'bg-[#FDF9EC] dark:bg-slate-800 border-[#C9BE98] dark:border-amber-600/60 text-[#5C4E0E] dark:text-slate-100 font-semibold'
+              : 'bg-white dark:bg-slate-900 border-[#E8E2CC] dark:border-slate-700 text-[#7A6A22]/75 dark:text-slate-400 hover:border-[#7A6A22]'
+          }`
+        }
       >
         <span className="truncate font-mono-num">
-          {selectedProduct
-            ? `${selectedProduct.itemCode} — ${selectedProduct.name}`
-            : hasValue
-              ? value
-              : 'Pilih Free Item...'}
+          {displayLabel !== undefined
+            ? displayLabel
+            : selectedProduct
+              ? `${selectedProduct.itemCode} — ${selectedProduct.name}`
+              : hasValue
+                ? value
+                : placeholder}
         </span>
         <Search className="w-3 h-3 shrink-0 opacity-70" />
       </button>
 
-      {hasValue && (
+      {allowClear && hasValue && (
         <button
           type="button"
           onClick={(e) => {
@@ -398,20 +414,36 @@ export const SimulasiPromoView: React.FC = () => {
   const canImport = canUserImportData(currentUser?.permissions);
   const canExport = currentUser?.permissions.canExport ?? false;
 
-  const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
+  const initialPeriod = useMemo(() => {
+    try {
+      const raw = sessionStorage.getItem('mdmkt_kkp_selected_period_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const y = Number(parsed?.year);
+        const m = Number(parsed?.month);
+        if (Number.isFinite(y) && y >= 2000 && y <= 2100 && Number.isFinite(m) && m >= 1 && m <= 12) {
+          return { year: Math.trunc(y), month: Math.trunc(m) };
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return resolveActiveYearMonth(dateBounds.endISO);
+  }, []);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
   const [selectedYear, setSelectedYear] = useState<number>(initialPeriod.year);
   const periodKey = formatPeriodKey(selectedYear, selectedMonth);
 
-  const prevGlobalEndRef = useRef<string>(dateBounds.endISO);
   useEffect(() => {
-    if (dateBounds.endISO && dateBounds.endISO !== prevGlobalEndRef.current) {
-      prevGlobalEndRef.current = dateBounds.endISO;
-      const next = resolveActiveYearMonth(dateBounds.endISO);
-      setSelectedYear(next.year);
-      setSelectedMonth(next.month);
+    try {
+      sessionStorage.setItem(
+        'mdmkt_kkp_selected_period_v1',
+        JSON.stringify({ year: selectedYear, month: selectedMonth })
+      );
+    } catch {
+      // ignore
     }
-  }, [dateBounds.endISO]);
+  }, [selectedYear, selectedMonth]);
 
   const [periodData, setPeriodData] = useState<SimulasiPromoPeriodData>(() =>
     buildDefaultPromoPeriodData(
@@ -434,15 +466,72 @@ export const SimulasiPromoView: React.FC = () => {
   const [progPageSize, setProgPageSize] = useState(25);
   const progFileRef = useRef<HTMLInputElement | null>(null);
 
-  // Modals
-  const [showAddProgramModal, setShowAddProgramModal] = useState(false);
-  const [newProgName, setNewProgName] = useState('');
-  const [newProgIncreasePct, setNewProgIncreasePct] = useState(25);
+  // Inline Draft Row State (otomatis tambah Program & Item langsung di tabel KKP)
+  const [draftProgramName, setDraftProgramName] = useState('');
+  const [draftTipePromo, setDraftTipePromo] = useState<TipePromo>('Diskon Langsung');
 
-  const [showAddProgItemModal, setShowAddProgItemModal] = useState(false);
-  const [addProgTargetId, setAddProgTargetId] = useState('');
-  const [addProgItemCode, setAddProgItemCode] = useState('');
-  const [addProgTipe, setAddProgTipe] = useState<TipePromo>('Diskon Langsung');
+  // Resizable sticky column widths (persisted locally)
+  const [colWidths, setColWidths] = useState<{
+    no: number;
+    program: number;
+    sku: number;
+    itemName: number;
+  }>(() => {
+    try {
+      const raw = localStorage.getItem('mdmkt_kkp_col_widths_v1');
+      if (raw) {
+        const p = JSON.parse(raw);
+        return {
+          no: Math.max(36, Math.min(80, Number(p.no) || 40)),
+          program: Math.max(100, Math.min(420, Number(p.program) || 150)),
+          sku: Math.max(70, Math.min(200, Number(p.sku) || 90)),
+          itemName: Math.max(120, Math.min(520, Number(p.itemName) || 180)),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return { no: 40, program: 150, sku: 90, itemName: 180 };
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('mdmkt_kkp_col_widths_v1', JSON.stringify(colWidths));
+    } catch {
+      // ignore
+    }
+  }, [colWidths]);
+
+  const startResizeCol = (
+    key: 'no' | 'program' | 'sku' | 'itemName',
+    e: React.MouseEvent
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = colWidths[key];
+    const bounds: Record<'no' | 'program' | 'sku' | 'itemName', [number, number]> = {
+      no: [36, 80],
+      program: [100, 420],
+      sku: [70, 200],
+      itemName: [120, 520],
+    };
+    const [minW, maxW] = bounds[key];
+    const onMove = (ev: MouseEvent) => {
+      const nextW = Math.max(minW, Math.min(maxW, startW + (ev.clientX - startX)));
+      setColWidths((prev) => ({ ...prev, [key]: nextW }));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const leftProgram = colWidths.no;
+  const leftSku = colWidths.no + colWidths.program;
+  const leftItemName = colWidths.no + colWidths.program + colWidths.sku;
 
   const productByCode = useMemo(() => {
     const map = new Map<string, (typeof products)[number]>();
@@ -450,7 +539,10 @@ export const SimulasiPromoView: React.FC = () => {
     return map;
   }, [products]);
 
-  // Load saved period or build default when periodKey changes
+  const latestStoreRef = useRef({ products, branches, transactions, dailyStockSnapshots });
+  latestStoreRef.current = { products, branches, transactions, dailyStockSnapshots };
+
+  // Load saved period or build default ONLY when periodKey changes (never wipe on background transaction/history fetch)
   useEffect(() => {
     let cancelled = false;
     const taskId = globalLoading.start('Memuat Simulasi Promo...', 18, { background: true });
@@ -462,15 +554,16 @@ export const SimulasiPromoView: React.FC = () => {
           setPeriodData(saved);
           setIsDirty(false);
         } else {
+          const snap = latestStoreRef.current;
           setPeriodData(
             buildDefaultPromoPeriodData(
               periodKey,
               shiftDays(REFERENCE_TODAY_ISO, -29),
               REFERENCE_TODAY_ISO,
-              products,
-              branches,
-              transactions,
-              dailyStockSnapshots
+              snap.products,
+              snap.branches,
+              snap.transactions,
+              snap.dailyStockSnapshots
             )
           );
           setIsDirty(false);
@@ -483,7 +576,7 @@ export const SimulasiPromoView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [periodKey, products, branches, transactions, dailyStockSnapshots]);
+  }, [periodKey]);
 
   const updatePeriodData = useCallback(
     (updater: (prev: SimulasiPromoPeriodData) => SimulasiPromoPeriodData) => {
@@ -726,51 +819,27 @@ export const SimulasiPromoView: React.FC = () => {
     };
   }, [periodData.programs.length, periodData.programItems.length, progComputed]);
 
-  const handleAddProgramSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newProgName.trim()) return;
-    const newProg: SimulasiProgram = {
-      id: `prg-${Date.now()}`,
-      namaProgram: newProgName.trim(),
-      estKenaikanPct: newProgIncreasePct,
-    };
-    updatePeriodData((prev) => ({
-      ...prev,
-      programs: [...prev.programs, newProg],
-    }));
-    setSelectedProgramIds([newProg.id]);
-    setNewProgName('');
-    setShowAddProgramModal(false);
-    pushToast(`Program "${newProg.namaProgram}" ditambahkan.`, 'success');
-  };
-
-  const handleAddProgItemSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const progId =
-      addProgTargetId ||
-      (selectedProgramIds.length === 1 ? selectedProgramIds[0] : periodData.programs[0]?.id);
-    if (!progId) {
-      pushToast('Buat program terlebih dahulu via tombol + Program.', 'warning');
-      return;
-    }
-    const prod = productByCode.get(addProgItemCode.trim().toLowerCase()) ?? products[0];
-    if (!prod) return;
+  const buildProgramItemFromProduct = (
+    prod: (typeof products)[number],
+    progId: string,
+    tipe: TipePromo = 'Diskon Langsung'
+  ): SimulasiProgramItem => {
     const stockMat = buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots);
     const liveHist = lookupLiveHistory(prod.itemCode);
-    const newItem: SimulasiProgramItem = {
+    return {
       id: `pitm-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       programId: progId,
       itemCode: prod.itemCode,
       itemName: prod.name,
-      tipePromo: addProgTipe,
-      buyQty: addProgTipe.startsWith('Buy X Get Y') ? 2 : 1,
-      getQty: addProgTipe.startsWith('Buy X Get Y') ? 1 : 0,
-      freeItemCode: addProgTipe === 'Buy X Get Y Free Item Berbeda' ? prod.itemCode : '',
-      minQty: addProgTipe === 'Potongan Rp + Min Qty' ? 2 : 1,
-      potPerUnit: addProgTipe === 'Potongan Rp + Min Qty' ? 2500 : 0,
+      tipePromo: tipe,
+      buyQty: tipe.startsWith('Buy X Get Y') ? 2 : 1,
+      getQty: tipe.startsWith('Buy X Get Y') ? 1 : 0,
+      freeItemCode: tipe === 'Buy X Get Y Free Item Berbeda' ? prod.itemCode : '',
+      minQty: tipe === 'Potongan Rp + Min Qty' ? 2 : 1,
+      potPerUnit: tipe === 'Potongan Rp + Min Qty' ? 2500 : 0,
       hpp: prod.costPrice,
       price: prod.sellPrice,
-      diskonRp: addProgTipe === 'Diskon Langsung' ? Math.round((prod.sellPrice * 0.1) / 500) * 500 : 0,
+      diskonRp: tipe === 'Diskon Langsung' ? Math.round((prod.sellPrice * 0.1) / 500) * 500 : 0,
       stockToko: sumStoreMatrix(stockMat) - stockMat.DC,
       stockDc: stockMat.DC,
       historyQty: liveHist?.totalQty ?? 0,
@@ -782,12 +851,64 @@ export const SimulasiPromoView: React.FC = () => {
       targetSameQtyOverride: null,
       targetNewQtyOverride: null,
     };
-    updatePeriodData((prev) => ({
-      ...prev,
-      programItems: [newItem, ...prev.programItems],
-    }));
-    setShowAddProgItemModal(false);
-    pushToast(`Item ${prod.itemCode} ditambahkan ke Program.`, 'success');
+  };
+
+  const handleAssignItemProgramByName = (itemId: string, rawName: string) => {
+    const cleanName = rawName.trim();
+    if (!cleanName) return;
+    updatePeriodData((prev) => {
+      const existing = prev.programs.find(
+        (p) => p.namaProgram.trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      const targetProg =
+        existing ??
+        ({
+          id: `prg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          namaProgram: cleanName,
+          estKenaikanPct: 25,
+        } satisfies SimulasiProgram);
+      return {
+        ...prev,
+        programs: existing ? prev.programs : [...prev.programs, targetProg],
+        programItems: prev.programItems.map((it) =>
+          it.id === itemId ? { ...it, programId: targetProg.id } : it
+        ),
+      };
+    });
+  };
+
+  const handleInlineAddProgramItem = (itemCode: string) => {
+    const prod = productByCode.get(itemCode.trim().toLowerCase());
+    if (!prod) return;
+    const fallbackProgName =
+      periodData.programs.find((p) => selectedProgramIds.length === 1 && p.id === selectedProgramIds[0])
+        ?.namaProgram ??
+      periodData.programs[periodData.programs.length - 1]?.namaProgram ??
+      'Program Promo';
+    const cleanProgName = (draftProgramName.trim() || fallbackProgName).trim();
+
+    updatePeriodData((prev) => {
+      const existing = prev.programs.find(
+        (p) => p.namaProgram.trim().toLowerCase() === cleanProgName.toLowerCase()
+      );
+      const targetProg =
+        existing ??
+        ({
+          id: `prg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+          namaProgram: cleanProgName,
+          estKenaikanPct: 25,
+        } satisfies SimulasiProgram);
+      const newItem = buildProgramItemFromProduct(prod, targetProg.id, draftTipePromo);
+      return {
+        ...prev,
+        programs: existing ? prev.programs : [...prev.programs, targetProg],
+        programItems: [...prev.programItems, newItem],
+      };
+    });
+    if (!draftProgramName.trim()) {
+      setDraftProgramName(cleanProgName);
+    }
+    pushToast(`Item ${prod.itemCode} ditambahkan ke "${cleanProgName}".`, 'success');
   };
 
   const handleImportProgramExcel = async (file: File) => {
@@ -977,198 +1098,82 @@ export const SimulasiPromoView: React.FC = () => {
 
   return (
     <div className="space-y-4 animate-fade-in">
-      {/* Clean Minimalist Title Header */}
+      {/* Clean Minimalist Title Header + Right Period/Save Controls */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 sm:px-5 py-3.5 shadow-xs">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
-            Simulasi Program Promo
-          </h1>
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide ${
-              periodData.status === 'POSTED'
-                ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-800 dark:text-amber-300'
-            }`}
-          >
-            {periodData.status === 'POSTED' ? '✓ POSTED' : 'DRAFT'}
-          </span>
-          {isDirty && (
-            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
-              • Perubahan belum disimpan
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+              Simulasi Program Promo
+            </h1>
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wide ${
+                periodData.status === 'POSTED'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  : 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-slate-800 dark:text-amber-300'
+              }`}
+            >
+              {periodData.status === 'POSTED' ? '✓ POSTED' : 'DRAFT'}
             </span>
-          )}
+            {isDirty && (
+              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                • Perubahan belum disimpan
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <SingleCalendarRangePicker
+              startDate={periodData.historyStartISO}
+              endDate={periodData.historyEndISO}
+              onChangeRange={(s, e) =>
+                updatePeriodData((prev) => ({ ...prev, historyStartISO: s, historyEndISO: e }))
+              }
+              buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[#5C4E0E] dark:text-slate-100 font-mono-num text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            />
+            <button
+              type="button"
+              onClick={handleAmbilHistory}
+              title="Ambil History Sales rata-rata per bulan dari rentang tanggal yang dipilih"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-700 dark:hover:bg-slate-600 text-[#5C4E0E] dark:text-white text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Sparkles className="w-3 h-3" />
+              History Sales
+            </button>
+
+            {(() => {
+              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+              return (
+                <SingleCalendarRangePicker
+                  startDate={startDate}
+                  endDate={endDate}
+                  displayLabel={formatPeriodLabel(periodKey)}
+                  onChangeRange={(_, endISO) => {
+                    const { year, month } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                    setSelectedMonth(month);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
+
+            <TableRefreshButton size="xs" />
+
+            <button
+              type="button"
+              onClick={handleSavePeriod}
+              disabled={isSyncing}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-[11px] font-semibold transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+            >
+              <Save className="w-3 h-3" />
+              Simpan
+            </button>
+          </div>
         </div>
       </div>
 
       {/* ==================== SIMULASI PROGRAM PROMO ==================== */}
       <div className="space-y-4">
-          {/* Unified Action Bar: Left = Posting/Import/Export/Hapus ALL · Far Right = History Sales, Periode (Bulan-Tahun), Refresh, Simpan */}
-          <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={handlePostingPromo}
-                disabled={isSyncing || periodData.programItems.length === 0}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Posting
-              </button>
-
-              {canImport && (
-                <>
-                  <input
-                    ref={progFileRef}
-                    type="file"
-                    accept=".xlsx,.xls,.csv"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleImportProgramExcel(f);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => progFileRef.current?.click()}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Import
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadPromoTemplate}
-                    title="Unduh template Excel untuk import Program Promo"
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" />
-                    Template
-                  </button>
-                </>
-              )}
-
-              {canExport && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void exportWorkbookXLSX(`Simulasi_Program_Promo_${periodKey}.xlsx`, [
-                      {
-                        name: 'Program Promo',
-                        rows: filteredProgItems.map(({ item, derived }, idx) => ({
-                          No: idx + 1,
-                          'Nama Program': derived.namaProgram,
-                          'Est. Kenaikan %': derived.estKenaikanPct,
-                          SKU: item.itemCode,
-                          'Item Name': item.itemName,
-                          'Tipe Promo': item.tipePromo,
-                          'Buy Qty': item.buyQty,
-                          'Get Qty': item.getQty,
-                          'Free Item': item.freeItemCode,
-                          'Min Qty': item.minQty,
-                          'Pot/Unit': item.potPerUnit,
-                          HPP: item.hpp,
-                          Price: item.price,
-                          Diskon: item.diskonRp,
-                          'Fix Price': derived.fixPrice,
-                          'GM% Normal': Number(derived.gmNormalPct.toFixed(2)),
-                          'GM% Promo': Number(derived.gmPromoUnitPct.toFixed(2)),
-                          'History Qty Same Str.': derived.historySameQty,
-                          'History Qty New Str.': derived.historyNewQty,
-                          'History Qty Total': derived.historyQty,
-                          'Target Qty Same Str.': derived.targetSameQty,
-                          'Target Qty New Str.': derived.targetNewQty,
-                          'Target Qty Total': derived.targetQty,
-                          'Growth Qty %': Number(derived.qtyGrowthPct.toFixed(2)),
-                          'History NS Same Str.': Math.round(derived.historySameNs),
-                          'History NS New Str.': Math.round(derived.historyNewNs),
-                          'History NS Total': Math.round(derived.historyNs),
-                          'Target NS Same Str.': Math.round(derived.targetSameNs),
-                          'Target NS New Str.': Math.round(derived.targetNewNs),
-                          'Target NS Total': Math.round(derived.targetNs),
-                          'Growth NS %': Number(derived.nsGrowthPct.toFixed(2)),
-                          'Promo Cost': Math.round(derived.promoCost),
-                          'Target GP': Math.round(derived.targetGp),
-                          'GM% Program': Number(derived.gmProgramPct.toFixed(2)),
-                        })),
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Export
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => {
-                  updatePeriodData((prev) => ({
-                    ...prev,
-                    programs: [],
-                    programItems: [],
-                    status: 'DRAFT',
-                  }));
-                  pushToast('Semua program promo dikosongkan.', 'info');
-                }}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Hapus ALL
-              </button>
-            </div>
-
-            {/* Far Right Controls: History Sales + Ambil History, Periode (Bulan-Tahun 1 kolom), Refresh, Simpan */}
-            <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-              <SingleCalendarRangePicker
-                startDate={periodData.historyStartISO}
-                endDate={periodData.historyEndISO}
-                onChangeRange={(s, e) =>
-                  updatePeriodData((prev) => ({ ...prev, historyStartISO: s, historyEndISO: e }))
-                }
-                buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[#5C4E0E] dark:text-slate-100 font-mono-num text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              />
-              <button
-                type="button"
-                onClick={handleAmbilHistory}
-                title="Ambil History Sales rata-rata per bulan dari rentang tanggal yang dipilih"
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-700 dark:hover:bg-slate-600 text-[#5C4E0E] dark:text-white text-[11px] font-semibold transition-colors whitespace-nowrap"
-              >
-                <Sparkles className="w-3 h-3" />
-                History Sales
-              </button>
-
-              {(() => {
-                const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
-                return (
-                  <SingleCalendarRangePicker
-                    startDate={startDate}
-                    endDate={endDate}
-                    displayLabel={formatPeriodLabel(periodKey)}
-                    onChangeRange={(_, endISO) => {
-                      const { year, month } = extractYearMonthFromISO(endISO);
-                      setSelectedYear(year);
-                      setSelectedMonth(month);
-                    }}
-                    buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  />
-                );
-              })()}
-
-              <TableRefreshButton size="xs" />
-
-              <button
-                type="button"
-                onClick={handleSavePeriod}
-                disabled={isSyncing}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-[11px] font-semibold transition-colors disabled:opacity-50 whitespace-nowrap"
-              >
-                <Save className="w-3 h-3" />
-                Simpan
-              </button>
-            </div>
-          </div>
 
           {/* 5 KPI Cards */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -1219,18 +1224,12 @@ export const SimulasiPromoView: React.FC = () => {
 
           {/* Table Detail Program & Product */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
-            {/* Table Toolbar */}
+            {/* Table Toolbar: Left = Judul + Filter Program · Right = Search + Posting/Import/Template/Export/Hapus ALL */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowAddProgramModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-[#5C4E0E] dark:text-white text-xs font-semibold"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  + Program
-                </button>
-
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+                  Kertas Kerja Promosi (KKP)
+                </h2>
                 <ExcelColumnFilter
                   variant="pill"
                   label={`Program (${periodData.programs.length})`}
@@ -1245,37 +1244,135 @@ export const SimulasiPromoView: React.FC = () => {
                     setProgPage(1);
                   }}
                 />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={progSearch}
+                    onChange={(e) => {
+                      setProgSearch(e.target.value);
+                      setProgPage(1);
+                    }}
+                    placeholder="Cari program / item..."
+                    className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 w-48 sm:w-52"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handlePostingPromo}
+                  disabled={isSyncing || periodData.programItems.length === 0}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Posting
+                </button>
+
+                {canImport && (
+                  <>
+                    <input
+                      ref={progFileRef}
+                      type="file"
+                      accept=".xlsx,.xls,.csv"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleImportProgramExcel(f);
+                        e.target.value = '';
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => progFileRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 cursor-pointer"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      Import
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadPromoTemplate}
+                      title="Unduh template Excel untuk import Program Promo"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700 text-xs font-semibold text-[#5C4E0E] dark:text-slate-200 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5" />
+                      Template
+                    </button>
+                  </>
+                )}
+
+                {canExport && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void exportWorkbookXLSX(`Simulasi_Program_Promo_${periodKey}.xlsx`, [
+                        {
+                          name: 'Program Promo',
+                          rows: filteredProgItems.map(({ item, derived }, idx) => ({
+                            No: idx + 1,
+                            'Nama Program': derived.namaProgram,
+                            'Est. Kenaikan %': derived.estKenaikanPct,
+                            SKU: item.itemCode,
+                            'Item Name': item.itemName,
+                            'Tipe Promo': item.tipePromo,
+                            'Buy Qty': item.buyQty,
+                            'Get Qty': item.getQty,
+                            'Free Item': item.freeItemCode,
+                            'Min Qty': item.minQty,
+                            'Pot/Unit': item.potPerUnit,
+                            HPP: item.hpp,
+                            Price: item.price,
+                            Diskon: item.diskonRp,
+                            'Fix Price': derived.fixPrice,
+                            'GM% Normal': Number(derived.gmNormalPct.toFixed(2)),
+                            'GM% Promo': Number(derived.gmPromoUnitPct.toFixed(2)),
+                            'History Qty Same Str.': derived.historySameQty,
+                            'History Qty New Str.': derived.historyNewQty,
+                            'History Qty Total': derived.historyQty,
+                            'Target Qty Same Str.': derived.targetSameQty,
+                            'Target Qty New Str.': derived.targetNewQty,
+                            'Target Qty Total': derived.targetQty,
+                            'Growth Qty %': Number(derived.qtyGrowthPct.toFixed(2)),
+                            'History NS Same Str.': Math.round(derived.historySameNs),
+                            'History NS New Str.': Math.round(derived.historyNewNs),
+                            'History NS Total': Math.round(derived.historyNs),
+                            'Target NS Same Str.': Math.round(derived.targetSameNs),
+                            'Target NS New Str.': Math.round(derived.targetNewNs),
+                            'Target NS Total': Math.round(derived.targetNs),
+                            'Growth NS %': Number(derived.nsGrowthPct.toFixed(2)),
+                            'Promo Cost': Math.round(derived.promoCost),
+                            'Target GP': Math.round(derived.targetGp),
+                            'GM% Program': Number(derived.gmProgramPct.toFixed(2)),
+                          })),
+                        },
+                      ])
+                    }
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export
+                  </button>
+                )}
 
                 <button
                   type="button"
                   onClick={() => {
-                    setAddProgTargetId(
-                      selectedProgramIds.length === 1
-                        ? selectedProgramIds[0]
-                        : periodData.programs[0]?.id ?? ''
-                    );
-                    setAddProgItemCode(products[0]?.itemCode ?? '');
-                    setShowAddProgItemModal(true);
+                    updatePeriodData((prev) => ({
+                      ...prev,
+                      programs: [],
+                      programItems: [],
+                      status: 'DRAFT',
+                    }));
+                    pushToast('Semua program promo dikosongkan.', 'info');
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-900/60 bg-rose-50/70 hover:bg-rose-100 dark:bg-rose-950/30 text-rose-700 dark:text-rose-300 text-xs font-medium cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  + Item
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Hapus ALL
                 </button>
-              </div>
-
-              <div className="relative">
-                <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={progSearch}
-                  onChange={(e) => {
-                    setProgSearch(e.target.value);
-                    setProgPage(1);
-                  }}
-                  placeholder="Cari program / item..."
-                  className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs text-[#5C4E0E] dark:text-slate-100 w-52"
-                />
               </div>
             </div>
 
@@ -1287,27 +1384,71 @@ export const SimulasiPromoView: React.FC = () => {
                   <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
                     <th
                       rowSpan={3}
-                      className="sticky top-0 left-0 z-30 w-[40px] min-w-[40px] max-w-[40px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-center"
+                      style={{
+                        width: colWidths.no,
+                        minWidth: colWidths.no,
+                        maxWidth: colWidths.no,
+                        left: 0,
+                      }}
+                      className="sticky top-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-center select-none"
                     >
-                      No
+                      <span>No</span>
+                      <div
+                        onMouseDown={(e) => startResizeCol('no', e)}
+                        title="Geser untuk mengatur lebar kolom"
+                        className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-amber-500/60"
+                      />
                     </th>
                     <th
                       rowSpan={3}
-                      className="sticky top-0 left-[40px] z-30 w-[150px] min-w-[150px] max-w-[150px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
+                      style={{
+                        width: colWidths.program,
+                        minWidth: colWidths.program,
+                        maxWidth: colWidths.program,
+                        left: leftProgram,
+                      }}
+                      className="sticky top-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left select-none"
                     >
-                      Nama Program
+                      <span>Nama Program</span>
+                      <div
+                        onMouseDown={(e) => startResizeCol('program', e)}
+                        title="Geser untuk mengatur lebar kolom"
+                        className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-amber-500/60"
+                      />
                     </th>
                     <th
                       rowSpan={3}
-                      className="sticky top-0 left-[190px] z-30 w-[90px] min-w-[90px] max-w-[90px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
+                      style={{
+                        width: colWidths.sku,
+                        minWidth: colWidths.sku,
+                        maxWidth: colWidths.sku,
+                        left: leftSku,
+                      }}
+                      className="sticky top-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left select-none"
                     >
-                      SKU
+                      <span>SKU</span>
+                      <div
+                        onMouseDown={(e) => startResizeCol('sku', e)}
+                        title="Geser untuk mengatur lebar kolom"
+                        className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-amber-500/60"
+                      />
                     </th>
                     <th
                       rowSpan={3}
-                      className="sticky top-0 left-[280px] z-30 w-[180px] min-w-[180px] max-w-[180px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
+                      style={{
+                        width: colWidths.itemName,
+                        minWidth: colWidths.itemName,
+                        maxWidth: colWidths.itemName,
+                        left: leftItemName,
+                      }}
+                      className="sticky top-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)] select-none"
                     >
-                      Item Name
+                      <span>Item Name</span>
+                      <div
+                        onMouseDown={(e) => startResizeCol('itemName', e)}
+                        title="Geser untuk mengatur lebar kolom"
+                        className="absolute top-0 right-0 w-1.5 h-full cursor-col-resize hover:bg-amber-500/60"
+                      />
                     </th>
                     <th
                       colSpan={6}
@@ -1474,17 +1615,7 @@ export const SimulasiPromoView: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {pagedProgItems.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={36}
-                        className="py-10 text-center text-[#7A6A22] dark:text-slate-400"
-                      >
-                        Belum ada item program. Klik <strong>+ Program</strong> dan <strong>+ Item</strong> atau <strong>Import</strong> untuk menambahkan.
-                      </td>
-                    </tr>
-                  ) : (
-                    pagedProgItems.map(({ item, derived }, idx) => {
+                  {pagedProgItems.map(({ item, derived }, idx) => {
                       const rowNum = (progPage - 1) * progPageSize + idx + 1;
                       const updateItem = (patch: Partial<SimulasiProgramItem>) => {
                         updatePeriodData((prev) => ({
@@ -1494,28 +1625,126 @@ export const SimulasiPromoView: React.FC = () => {
                           ),
                         }));
                       };
+                      const currentProd = productByCode.get(item.itemCode.trim().toLowerCase());
                       return (
                         <tr
                           key={item.id}
                           className="group hover:bg-[#FDF9EC] dark:hover:bg-slate-800/60"
                         >
-                          <td className="sticky left-0 z-10 w-[40px] min-w-[40px] max-w-[40px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-center font-mono-num">
+                          <td
+                            style={{
+                              width: colWidths.no,
+                              minWidth: colWidths.no,
+                              maxWidth: colWidths.no,
+                              left: 0,
+                            }}
+                            className="sticky z-10 bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-center font-mono-num"
+                          >
                             {rowNum}
                           </td>
                           <td
                             title={derived.namaProgram}
-                            className="sticky left-[40px] z-10 w-[150px] min-w-[150px] max-w-[150px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-semibold text-[#5C4E0E] dark:text-white truncate"
+                            style={{
+                              width: colWidths.program,
+                              minWidth: colWidths.program,
+                              maxWidth: colWidths.program,
+                              left: leftProgram,
+                            }}
+                            className="sticky z-10 bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1.5 py-1"
                           >
-                            {derived.namaProgram}
+                            <input
+                              type="text"
+                              list="kkp-program-datalist"
+                              defaultValue={derived.namaProgram}
+                              key={`${item.id}-${derived.namaProgram}`}
+                              onBlur={(e) => {
+                                const val = e.target.value.trim();
+                                if (val && val !== derived.namaProgram) {
+                                  handleAssignItemProgramByName(item.id, val);
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  (e.currentTarget as HTMLInputElement).blur();
+                                }
+                              }}
+                              className="w-full bg-transparent hover:bg-[#FDF9EC] focus:bg-[#FDF9EC] dark:hover:bg-slate-800 dark:focus:bg-slate-800 border border-transparent focus:border-[#7A6A22] dark:focus:border-[#F9A602] rounded px-1.5 py-0.5 text-[11px] font-semibold text-[#5C4E0E] dark:text-white outline-none truncate"
+                            />
                           </td>
-                          <td className="sticky left-[190px] z-10 w-[90px] min-w-[90px] max-w-[90px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 font-mono-num">
-                            {item.itemCode}
+                          <td
+                            style={{
+                              width: colWidths.sku,
+                              minWidth: colWidths.sku,
+                              maxWidth: colWidths.sku,
+                              left: leftSku,
+                            }}
+                            className="sticky z-10 bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 font-mono-num"
+                          >
+                            <FreeItemProductPicker
+                              value={item.itemCode}
+                              products={products}
+                              selectedProduct={currentProd}
+                              allowClear={false}
+                              displayLabel={item.itemCode}
+                              buttonClassName="flex items-center justify-between gap-1 w-full px-1.5 py-0.5 rounded border border-transparent hover:border-[#C9BE98] dark:hover:border-slate-700 bg-transparent text-left text-[11px] font-mono-num text-[#5C4E0E] dark:text-slate-100 cursor-pointer"
+                              onSelect={(nextCode) => {
+                                const prod = productByCode.get(nextCode.trim().toLowerCase());
+                                if (!prod) return;
+                                const stockMat = buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots);
+                                const liveHist = lookupLiveHistory(prod.itemCode);
+                                updateItem({
+                                  itemCode: prod.itemCode,
+                                  itemName: prod.name,
+                                  hpp: prod.costPrice,
+                                  price: prod.sellPrice,
+                                  stockToko: sumStoreMatrix(stockMat) - stockMat.DC,
+                                  stockDc: stockMat.DC,
+                                  historyQty: liveHist?.totalQty ?? 0,
+                                  historySameQty: liveHist?.sameQty ?? 0,
+                                  historyNewQty: liveHist?.newQty ?? 0,
+                                  historySameNs: liveHist?.sameNs ?? 0,
+                                  historyNewNs: liveHist?.newNs ?? 0,
+                                });
+                              }}
+                            />
                           </td>
                           <td
                             title={item.itemName}
-                            className="sticky left-[280px] z-10 w-[180px] min-w-[180px] max-w-[180px] bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                            style={{
+                              width: colWidths.itemName,
+                              minWidth: colWidths.itemName,
+                              maxWidth: colWidths.itemName,
+                              left: leftItemName,
+                            }}
+                            className="sticky z-10 bg-white group-hover:bg-[#FDF9EC] dark:bg-slate-900 dark:group-hover:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 truncate shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
                           >
-                            {item.itemName}
+                            <FreeItemProductPicker
+                              value={item.itemCode}
+                              products={products}
+                              selectedProduct={currentProd}
+                              allowClear={false}
+                              displayLabel={item.itemName}
+                              buttonClassName="flex items-center justify-between gap-1 w-full px-1.5 py-0.5 rounded border border-transparent hover:border-[#C9BE98] dark:hover:border-slate-700 bg-transparent text-left text-[11px] text-[#5C4E0E] dark:text-slate-100 cursor-pointer"
+                              onSelect={(nextCode) => {
+                                const prod = productByCode.get(nextCode.trim().toLowerCase());
+                                if (!prod) return;
+                                const stockMat = buildStoreStockMatrixForProduct(prod, branches, dailyStockSnapshots);
+                                const liveHist = lookupLiveHistory(prod.itemCode);
+                                updateItem({
+                                  itemCode: prod.itemCode,
+                                  itemName: prod.name,
+                                  hpp: prod.costPrice,
+                                  price: prod.sellPrice,
+                                  stockToko: sumStoreMatrix(stockMat) - stockMat.DC,
+                                  stockDc: stockMat.DC,
+                                  historyQty: liveHist?.totalQty ?? 0,
+                                  historySameQty: liveHist?.sameQty ?? 0,
+                                  historyNewQty: liveHist?.newQty ?? 0,
+                                  historySameNs: liveHist?.sameNs ?? 0,
+                                  historyNewNs: liveHist?.newNs ?? 0,
+                                });
+                              }}
+                            />
                           </td>
 
                           {/* MEKANISME PROMO */}
@@ -1768,10 +1997,88 @@ export const SimulasiPromoView: React.FC = () => {
                           </td>
                         </tr>
                       );
-                    })
-                  )}
+                    })}
+
+                  {/* Baris Input Otomatis Langsung di Tabel KKP (Program & Pemilihan Item) */}
+                  <tr className="bg-[#FAF5E4]/65 dark:bg-slate-800/45">
+                    <td
+                      style={{
+                        width: colWidths.no,
+                        minWidth: colWidths.no,
+                        maxWidth: colWidths.no,
+                        left: 0,
+                      }}
+                      className="sticky z-10 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-center font-bold text-[#7A6A22] dark:text-[#F59E0B]"
+                    >
+                      +
+                    </td>
+                    <td
+                      style={{
+                        width: colWidths.program,
+                        minWidth: colWidths.program,
+                        maxWidth: colWidths.program,
+                        left: leftProgram,
+                      }}
+                      className="sticky z-10 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-1.5 py-1"
+                    >
+                      <input
+                        type="text"
+                        list="kkp-program-datalist"
+                        value={draftProgramName}
+                        onChange={(e) => setDraftProgramName(e.target.value)}
+                        placeholder={
+                          periodData.programs[periodData.programs.length - 1]?.namaProgram ??
+                          'Ketik nama program...'
+                        }
+                        className="w-full bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 rounded px-2 py-1 text-[11px] font-semibold text-[#5C4E0E] dark:text-white focus:outline-none focus:border-[#7A6A22] dark:focus:border-[#F9A602]"
+                      />
+                    </td>
+                    <td
+                      colSpan={2}
+                      style={{
+                        width: colWidths.sku + colWidths.itemName,
+                        minWidth: colWidths.sku + colWidths.itemName,
+                        maxWidth: colWidths.sku + colWidths.itemName,
+                        left: leftSku,
+                      }}
+                      className="sticky z-10 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-1.5 py-1 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
+                    >
+                      <FreeItemProductPicker
+                        value=""
+                        products={products}
+                        allowClear={false}
+                        placeholder="Cari & pilih SKU / Nama Item..."
+                        buttonClassName="flex items-center justify-between gap-1.5 w-full px-2 py-1 rounded border border-[#C9BE98] dark:border-amber-600/60 bg-white dark:bg-slate-900 text-left text-[11px] font-semibold text-[#7A6A22] dark:text-amber-300 hover:border-[#7A6A22] dark:hover:border-[#F9A602] cursor-pointer"
+                        onSelect={handleInlineAddProgramItem}
+                      />
+                    </td>
+                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-1.5 py-1">
+                      <select
+                        value={draftTipePromo}
+                        onChange={(e) => setDraftTipePromo(e.target.value as TipePromo)}
+                        className="bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-1 text-[11px] max-w-[165px]"
+                      >
+                        {TIPE_PROMO_OPTIONS.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td
+                      colSpan={31}
+                      className="border-b border-[#E8E2CC] dark:border-slate-700 px-3 py-1.5 text-[11px] text-[#7A6A22] dark:text-slate-400 italic"
+                    >
+                      Ketik / pilih Nama Program, lalu pilih SKU / Item langsung di kolom tabel untuk menambahkan baris otomatis.
+                    </td>
+                  </tr>
                 </tbody>
               </table>
+              <datalist id="kkp-program-datalist">
+                {periodData.programs.map((p) => (
+                  <option key={p.id} value={p.namaProgram} />
+                ))}
+              </datalist>
             </div>
 
             <ModuleTablePagination
@@ -1784,150 +2091,6 @@ export const SimulasiPromoView: React.FC = () => {
             />
           </div>
       </div>
-
-      {/* Modal: + Program */}
-      {showAddProgramModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAddProgramSubmit}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-md p-5 space-y-4 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
-                Buat Program Promo Baru
-              </h3>
-              <button type="button" onClick={() => setShowAddProgramModal(false)}>
-                <X className="w-4 h-4 text-[#7A6A22]" />
-              </button>
-            </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                  Nama Program
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newProgName}
-                  onChange={(e) => setNewProgName(e.target.value)}
-                  placeholder="Contoh: Promo Akhir Bulan Member"
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                />
-              </div>
-              <div>
-                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                  Est. Kenaikan (%)
-                </label>
-                <input
-                  type="number"
-                  value={newProgIncreasePct}
-                  onChange={(e) => setNewProgIncreasePct(Number(e.target.value))}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num"
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAddProgramModal(false)}
-                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-xs font-medium"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] text-white text-xs font-semibold"
-              >
-                Simpan Program
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Modal: + Item ke Program */}
-      {showAddProgItemModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAddProgItemSubmit}
-            className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 w-full max-w-md p-5 space-y-4 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-base text-[#5C4E0E] dark:text-white">
-                Tambah Item ke Program Promo
-              </h3>
-              <button type="button" onClick={() => setShowAddProgItemModal(false)}>
-                <X className="w-4 h-4 text-[#7A6A22]" />
-              </button>
-            </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                  Program Tujuan
-                </label>
-                <select
-                  value={addProgTargetId}
-                  onChange={(e) => setAddProgTargetId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                >
-                  {periodData.programs.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.namaProgram} (+{p.estKenaikanPct}%)
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                  Produk
-                </label>
-                <select
-                  value={addProgItemCode}
-                  onChange={(e) => setAddProgItemCode(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                >
-                  {products.map((p) => (
-                    <option key={p.id} value={p.itemCode}>
-                      {p.itemCode} — {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block font-semibold text-[#5C4E0E] dark:text-slate-200 mb-1">
-                  Tipe Promo
-                </label>
-                <select
-                  value={addProgTipe}
-                  onChange={(e) => setAddProgTipe(e.target.value as TipePromo)}
-                  className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800"
-                >
-                  {TIPE_PROMO_OPTIONS.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAddProgItemModal(false)}
-                className="px-4 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 text-xs font-medium"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] text-white text-xs font-semibold"
-              >
-                Tambahkan Item
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 };
