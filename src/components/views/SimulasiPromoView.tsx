@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Plus,
   Save,
   Search,
   Sparkles,
@@ -466,7 +467,8 @@ export const SimulasiPromoView: React.FC = () => {
   const [progPageSize, setProgPageSize] = useState(25);
   const progFileRef = useRef<HTMLInputElement | null>(null);
 
-  // Inline Draft Row State (otomatis tambah Program & Item langsung di tabel KKP)
+  // Inline Draft Row State (footer + Tambah Kolom)
+  const [showAddFooterRow, setShowAddFooterRow] = useState(false);
   const [draftProgramName, setDraftProgramName] = useState('');
   const [draftTipePromo, setDraftTipePromo] = useState<TipePromo>('Diskon Langsung');
 
@@ -2001,79 +2003,6 @@ export const SimulasiPromoView: React.FC = () => {
                       );
                     })}
 
-                  {/* Baris Input Otomatis Langsung di Tabel KKP (Program & Pemilihan Item) */}
-                  <tr className="bg-[#FAF5E4]/65 dark:bg-slate-800/45">
-                    <td
-                      style={{
-                        width: colWidths.no,
-                        minWidth: colWidths.no,
-                        maxWidth: colWidths.no,
-                        left: 0,
-                      }}
-                      className="sticky z-10 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-2 py-1.5 text-center font-bold text-[#7A6A22] dark:text-[#F59E0B]"
-                    >
-                      +
-                    </td>
-                    <td
-                      style={{
-                        width: colWidths.program,
-                        minWidth: colWidths.program,
-                        maxWidth: colWidths.program,
-                        left: leftProgram,
-                      }}
-                      className="sticky z-10 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-1.5 py-1"
-                    >
-                      <input
-                        type="text"
-                        list="kkp-program-datalist"
-                        value={draftProgramName}
-                        onChange={(e) => setDraftProgramName(e.target.value)}
-                        placeholder={
-                          periodData.programs[periodData.programs.length - 1]?.namaProgram ??
-                          'Ketik nama program...'
-                        }
-                        className="w-full bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 rounded px-2 py-1 text-[11px] font-semibold text-[#5C4E0E] dark:text-white focus:outline-none focus:border-[#7A6A22] dark:focus:border-[#F9A602]"
-                      />
-                    </td>
-                    <td
-                      colSpan={2}
-                      style={{
-                        width: colWidths.sku + colWidths.itemName,
-                        minWidth: colWidths.sku + colWidths.itemName,
-                        maxWidth: colWidths.sku + colWidths.itemName,
-                        left: leftSku,
-                      }}
-                      className="sticky z-10 bg-[#FAF5E4] dark:bg-slate-800 border-b border-r border-[#E8E2CC] dark:border-slate-700 px-1.5 py-1 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]"
-                    >
-                      <FreeItemProductPicker
-                        value=""
-                        products={products}
-                        allowClear={false}
-                        placeholder="Cari & pilih SKU / Nama Item..."
-                        buttonClassName="flex items-center justify-between gap-1.5 w-full px-2 py-1 rounded border border-[#C9BE98] dark:border-amber-600/60 bg-white dark:bg-slate-900 text-left text-[11px] font-semibold text-[#7A6A22] dark:text-amber-300 hover:border-[#7A6A22] dark:hover:border-[#F9A602] cursor-pointer"
-                        onSelect={handleInlineAddProgramItem}
-                      />
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-700 px-1.5 py-1">
-                      <select
-                        value={draftTipePromo}
-                        onChange={(e) => setDraftTipePromo(e.target.value as TipePromo)}
-                        className="bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-1 text-[11px] max-w-[165px]"
-                      >
-                        {TIPE_PROMO_OPTIONS.map((t) => (
-                          <option key={t} value={t}>
-                            {t}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td
-                      colSpan={31}
-                      className="border-b border-[#E8E2CC] dark:border-slate-700 px-3 py-1.5 text-[11px] text-[#7A6A22] dark:text-slate-400 italic"
-                    >
-                      Ketik / pilih Nama Program, lalu pilih SKU / Item langsung di kolom tabel untuk menambahkan baris otomatis.
-                    </td>
-                  </tr>
                 </tbody>
               </table>
               <datalist id="kkp-program-datalist">
@@ -2081,6 +2010,63 @@ export const SimulasiPromoView: React.FC = () => {
                   <option key={p.id} value={p.namaProgram} />
                 ))}
               </datalist>
+            </div>
+
+            {/* Footer Action: + Tambah Kolom di atas Pagination */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowAddFooterRow((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#7A6A22] dark:border-[#F9A602] bg-[#FAF5E4] hover:bg-[#EFE6C9] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-[#F9A602] text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Tambah Kolom
+              </button>
+
+              {showAddFooterRow && (
+                <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[280px] bg-[#FAF5E4]/80 dark:bg-slate-800/70 border border-[#E8E2CC] dark:border-slate-700 rounded-xl px-2.5 py-1.5">
+                  <input
+                    type="text"
+                    list="kkp-program-datalist"
+                    value={draftProgramName}
+                    onChange={(e) => setDraftProgramName(e.target.value)}
+                    placeholder={
+                      periodData.programs[periodData.programs.length - 1]?.namaProgram ??
+                      'Ketik nama program...'
+                    }
+                    className="w-44 sm:w-52 bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 rounded-lg px-2.5 py-1 text-xs font-semibold text-[#5C4E0E] dark:text-white focus:outline-none focus:border-[#7A6A22] dark:focus:border-[#F9A602]"
+                  />
+                  <div className="w-60 sm:w-72">
+                    <FreeItemProductPicker
+                      value=""
+                      products={products}
+                      allowClear={false}
+                      placeholder="Cari & pilih SKU / Nama Item..."
+                      buttonClassName="flex items-center justify-between gap-1.5 w-full px-2.5 py-1 rounded-lg border border-[#C9BE98] dark:border-amber-600/60 bg-white dark:bg-slate-900 text-left text-xs font-semibold text-[#7A6A22] dark:text-amber-300 hover:border-[#7A6A22] dark:hover:border-[#F9A602] cursor-pointer"
+                      onSelect={handleInlineAddProgramItem}
+                    />
+                  </div>
+                  <select
+                    value={draftTipePromo}
+                    onChange={(e) => setDraftTipePromo(e.target.value as TipePromo)}
+                    className="bg-white dark:bg-slate-900 border border-[#E8E2CC] dark:border-slate-700 rounded-lg px-2 py-1 text-xs text-[#5C4E0E] dark:text-slate-100"
+                  >
+                    {TIPE_PROMO_OPTIONS.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddFooterRow(false)}
+                    title="Tutup"
+                    className="ml-auto p-1 rounded-md text-[#7A6A22] hover:bg-[#EFE6C9] dark:text-slate-400 dark:hover:bg-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
 
             <ModuleTablePagination

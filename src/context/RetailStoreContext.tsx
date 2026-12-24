@@ -4360,10 +4360,59 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
   // Bulk Import Handlers
   const importMasterProducts = (incoming: Product[], mode: 'merge' | 'replace' = 'merge') => {
     markIdbDirty('products', 'dailyPerfRecords');
+    const existingByExact = new Map<string, Product>();
+    const existingByLoose = new Map<string, Product>();
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+      const k1 = normalizeItemCodeExact(p.sku || p.itemCode);
+      const k2 = normalizeItemCodeExact(p.itemCode);
+      const l1 = normalizeItemCodeLoose(p.sku || p.itemCode);
+      const l2 = normalizeItemCodeLoose(p.itemCode);
+      if (k1) existingByExact.set(k1, p);
+      if (k2 && !existingByExact.has(k2)) existingByExact.set(k2, p);
+      if (l1 && !existingByLoose.has(l1)) existingByLoose.set(l1, p);
+      if (l2 && !existingByLoose.has(l2)) existingByLoose.set(l2, p);
+    }
+
+    const findExistingProduct = (p: Product): Product | undefined => {
+      const k1 = normalizeItemCodeExact(p.sku || p.itemCode);
+      const k2 = normalizeItemCodeExact(p.itemCode);
+      const l1 = normalizeItemCodeLoose(p.sku || p.itemCode);
+      const l2 = normalizeItemCodeLoose(p.itemCode);
+      return (
+        (k1 ? existingByExact.get(k1) : undefined) ??
+        (k2 ? existingByExact.get(k2) : undefined) ??
+        (l1 ? existingByLoose.get(l1) : undefined) ??
+        (l2 ? existingByLoose.get(l2) : undefined)
+      );
+    };
+
+    const mergeWithCrossMenuFields = (p: Product, existing?: Product): Product => {
+      if (!existing) return p;
+      const mergedDailyCost =
+        p.dailyCostByDate || existing.dailyCostByDate
+          ? { ...(existing.dailyCostByDate ?? {}), ...(p.dailyCostByDate ?? {}) }
+          : undefined;
+      const mergedDailySell =
+        p.dailySellPriceByDate || existing.dailySellPriceByDate
+          ? { ...(existing.dailySellPriceByDate ?? {}), ...(p.dailySellPriceByDate ?? {}) }
+          : undefined;
+      const mergedStock = { ...(existing.stockByBranch ?? {}), ...(p.stockByBranch ?? {}) };
+      return {
+        ...p,
+        costPrice: p.costPrice > 0 ? p.costPrice : existing.costPrice,
+        sellPrice: p.sellPrice > 0 ? p.sellPrice : existing.sellPrice,
+        tag: p.tag && p.tag.trim() ? p.tag : existing.tag ?? '',
+        stockByBranch: mergedStock,
+        ...(mergedDailyCost ? { dailyCostByDate: mergedDailyCost } : {}),
+        ...(mergedDailySell ? { dailySellPriceByDate: mergedDailySell } : {}),
+      };
+    };
+
     let nextProducts: Product[];
     const changedProducts: Product[] = [];
     if (mode === 'replace') {
-      nextProducts = incoming;
+      nextProducts = incoming.map((p) => mergeWithCrossMenuFields(p, findExistingProduct(p)));
     } else {
       const map = new Map<string, Product>();
       for (let i = 0; i < products.length; i++) {
@@ -4373,22 +4422,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       for (let i = 0; i < incoming.length; i++) {
         const p = incoming[i];
         const codeKey = normalizeItemCodeExact(p.sku || p.itemCode);
-        const existing = map.get(codeKey);
-        const mergedProd: Product = {
-          ...p,
-          tag: p.tag && p.tag.trim() ? p.tag : existing?.tag ?? '',
-          ...(p.dailyCostByDate || existing?.dailyCostByDate
-            ? { dailyCostByDate: { ...(existing?.dailyCostByDate ?? {}), ...(p.dailyCostByDate ?? {}) } }
-            : {}),
-          ...(p.dailySellPriceByDate || existing?.dailySellPriceByDate
-            ? {
-                dailySellPriceByDate: {
-                  ...(existing?.dailySellPriceByDate ?? {}),
-                  ...(p.dailySellPriceByDate ?? {}),
-                },
-              }
-            : {}),
-        };
+        const existing = map.get(codeKey) ?? findExistingProduct(p);
+        const mergedProd = mergeWithCrossMenuFields(p, existing);
         map.set(codeKey, mergedProd);
         changedProducts.push(mergedProd);
       }
@@ -4397,7 +4432,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     latestProductsRef.current = nextProducts;
     persistIdbNow('products', nextProducts);
     if (mode === 'replace') {
-      schedulePgDatasetSync('products', nextProducts, true);
+      productDailyPricesPartialRef.current = false;
+      schedulePgDatasetSync('products', nextProducts, true, true);
     } else {
       schedulePgDatasetDelta('products', nextProducts, changedProducts);
     }
@@ -6469,6 +6505,10 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       markIdbDirty('products');
       const incoming = backupData.products;
       nextProducts = mode === 'replace' ? incoming : mergeProducts(products, incoming);
+      latestProductsRef.current = nextProducts;
+      persistIdbNow('products', nextProducts);
+      productDailyPricesPartialRef.current = false;
+      schedulePgDatasetSync('products', nextProducts, true, true);
       setProducts(nextProducts);
       restoredCounts.products = incoming.length;
       restoredDatasets += 1;
@@ -6498,6 +6538,17 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       nextTx =
         mode === 'replace' ? incoming : mergeTransactions(transactions, incoming);
       latestTransactionsRef.current = nextTx;
+      persistIdbNow('transactions', nextTx);
+      if (mode === 'replace') {
+        transactionsMetaRef.current = {
+          ...transactionsMetaRef.current,
+          isPartial: false,
+          loadedFromDateISO: '',
+        };
+        setIsTransactionsPartial(false);
+        setLoadedTxFromDateISO('');
+      }
+      schedulePgDatasetSync('transactions', nextTx, true, mode === 'replace');
       setTransactions(nextTx);
       txOrPerfUpdated = true;
       restoredCounts.transactions = incoming.length;
