@@ -86,6 +86,7 @@ export const TopBar: React.FC<TopBarProps> = ({
     logoutAppUser,
     settings,
     updateSettings,
+    setDisplayUnit,
     setActiveMenu,
     openModule,
     selectNavNode,
@@ -103,6 +104,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const [launcherSwitcherOpen, setLauncherSwitcherOpen] = useState(false);
   const [switcherExpandedIds, setSwitcherExpandedIds] = useState<Set<string>>(() => new Set());
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [unitMenuOpen, setUnitMenuOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isGlobalRefreshing, setIsGlobalRefreshing] = useState(false);
   const [loaderMode, setLoaderMode] = useState<GlobalLoaderMode>(() => globalLoading.getMode());
@@ -125,6 +127,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const userMenuRef = useRef<HTMLDivElement | null>(null);
   const switcherRef = useRef<HTMLDivElement | null>(null);
   const alertsRef = useRef<HTMLDivElement | null>(null);
+  const unitMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const syncFullscreen = () => {
@@ -136,7 +139,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!userMenuOpen && !launcherSwitcherOpen && !alertsOpen) return;
+    if (!userMenuOpen && !launcherSwitcherOpen && !alertsOpen && !unitMenuOpen) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as Node;
       if (userMenuRef.current && !userMenuRef.current.contains(target)) {
@@ -148,12 +151,16 @@ export const TopBar: React.FC<TopBarProps> = ({
       if (alertsRef.current && !alertsRef.current.contains(target)) {
         setAlertsOpen(false);
       }
+      if (unitMenuRef.current && !unitMenuRef.current.contains(target)) {
+        setUnitMenuOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setUserMenuOpen(false);
         setLauncherSwitcherOpen(false);
         setAlertsOpen(false);
+        setUnitMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -485,6 +492,58 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Right Zone */}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+          {/* Global Display Unit Switcher (Rupiah / Jutaan / Milyaran) */}
+          <div ref={unitMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setUnitMenuOpen((v) => !v)}
+              title="Pilihan Satuan Tampilan Angka Global"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                unitMenuOpen
+                  ? 'border-[#F9A602] bg-[#FAF6EF] dark:bg-slate-800 text-[#5C4E0E] dark:text-white'
+                  : 'border-[#C9C09D] dark:border-slate-700 bg-[#FAF6EF] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 hover:bg-[#EAE3CB] dark:hover:bg-slate-700'
+              }`}
+            >
+              <span className="text-[#7A6A22] dark:text-slate-400 font-medium">Satuan:</span>
+              <span className="text-[#7A6A22] dark:text-[#FACC15]">
+                {settings.displayUnit === 'full'
+                  ? 'Rupiah'
+                  : settings.displayUnit === 'million'
+                    ? 'Jutaan'
+                    : 'Milyaran'}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+            </button>
+
+            {unitMenuOpen && (
+              <div className="absolute right-0 mt-2 w-40 rounded-2xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl p-1.5 z-50">
+                {(
+                  [
+                    { id: 'full', label: 'Rupiah' },
+                    { id: 'million', label: 'Jutaan' },
+                    { id: 'billion', label: 'Milyaran' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setDisplayUnit(opt.id);
+                      setUnitMenuOpen(false);
+                    }}
+                    className={`w-full text-left px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      settings.displayUnit === opt.id
+                        ? 'bg-[#FAF5E4] text-[#7A6A22] dark:bg-[#F59E0B]/20 dark:text-amber-300'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Always-Visible Global Refresh Button across ALL menus */}
           <button
             type="button"

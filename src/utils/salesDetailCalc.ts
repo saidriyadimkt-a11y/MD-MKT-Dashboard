@@ -202,6 +202,21 @@ export interface ComputedDetailSalesResult {
   leafRecords: SalesDetailLeafRecord[];
 }
 
+const DIVISION_LABELS = new Set([
+  'FOOD',
+  'NON FOOD',
+  'NON-FOOD',
+  'NONFOOD',
+  'FRESH FOOD',
+  'FRESHFOOD',
+]);
+
+function isDivisionLabel(value?: string): boolean {
+  if (!value) return false;
+  const norm = value.trim().toUpperCase().replace(/\s+/g, ' ');
+  return DIVISION_LABELS.has(norm);
+}
+
 function resolveDetailItemLabel(
   node: { name?: string; itemCode?: string; sku?: string }
 ): string {
@@ -335,6 +350,7 @@ export function computeDetailSalesData(
     { dept: string; subdept: string; category: string; subcategory: string; item: string }
   >();
   products.forEach((p) => {
+    if (isDivisionLabel(p.dept)) return;
     const key = `${p.dept}::${p.subdept}::${p.category}::${p.subcategory}`;
     if (!hierarchyUniverse.has(key)) {
       hierarchyUniverse.set(key, {
@@ -630,6 +646,7 @@ export function computeDetailSalesData(
 
   if (groupBy !== 'item') {
     products.forEach((p) => {
+      if (isDivisionLabel(p.dept)) return;
       const gKey = resolveGroupKey(p, groupBy);
       if (!rawAggMap.has(gKey)) {
         rawAggMap.set(gKey, emptyRawEntry());
@@ -955,7 +972,30 @@ export function computeDetailSalesData(
 
   const filteredEntries = allLabels
     .filter((key) => !activeSet || activeSet.has(key))
-    .map((key) => [key, reconciledMap.get(key)!] as const);
+    .map((key) => [key, reconciledMap.get(key)!] as const)
+    .filter(([key, val]) => {
+      if (groupBy === 'dept' && isDivisionLabel(key)) {
+        const rawQty = rawAggMap.get(key);
+        const hasAnyValue =
+          Math.abs(val.nsLy2) > 1e-6 ||
+          Math.abs(val.nsLy1) > 1e-6 ||
+          Math.abs(val.nsLm) > 1e-6 ||
+          Math.abs(val.nsCm) > 1e-6 ||
+          Math.abs(val.nsTrgt) > 1e-6 ||
+          Math.abs(val.gpLy2) > 1e-6 ||
+          Math.abs(val.gpLy1) > 1e-6 ||
+          Math.abs(val.gpLm) > 1e-6 ||
+          Math.abs(val.gpCm) > 1e-6 ||
+          Math.abs(val.gpTrgt) > 1e-6 ||
+          (rawQty &&
+            (rawQty.qtyLy2 !== 0 ||
+              rawQty.qtyLy1 !== 0 ||
+              rawQty.qtyLm !== 0 ||
+              rawQty.qtyCm !== 0));
+        return Boolean(hasAnyValue);
+      }
+      return true;
+    });
 
   filteredEntries.forEach(([, val]) => {
     totalNsLy2 += val.nsLy2;

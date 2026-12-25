@@ -2598,17 +2598,37 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const skuLooseKey = itemHint?.sku ? toLooseKey(itemHint.sku) : '';
       const skuCompactKey = itemHint?.sku ? toCompactKey(itemHint.sku) : '';
       const nameKey = normalizeProductNameKey(fallbackName);
-      const cleanNameKey = toCleanNameKey(fallbackName);
-
-      const found =
+      let found =
         (key ? productByItemCode.get(key) : undefined) ??
         (skuKey ? productByItemCode.get(skuKey) : undefined) ??
         (looseKey ? productByLooseCode.get(looseKey) : undefined) ??
         (skuLooseKey ? productByLooseCode.get(skuLooseKey) : undefined) ??
         (compactKey ? productByCompactCode.get(compactKey) : undefined) ??
         (skuCompactKey ? productByCompactCode.get(skuCompactKey) : undefined) ??
-        (nameKey ? productByName.get(nameKey) : undefined) ??
-        (cleanNameKey ? productByCleanName.get(cleanNameKey) : undefined);
+        (nameKey ? productByName.get(nameKey) : undefined);
+
+      if (!found && fallbackName) {
+        const cleanNameKey = toCleanNameKey(fallbackName);
+        found = cleanNameKey ? productByCleanName.get(cleanNameKey) : undefined;
+        if (!found) {
+          const nameCodeMatch = String(fallbackName).match(
+            /^\s*\[?([A-Za-z0-9_-]{4,})\]?(?:\s*[-:|]\s*|\s+)(.+)$/
+          );
+          if (nameCodeMatch) {
+            const extractedNameCode = normalizeItemCodeExact(nameCodeMatch[1]);
+            const extractedNameLoose = extractedNameCode ? toLooseKey(extractedNameCode) : '';
+            const extractedNameCompact = extractedNameCode ? toCompactKey(extractedNameCode) : '';
+            const strippedNameKey = normalizeProductNameKey(nameCodeMatch[2]);
+            const strippedCleanNameKey = toCleanNameKey(nameCodeMatch[2]);
+            found =
+              (extractedNameCode ? productByItemCode.get(extractedNameCode) : undefined) ??
+              (extractedNameLoose ? productByLooseCode.get(extractedNameLoose) : undefined) ??
+              (extractedNameCompact ? productByCompactCode.get(extractedNameCompact) : undefined) ??
+              (strippedNameKey ? productByName.get(strippedNameKey) : undefined) ??
+              (strippedCleanNameKey ? productByCleanName.get(strippedCleanNameKey) : undefined);
+          }
+        }
+      }
 
       // Automatically consult Master Tag Product per-item table + Master Product tag + live Master Tag rules
       const masterTagEntry = masterTagItemIndex.lookup(

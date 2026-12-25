@@ -212,6 +212,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     currentUser,
     pushToast,
     dateBounds,
+    settings,
     isTransactionsPartial,
     loadedTxFromDateISO,
     ensureTransactionRangesLoaded,
@@ -236,8 +237,44 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
   }, [dateBounds.endISO]);
 
   const [activeStoreTab, setActiveStoreTab] = useState<TargetStoreTab>('same-store');
-  const [currencyUnit, setCurrencyUnit] = useState<CurrencyDisplayUnit>('rupiah');
-  const [isEditMode, setIsEditMode] = useState(false);
+  const currencyUnit: CurrencyDisplayUnit =
+    settings.displayUnit === 'million'
+      ? 'jutaan'
+      : settings.displayUnit === 'billion'
+        ? 'milyaran'
+        : 'rupiah';
+  const [isEditMode] = useState(false);
+  const [showMasterRoleMenu, setShowMasterRoleMenu] = useState(false);
+  const [showGenerateMenu, setShowGenerateMenu] = useState(false);
+  const [itemScrollTop, setItemScrollTop] = useState(0);
+  const masterRoleRef = useRef<HTMLDivElement>(null);
+  const generateMenuRef = useRef<HTMLDivElement>(null);
+  const itemScrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!showMasterRoleMenu && !showGenerateMenu) return;
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (showMasterRoleMenu && masterRoleRef.current && !masterRoleRef.current.contains(target)) {
+        setShowMasterRoleMenu(false);
+      }
+      if (showGenerateMenu && generateMenuRef.current && !generateMenuRef.current.contains(target)) {
+        setShowGenerateMenu(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowMasterRoleMenu(false);
+        setShowGenerateMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showMasterRoleMenu, showGenerateMenu]);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isPosting, setIsPosting] = useState(false);
 
@@ -278,6 +315,9 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
 
   const defaultStart = shiftDays(REFERENCE_TODAY_ISO, -29);
   const defaultEnd = REFERENCE_TODAY_ISO;
+  const manualHistoryRangeRef = useRef<
+    Record<string, { same?: { start: string; end: string }; new?: { start: string; end: string } }>
+  >({});
 
   const createEmptyPeriodShell = useCallback(
     (pk: string): TargetPlanningPeriodData => {
@@ -466,7 +506,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
   }, [products]);
 
   // Panel 1 Dimension Switcher, Filter & Pagination (max 25–50 rows/page)
-  const [dimensionKey, setDimensionKey] = useState<TargetDimensionKey>('subcategory');
+  const [dimensionKey, setDimensionKey] = useState<TargetDimensionKey>('item');
   const [selectedDimensionFilter, setSelectedDimensionFilter] = useState<string>('all');
   const [dimPage, setDimPage] = useState(1);
   const [dimPageSize, setDimPageSize] = useState(25);
@@ -593,6 +633,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         setSavedTargetPeriods(listSavedTargetPeriods(channel));
         setSavedHargaPeriods(listSavedHargaPeriods());
 
+        const customHist = manualHistoryRangeRef.current[pk];
+
         if (savedTarget) {
           globalLoading.setProgress(taskId, 96);
           const [pkYear, pkMonth] = pk.split('-').map(Number);
@@ -604,16 +646,30 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             pkYear && pkMonth
               ? getMasterTargetNsForScope(pkYear, pkMonth, 'new-store', branches, undefined, channel)
               : 0;
+          const nextSameBase =
+            !savedTarget.sameStore.generatedAtISO && masterSameNs > 0
+              ? { ...savedTarget.sameStore, targetNetSales: masterSameNs }
+              : savedTarget.sameStore;
+          const nextNewBase =
+            !savedTarget.newStore.generatedAtISO && masterNewNs > 0
+              ? { ...savedTarget.newStore, targetNetSales: masterNewNs }
+              : savedTarget.newStore;
           setData({
             ...savedTarget,
-            sameStore:
-              !savedTarget.sameStore.generatedAtISO && masterSameNs > 0
-                ? { ...savedTarget.sameStore, targetNetSales: masterSameNs }
-                : savedTarget.sameStore,
-            newStore:
-              !savedTarget.newStore.generatedAtISO && masterNewNs > 0
-                ? { ...savedTarget.newStore, targetNetSales: masterNewNs }
-                : savedTarget.newStore,
+            sameStore: customHist?.same
+              ? {
+                  ...nextSameBase,
+                  historyStartISO: customHist.same.start,
+                  historyEndISO: customHist.same.end,
+                }
+              : nextSameBase,
+            newStore: customHist?.new
+              ? {
+                  ...nextNewBase,
+                  historyStartISO: customHist.new.start,
+                  historyEndISO: customHist.new.end,
+                }
+              : nextNewBase,
           });
           setPage(1);
           setDimPage(1);
@@ -621,6 +677,11 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
           const dedupedTxs = deduplicateTransactions(transactions);
           const snapIdx = buildLatestSnapshotIndex(dailyStockSnapshots);
           if (seq !== loadSeqRef.current) return;
+
+          const sameHistStart = customHist?.same?.start ?? defaultStart;
+          const sameHistEnd = customHist?.same?.end ?? defaultEnd;
+          const newHistStart = customHist?.new?.start ?? defaultStart;
+          const newHistEnd = customHist?.new?.end ?? defaultEnd;
 
           const sameItems = await buildBaselineHistoryItemsForScopeAsync({
             scope: 'same-store',
@@ -630,8 +691,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             dailyPerfRecords,
             loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
-            historyStartISO: defaultStart,
-            historyEndISO: defaultEnd,
+            historyStartISO: sameHistStart,
+            historyEndISO: sameHistEnd,
             priceData: null,
             preIndexedSnapshots: snapIdx,
             dedupedTransactions: dedupedTxs,
@@ -652,8 +713,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             dailyPerfRecords,
             loadedTxFromDateISO: isTransactionsPartial ? loadedTxFromDateISO : undefined,
             snapshots: dailyStockSnapshots,
-            historyStartISO: defaultStart,
-            historyEndISO: defaultEnd,
+            historyStartISO: newHistStart,
+            historyEndISO: newHistEnd,
             priceData: null,
             preIndexedSnapshots: snapIdx,
             dedupedTransactions: dedupedTxs,
@@ -690,6 +751,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             ...shell,
             sameStore: {
               ...shell.sameStore,
+              historyStartISO: sameHistStart,
+              historyEndISO: sameHistEnd,
               targetNetSales:
                 masterSameNs > 0
                   ? masterSameNs
@@ -698,6 +761,8 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
             },
             newStore: {
               ...shell.newStore,
+              historyStartISO: newHistStart,
+              historyEndISO: newHistEnd,
               targetNetSales:
                 masterNewNs > 0
                   ? masterNewNs
@@ -2250,7 +2315,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
 
     setPage(1);
     setDimPage(1);
-    setSelectedDimensionFilter('');
+    setSelectedDimensionFilter('all');
     setShowImportModal(false);
     pushToast(
       `Import Manual berhasil diterapkan (${importPreview.validItemCount} SKU · Target NS ${formatCompactIDR(importPreview.summary.totalTargetNs)}). Detail Target per Dimensi otomatis diperbarui.`,
@@ -2325,377 +2390,72 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     }
   };
 
+  const MONTH_SHORT_ID = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  const targetPeriodShortLabel = `${MONTH_SHORT_ID[(selectedMonth - 1 + 12) % 12]} ${String(selectedYear).slice(-2)}`;
+  const historyPeriodShortLabel = (() => {
+    const s = currentScopeState.historyStartISO || '';
+    const e = currentScopeState.historyEndISO || '';
+    const sm = s.match(/^(\d{4})-(\d{2})/);
+    const em = e.match(/^(\d{4})-(\d{2})/);
+    if (!sm || !em) return 'Histori';
+    const sYear = sm[1].slice(-2);
+    const eYear = em[1].slice(-2);
+    const sMon = MONTH_SHORT_ID[Math.max(0, Math.min(11, Number(sm[2]) - 1))];
+    const eMon = MONTH_SHORT_ID[Math.max(0, Math.min(11, Number(em[2]) - 1))];
+    if (sYear === eYear && sMon === eMon) return `${sMon} ${sYear}`;
+    if (sYear === eYear) return `${sMon}-${eMon} ${sYear}`;
+    return `${sMon} ${sYear}-${eMon} ${eYear}`;
+  })();
+
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Header & Store Tabs */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-4">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
-                Target Planning (Simulasi Target) — {channelLabel}
-              </h1>
-              <span
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                  isMarketplace
-                    ? 'bg-violet-50 border-violet-200 text-violet-700 dark:bg-violet-950/60 dark:border-violet-800 dark:text-violet-300'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300'
-                }`}
-              >
-                {isMarketplace ? (
-                  <ShoppingBag className="w-3 h-3" />
-                ) : (
-                  <Store className="w-3 h-3" />
-                )}
-                {channelLabel}
-              </span>
-              <span
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                  activeSourceMode === 'manual-import'
-                    ? 'bg-violet-50 border-violet-200 text-violet-700 dark:bg-violet-950/60 dark:border-violet-800 dark:text-violet-300'
-                    : 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-indigo-950/60 dark:border-indigo-800 dark:text-indigo-300'
-                }`}
-                title={
-                  activeSourceMode === 'manual-import' && activeManualFileName
-                    ? `Sumber: ${activeManualFileName}`
-                    : 'Sumber: Skema Generate Otomatis'
-                }
-              >
-                {activeSourceMode === 'manual-import' ? (
-                  <>
-                    <FileSpreadsheet className="w-3 h-3" />
-                    Mode: Import Manual
-                  </>
-                ) : (
-                  <>
-                    <Zap className="w-3 h-3" />
-                    Mode: Generate Otomatis
-                  </>
-                )}
-              </span>
-              {data.postedAtISO && (
-                <span
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 border border-emerald-200 text-emerald-700 dark:bg-emerald-950/60 dark:border-emerald-800 dark:text-emerald-300"
-                  title={`Diposting ${new Date(data.postedAtISO).toLocaleString('id-ID')}${data.postedBy ? ` oleh ${data.postedBy}` : ''}`}
-                >
-                  <CheckCircle2 className="w-3 h-3" />
-                  POSTED · {formatPeriodLabel(periodKey)}
-                </span>
-              )}
-            </div>
-          </div>
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="font-display text-base sm:text-lg font-bold text-[#5C4E0E] dark:text-white tracking-tight whitespace-nowrap">
+            Detail Alokasi (
+            {dimensionKey === 'item'
+              ? `${filteredItems.length} SKU`
+              : `${processedDimensionSummaryRows.length} ${dimensionKey}`}
+            )
+          </h1>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <TableRefreshButton />
-            {(() => {
-              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
-              return (
-                <SingleCalendarRangePicker
-                  startDate={startDate}
-                  endDate={endDate}
-                  onChangeRange={(_, endISO) => {
-                    const { year, month } = extractYearMonthFromISO(endISO);
-                    setSelectedYear(year);
-                    setSelectedMonth(month);
-                  }}
-                  buttonClassName="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                />
-              );
-            })()}
-
-            {canEdit && (
-              <button
-                type="button"
-                onClick={() => setIsEditMode((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold transition-colors ${
-                  isEditMode
-                    ? 'bg-amber-100 border-amber-300 text-amber-900 dark:bg-amber-950/60 dark:border-amber-700 dark:text-amber-300'
-                    : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200'
-                }`}
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                ✎ Edit / Revisi Target
-              </button>
-            )}
-
-            <select
-              value=""
-              onChange={(e) => {
-                const pk = e.target.value;
-                if (!pk) return;
-                const [y, m] = pk.split('-').map(Number);
-                setSelectedYear(y);
-                setSelectedMonth(m);
-                void refreshPeriod(pk);
-              }}
-              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200"
-            >
-              <option value="">Panggil Target Tersimpan ({savedTargetPeriods.length})</option>
-              {savedTargetPeriods.map((sp) => (
-                <option key={sp.periodKey} value={sp.periodKey}>
-                  {sp.label} ({sp.itemCount} item)
-                </option>
-              ))}
-            </select>
-
-            {canEdit && (
-              <>
-                <button
-                  type="button"
-                  onClick={handleSaveTarget}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  Simpan Target
-                </button>
-
-                <button
-                  type="button"
-                  onClick={openPostModal}
-                  disabled={isPosting || !hasAnyTargetItems}
-                  title={
-                    hasAnyTargetItems
-                      ? `Posting data target periode ${formatPeriodLabel(periodKey)} ke seluruh Report Sales & Master Target`
-                      : 'Generate atau Import Manual target terlebih dahulu sebelum Posting'
-                  }
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold shadow-xs transition-colors"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  {data.postedAtISO ? 'Posting Ulang Target' : 'Posting Target'}
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* 3 Store Sub-Tabs */}
-        <div className="pt-3 border-t border-[#E8E2CC] dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="inline-flex p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800/80 border border-[#E8E2CC] dark:border-slate-700">
-            {(
-              [
-                { id: 'same-store', label: 'Same Store' },
-                { id: 'new-store', label: 'New Store' },
-                { id: 'all-store', label: 'All Store (Gabungan)' },
-              ] as Array<{ id: TargetStoreTab; label: string }>
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => {
-                  setActiveStoreTab(tab.id);
+          <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0 ml-auto">
+            <div className="relative inline-flex items-center shrink-0">
+              <select
+                value={activeStoreTab}
+                onChange={(e) => {
+                  setActiveStoreTab(e.target.value as TargetStoreTab);
                   setPage(1);
                   setDimPage(1);
                 }}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                  activeStoreTab === tab.id
-                    ? 'bg-[#DDD5B8] text-[#5C4E0E] dark:bg-[#F9A602] dark:text-white shadow-xs'
-                    : 'text-[#7A6A22] dark:text-slate-400 hover:text-[#5C4E0E] dark:hover:text-white'
-                }`}
+                aria-label="Pilihan Store Scope"
+                className="appearance-none pl-2.5 pr-7 py-1 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 outline-none cursor-pointer"
               >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowStockModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              <Settings2 className="w-3.5 h-3.5" />
-              Master Penentuan Target Berdasarkan Stock ({data.stockRules.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowTagModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-xs font-semibold text-[#5C4E0E] dark:text-slate-100"
-            >
-              <Tags className="w-3.5 h-3.5" />
-              Master Tag Product ({data.tagRules.length})
-            </button>
-
-            <div
-              className="inline-flex items-center p-0.5 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800/80"
-              role="group"
-              aria-label="Satuan Tampilan Nominal"
-            >
-              {(
-                [
-                  { id: 'rupiah', label: 'Rupiah' },
-                  { id: 'jutaan', label: 'Jutaan' },
-                  { id: 'milyaran', label: 'Milyaran' },
-                ] as Array<{ id: CurrencyDisplayUnit; label: string }>
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setCurrencyUnit(opt.id)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    currencyUnit === opt.id
-                      ? 'bg-[#7A6A22] text-white dark:bg-[#F9A602] dark:text-slate-950 shadow-2xs'
-                      : 'text-[#7A6A22] dark:text-slate-300 hover:text-[#5C4E0E] dark:hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+                <option value="same-store">Same Store</option>
+                <option value="new-store">New Store</option>
+                <option value="all-store">All Store (Gabungan)</option>
+              </select>
+              <ChevronDown className="w-3 h-3 text-slate-400 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
             </div>
-          </div>
-        </div>
-      </div>
 
-      {/* Panel Parameter Generate Target */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-display text-sm font-bold text-[#5C4E0E] dark:text-white">
-            Parameter Generate Target —{' '}
-            {activeStoreTab === 'same-store'
-              ? 'Same Store'
-              : activeStoreTab === 'new-store'
-                ? 'New Store'
-                : 'All Store (Otomatis Same + New Store)'}
-          </h2>
-
-          {/* Status Badges */}
-          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 font-semibold">
-              <CheckCircle2 className="w-3 h-3" />
-              Stock Available ({totalAvailableStockUnits.toLocaleString('id-ID')} unit)
-            </span>
-            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#FAF5E4] text-[#5C4E0E] dark:bg-slate-800 dark:text-slate-200 font-semibold">
-              Sales History ({totalHistoryQtyUnits.toLocaleString('id-ID')} unit)
-            </span>
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold ${
-                postedPromoMap.size > 0
-                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400'
-              }`}
-            >
-              <Lock className="w-3 h-3" />
-              Program Promo: {postedPromoMap.size} item POSTED
-            </span>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end text-xs">
-          <div>
-            <div className="flex items-center justify-between gap-1 mb-1">
-              <label className="block font-semibold text-[#7A6A22] dark:text-slate-400">
-                Target Net Sales (Rp)
-              </label>
-              {(() => {
-                const linkedMasterNs =
-                  activeStoreTab === 'same-store'
-                    ? masterTargetNsByScope.same
-                    : activeStoreTab === 'new-store'
-                      ? masterTargetNsByScope.new
-                      : masterTargetNsByScope.all;
-                if (linkedMasterNs <= 0) return null;
-                const isExactLinked = parameterMetrics.targetInputNs === linkedMasterNs;
-                return isExactLinked ? (
-                  <span className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
-                    Link Master Target
-                  </span>
-                ) : activeStoreTab !== 'all-store' ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      manualTargetOverrideRef.current[editableScopeKey] = false;
-                      setData((prev) => ({
-                        ...prev,
-                        [editableScopeKey]: {
-                          ...prev[editableScopeKey],
-                          targetNetSales: linkedMasterNs,
-                        },
-                      }));
-                    }}
-                    className="text-[10px] font-semibold text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300 underline"
-                    title={`Kembalikan ke Master Target: Rp ${formatIntegerWithDots(linkedMasterNs)}`}
-                  >
-                    Ambil Master
-                  </button>
-                ) : null;
-              })()}
-            </div>
-            <input
-              ref={targetNsInputRef}
-              type="text"
-              inputMode="numeric"
-              disabled={activeStoreTab === 'all-store'}
-              placeholder="0"
-              value={formatIntegerWithDots(parameterMetrics.targetInputNs)}
-              onChange={(e) => {
-                const rawValue = e.target.value;
-                const cursorPos = e.target.selectionStart ?? rawValue.length;
-                const digitsBeforeCursor = rawValue.slice(0, cursorPos).replace(/\D/g, '').length;
-                const digitsOnly = rawValue.replace(/\D/g, '');
-                const val = digitsOnly ? Number.parseInt(digitsOnly, 10) : 0;
-                const formatted = formatIntegerWithDots(val);
-                manualTargetOverrideRef.current[editableScopeKey] = true;
-                setData((prev) => ({
-                  ...prev,
-                  [editableScopeKey]: { ...prev[editableScopeKey], targetNetSales: val },
-                }));
-                window.requestAnimationFrame(() => {
-                  const el = targetNsInputRef.current;
-                  if (!el) return;
-                  let seenDigits = 0;
-                  let nextPos = formatted.length;
-                  for (let i = 0; i < formatted.length; i++) {
-                    if (/\d/.test(formatted[i])) {
-                      seenDigits++;
-                    }
-                    if (seenDigits >= digitsBeforeCursor) {
-                      nextPos = digitsBeforeCursor === 0 ? 0 : i + 1;
-                      break;
-                    }
-                  }
-                  try {
-                    el.setSelectionRange(nextPos, nextPos);
-                  } catch {}
-                });
-              }}
-              className="w-full px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num font-bold text-[#5C4E0E] dark:text-white disabled:opacity-70"
-            />
-          </div>
-
-          <div>
-            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
-              Target Growth Total (%)
-            </label>
-            <div className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/50 font-mono-num font-bold text-[#5C4E0E] dark:text-slate-200">
-              {formatPercent(parameterMetrics.targetGrowthTotalPct, true, 1)}
-            </div>
-          </div>
-
-          <div>
-            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
-              Growth Non Promo (%)
-            </label>
-            <div className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-800 bg-[#FAF5E4]/60 dark:bg-slate-800/50 font-mono-num font-bold text-[#5C4E0E] dark:text-slate-200">
-              {formatPercent(parameterMetrics.growthNonPromoPct, true, 1)}
-            </div>
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between gap-1 mb-1">
-              <label className="block font-semibold text-[#7A6A22] dark:text-slate-400">
-                History Sales (Start – End)
-              </label>
-              <span className="text-[10px] font-semibold text-[#5C4E0E] dark:text-amber-300">
-                {activeHistoryMonthSpan <= 1
-                  ? 'Total 1 bln'
-                  : `Avg/bln (${activeHistoryMonthSpan} bln)`}
-              </span>
-            </div>
+            {/* History Sales Range Picker (left of Target Period) */}
             <SingleCalendarRangePicker
+              prefixLabel="Histori:"
               startDate={currentScopeState.historyStartISO}
               endDate={currentScopeState.historyEndISO}
-              align="left"
-              wrapperClassName="w-full"
-              onChangeRange={(s, e) =>
+              align="right"
+              onChangeRange={(s, e) => {
+                const entry = manualHistoryRangeRef.current[periodKey] ?? {};
+                if (activeStoreTab === 'all-store') {
+                  entry.same = { start: s, end: e };
+                  entry.new = { start: s, end: e };
+                } else if (editableScopeKey === 'sameStore') {
+                  entry.same = { start: s, end: e };
+                } else {
+                  entry.new = { start: s, end: e };
+                }
+                manualHistoryRangeRef.current[periodKey] = entry;
                 setData((prev) =>
                   activeStoreTab === 'all-store'
                     ? {
@@ -2719,159 +2479,171 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                           historyEndISO: e,
                         },
                       }
-                )
-              }
-              buttonClassName="w-full inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#FAF5E4] dark:bg-slate-800 dark:hover:bg-slate-700/80 hover:border-[#7A6A22] dark:hover:border-[#F9A602] font-mono-num text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
+                );
+              }}
+              buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             />
-          </div>
 
-          <div>
-            <label className="block font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
-              Rekomendasi Harga/GM%
-            </label>
-            <select
-              value={currentScopeState.selectedPricePeriodKey}
-              onChange={(e) =>
-                setData((prev) => ({
-                  ...prev,
-                  [editableScopeKey]: {
-                    ...prev[editableScopeKey],
-                    selectedPricePeriodKey: e.target.value,
-                  },
-                }))
-              }
-              className="w-full px-2.5 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs"
-            >
-              <option value="">Harga Master Produk (Default)</option>
-              {savedHargaPeriods.map((hp) => (
-                <option key={hp.periodKey} value={hp.periodKey}>
-                  Simulasi Harga {hp.label}
-                </option>
-              ))}
-            </select>
-          </div>
+            {(() => {
+              const { startDate, endDate } = monthYearToRangeISO(selectedYear, selectedMonth);
+              return (
+                <SingleCalendarRangePicker
+                  prefixLabel="Target:"
+                  startDate={startDate}
+                  endDate={endDate}
+                  onChangeRange={(_, endISO) => {
+                    const { year, month } = extractYearMonthFromISO(endISO);
+                    setSelectedYear(year);
+                    setSelectedMonth(month);
+                  }}
+                  buttonClassName="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 hover:border-[#7A6A22] dark:hover:border-[#F9A602] text-[11px] font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                />
+              );
+            })()}
 
-          <div className="lg:col-span-2">
-            <div className="flex gap-2">
+            {/* Generate Dropdown (left of Simpan) */}
+            <div ref={generateMenuRef} className="relative shrink-0">
               <button
                 type="button"
                 disabled={isGenerating || isPeriodLoading}
-                onClick={handleGenerateTarget}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-[#5C4E0E] dark:text-white font-bold shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
+                onClick={() => setShowGenerateMenu((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[11px] font-bold transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer ${
+                  showGenerateMenu
+                    ? 'border-[#F59E0B] bg-[#DDD5B8] dark:bg-[#F9A602] text-[#5C4E0E] dark:text-slate-950 shadow-xs'
+                    : 'border-[#C9BE98] dark:border-amber-500/50 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-[#FACC15]'
+                }`}
               >
-                <Zap className="w-4 h-4" />
-                Generate Target
+                <Zap className="w-3 h-3" />
+                <span>Generate</span>
+                <ChevronDown className="w-3 h-3 opacity-75" />
               </button>
+
+              {showGenerateMenu && (
+                <div className="absolute right-0 mt-2 w-56 rounded-2xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl p-1.5 z-50">
+                  <button
+                    type="button"
+                    disabled={isGenerating || isPeriodLoading}
+                    onClick={() => {
+                      setShowGenerateMenu(false);
+                      void handleGenerateTarget();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-left text-xs font-semibold text-[#5C4E0E] dark:text-amber-300 transition-colors cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F59E0B] shrink-0" />
+                    <span>Generate Target</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isGenerating || isPeriodLoading}
+                    onClick={() => {
+                      setShowGenerateMenu(false);
+                      void handleGenerateTargetFromGmTable();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-emerald-50 dark:hover:bg-emerald-950/50 text-left text-xs font-semibold text-emerald-700 dark:text-emerald-300 transition-colors cursor-pointer"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Generate Target GM%</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {canEdit && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleSaveTarget}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Save className="w-3 h-3" />
+                  Simpan
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openPostModal}
+                  disabled={isPosting || !hasAnyTargetItems}
+                  title={
+                    hasAnyTargetItems
+                      ? `Posting data target periode ${formatPeriodLabel(periodKey)} ke seluruh Report Sales & Master Target`
+                      : 'Generate atau Import Manual target terlebih dahulu sebelum Posting'
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[11px] font-semibold shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Send className="w-3 h-3" />
+                  Posting
+                </button>
+              </>
+            )}
+
+            {/* Master Role Combined Dropdown */}
+            <div ref={masterRoleRef} className="relative shrink-0">
               <button
                 type="button"
-                disabled={isGenerating || isPeriodLoading}
-                onClick={handleGenerateTargetFromGmTable}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-emerald-500 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 font-bold shadow-xs transition-colors disabled:opacity-50 whitespace-nowrap"
+                onClick={() => {
+                  setShowMasterRoleMenu((v) => !v);
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  showMasterRoleMenu
+                    ? 'border-[#F59E0B] bg-[#FAF5E4] dark:bg-slate-800 text-[#5C4E0E] dark:text-white shadow-xs'
+                    : 'border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100'
+                }`}
               >
-                <Zap className="w-4 h-4" />
-                Generate Target GM%
+                <Settings2 className="w-3 h-3 text-[#7A6A22] dark:text-[#F59E0B]" />
+                <span>Master Role ({data.stockRules.length + data.tagRules.length})</span>
+                <ChevronDown className="w-3 h-3 opacity-70" />
               </button>
+
+              {showMasterRoleMenu && (
+                <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-[#E8E2CC] dark:border-slate-700 bg-white dark:bg-[#111827] shadow-2xl p-2 z-50">
+                  <div className="px-3 py-1.5 text-[10px] font-bold tracking-wider uppercase text-slate-400">
+                    Konfigurasi Master
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMasterRoleMenu(false);
+                      setShowStockModal(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-left text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Settings2 className="w-4 h-4 text-slate-400 shrink-0" />
+                      <span>Master Penentuan Target Berdasarkan Stock</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono-num bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                      {data.stockRules.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMasterRoleMenu(false);
+                      setShowTagModal(true);
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl hover:bg-[#FAF5E4] dark:hover:bg-slate-800 text-left text-xs font-semibold text-[#5C4E0E] dark:text-slate-100 transition-colors cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Tags className="w-4 h-4 text-[#F59E0B] shrink-0" />
+                      <span>Master Tag Product</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono-num bg-amber-100 dark:bg-amber-500/20 text-[#7A6A22] dark:text-amber-300 shrink-0">
+                      {data.tagRules.length}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
       </div>
 
-      {/* Redistribution Warning Banner */}
-      {activeRedistributionNotice && (
-        <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl p-3 flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
-          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-          <div>{activeRedistributionNotice}</div>
-        </div>
-      )}
-
-      {/* KPIs: 3 TARGET (NS DPP, GP, GM%) + 3 HISTORY SALES (Rata-rata/bln NS DPP, GP, GM%) */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {[
-            {
-              label: 'Target NS DPP',
-              val: formatTargetCurrency(kpiCards.targetDpp, currencyUnit),
-              sub: formatIDR(kpiCards.targetDpp),
-            },
-            {
-              label: 'Target GP',
-              val: formatTargetCurrency(kpiCards.targetGp, currencyUnit),
-              sub: formatIDR(kpiCards.targetGp),
-            },
-            {
-              label: 'Target GM%',
-              val: formatPercent(kpiCards.targetGmPct, false, 2),
-              sub: 'Target Margin',
-            },
-          ].map((k) => (
-            <div
-              key={k.label}
-              className="bg-[#FAF5E4]/85 dark:bg-slate-900 rounded-xl border border-[#DDD5B8] dark:border-indigo-900/50 p-3 shadow-2xs"
-            >
-              <div className="text-[11px] font-semibold text-[#5C4E0E] dark:text-indigo-300">
-                {k.label}
-              </div>
-              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white truncate">
-                {k.val}
-              </div>
-              <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 truncate">
-                {k.sub}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          {(() => {
-            const histBasisTag =
-              activeHistoryMonthSpan <= 1
-                ? 'Total 1 bln'
-                : `Avg 1 bln (${activeHistoryMonthSpan} bln)`;
-            return [
-              {
-                label: 'History NS DPP',
-                val: formatTargetCurrency(kpiCards.histDpp, currencyUnit),
-                sub: `${histBasisTag} · ${formatIDR(kpiCards.histDpp)}`,
-              },
-              {
-                label: 'History GP',
-                val: formatTargetCurrency(kpiCards.histGp, currencyUnit),
-                sub: `${histBasisTag} · ${formatIDR(kpiCards.histGp)}`,
-              },
-              {
-                label: 'History GM%',
-                val: formatPercent(kpiCards.histGmPct, false, 2),
-                sub: `${histBasisTag} · History Margin`,
-              },
-            ];
-          })().map((k) => (
-            <div
-              key={k.label}
-              className="bg-white dark:bg-slate-900 rounded-xl border border-[#E8E2CC] dark:border-slate-800 p-3 shadow-2xs"
-            >
-              <div className="text-[11px] font-medium text-[#7A6A22] dark:text-slate-400">
-                {k.label}
-              </div>
-              <div className="mt-1 text-base font-bold font-mono-num text-[#5C4E0E] dark:text-white truncate">
-                {k.val}
-              </div>
-              <div className="text-[10px] font-mono-num text-[#7A6A22] dark:text-slate-400 truncate">
-                {k.sub}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      {/* PANEL 1 — Detail Target per Dimensi */}
+      {/* PANEL 1 — Detail Alokasi */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
-              Detail Target per Dimensi
-            </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
             <div className="inline-flex items-center gap-1 text-xs">
-              <span className="px-2 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
+              <span className="px-1 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
                 Tampilkan Baris per:
               </span>
               <div className="flex items-center p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 text-xs">
@@ -2884,40 +2656,164 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                     { k: 'item', label: 'Item' },
                   ] as Array<{ k: TargetDimensionKey; label: string }>
                 ).map((opt) => (
-                <button
-                  key={opt.k}
-                  type="button"
-                  onClick={() => {
-                    setDimensionKey(opt.k);
-                    setSelectedDimensionFilter('all');
-                    setDimensionColFilters({});
-                    setDimensionSort(null);
-                    setDimPage(1);
-                  }}
-                  className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap ${
-                    dimensionKey === opt.k
-                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                      : 'text-[#7A6A22] dark:text-slate-400'
-                  }`}
-                >
-                  {opt.label}
-                </button>
+                  <button
+                    key={opt.k}
+                    type="button"
+                    onClick={() => {
+                      setDimensionKey(opt.k);
+                      if (opt.k !== 'item') {
+                        setSelectedDimensionFilter('all');
+                      }
+                      setDimensionColFilters({});
+                      setDimensionSort(null);
+                      setDimPage(1);
+                      setPage(1);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                      dimensionKey === opt.k
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-[#7A6A22] dark:text-slate-400'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
                 ))}
               </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+            {/* Target Net Sales (Rp) inline input (after Item button) */}
+            <div className="inline-flex items-center gap-1.5 text-xs">
+              <label className="text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
+                Target NS:
+              </label>
+              <input
+                ref={targetNsInputRef}
+                type="text"
+                inputMode="numeric"
+                disabled={activeStoreTab === 'all-store'}
+                placeholder="0"
+                value={formatIntegerWithDots(parameterMetrics.targetInputNs)}
+                onChange={(e) => {
+                  const rawValue = e.target.value;
+                  const cursorPos = e.target.selectionStart ?? rawValue.length;
+                  const digitsBeforeCursor = rawValue.slice(0, cursorPos).replace(/\D/g, '').length;
+                  const digitsOnly = rawValue.replace(/\D/g, '');
+                  const val = digitsOnly ? Number.parseInt(digitsOnly, 10) : 0;
+                  const formatted = formatIntegerWithDots(val);
+                  manualTargetOverrideRef.current[editableScopeKey] = true;
+                  setData((prev) => ({
+                    ...prev,
+                    [editableScopeKey]: { ...prev[editableScopeKey], targetNetSales: val },
+                  }));
+                  window.requestAnimationFrame(() => {
+                    const el = targetNsInputRef.current;
+                    if (!el) return;
+                    let seenDigits = 0;
+                    let nextPos = formatted.length;
+                    for (let i = 0; i < formatted.length; i++) {
+                      if (/\d/.test(formatted[i])) {
+                        seenDigits++;
+                      }
+                      if (seenDigits >= digitsBeforeCursor) {
+                        nextPos = digitsBeforeCursor === 0 ? 0 : i + 1;
+                        break;
+                      }
+                    }
+                    try {
+                      el.setSelectionRange(nextPos, nextPos);
+                    } catch {}
+                  });
+                }}
+                className="w-36 px-2.5 py-1 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 font-mono-num text-xs font-bold text-[#5C4E0E] dark:text-white disabled:opacity-70"
+              />
+              {(() => {
+                const linkedMasterNs =
+                  activeStoreTab === 'same-store'
+                    ? masterTargetNsByScope.same
+                    : activeStoreTab === 'new-store'
+                      ? masterTargetNsByScope.new
+                      : masterTargetNsByScope.all;
+                if (linkedMasterNs <= 0) return null;
+                const isExactLinked = parameterMetrics.targetInputNs === linkedMasterNs;
+                return isExactLinked ? (
+                  <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                    Link Master Target
+                  </span>
+                ) : activeStoreTab !== 'all-store' ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      manualTargetOverrideRef.current[editableScopeKey] = false;
+                      setData((prev) => ({
+                        ...prev,
+                        [editableScopeKey]: {
+                          ...prev[editableScopeKey],
+                          targetNetSales: linkedMasterNs,
+                        },
+                      }));
+                    }}
+                    className="text-[11px] font-semibold text-amber-700 hover:text-amber-900 dark:text-amber-400 dark:hover:text-amber-300 underline whitespace-nowrap cursor-pointer"
+                    title={`Kembalikan ke Master Target: Rp ${formatIntegerWithDots(linkedMasterNs)}`}
+                  >
+                    Ambil Master
+                  </button>
+                ) : null;
+              })()}
+            </div>
+
             {selectedDimensionFilter !== 'all' && (
               <button
                 type="button"
-                onClick={() => setSelectedDimensionFilter('all')}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200"
+                onClick={() => {
+                  setSelectedDimensionFilter('all');
+                  setPage(1);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Reset Filter ({selectedDimensionFilter})
+                <RotateCcw className="w-3 h-3" />
+                Reset ({selectedDimensionFilter})
               </button>
             )}
+          </div>
+
+          {/* Right group on Row 1: Import Target Manual, Template, Export Target */}
+          <div className="flex flex-wrap items-center gap-1.5 text-xs ml-auto">
+            {canImport && (
+              <>
+                <button
+                  type="button"
+                  onClick={openImportModal}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 font-semibold text-violet-800 dark:text-violet-200 transition-colors cursor-pointer"
+                  title="Import target hitungan manual dari Excel/CSV (otomatis terhubung ke Detail Target per Dimensi)"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Import Target Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void downloadManualTargetTemplateXLSX({
+                      periodKey,
+                      scopeLabel:
+                        activeStoreTab === 'all-store'
+                          ? 'All_Store'
+                          : activeStoreTab === 'new-store'
+                            ? 'New_Store'
+                            : 'Same_Store',
+                      activeStoreTab,
+                      existingItems: activeItemsDerived,
+                      products,
+                    })
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors cursor-pointer"
+                  title="Unduh template Excel (.xlsx) untuk pengisian target manual"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Template
+                </button>
+              </>
+            )}
+
             {canExport && (
               <button
                 type="button"
@@ -2939,7 +2835,7 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                       })),
                     },
                     {
-                      name: 'Detail Alokasi Item',
+                      name: 'Detail Alokasi',
                       rows: filteredItems.map((it) => ({
                         SKU: it.itemCode,
                         'Item Name': it.itemName,
@@ -2967,342 +2863,358 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                     },
                   ])
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 text-xs font-semibold"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 text-xs font-semibold cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export Target
               </button>
             )}
           </div>
-        </div>
 
-        <div className="px-3.5 py-2.5 bg-slate-50 dark:bg-slate-800 border-y border-slate-200 dark:border-slate-700 flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
-            <Filter className="w-3 h-3 text-[#F9A602]" />
-            <span>Filter:</span>
-          </span>
-          {targetHierarchyLabels.map(({ key, label, shortLabel }) => {
-            const selected = targetHierarchyFilters[key] ?? [];
-            const isOpen = openTargetHierarchyFilter === key;
-            const displayLabel =
-              selected.length === 1
-                ? `${shortLabel}: ${selected[0]}`
-                : selected.length > 1
-                  ? `${shortLabel} (${selected.length})`
-                  : `${label}: Semua`;
-            return (
-              <div key={key} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOpenTargetHierarchyFilter((current) => (current === key ? null : key))}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap shrink-0 max-w-[200px] ${
-                    selected.length > 0 || isOpen
-                      ? 'border-[#F9A602] bg-indigo-50/90 dark:bg-indigo-950/60 text-[#F9A602] dark:text-indigo-300 font-semibold'
-                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <span className="truncate">{displayLabel}</span>
-                  <ChevronDown className="w-3.5 h-3.5 shrink-0 opacity-70" />
-                </button>
-                {isOpen && (
-                  <ExcelFilterPopover
-                    options={targetHierarchyOptions[key]}
-                    selectedValues={selected}
-                    emptyMeansAll
-                    onApply={(vals, isAll) => applyTargetHierarchyFilter(key, vals, isAll)}
-                    onCancel={() => setOpenTargetHierarchyFilter(null)}
-                    searchPlaceholder={`Cari ${label.toLowerCase()}...`}
-                    selectAllLabel="(Pilih Semua)"
-                    widthClass="w-[280px]"
-                  />
-                )}
+          <div className="w-full flex flex-wrap items-center justify-between gap-2 text-xs pt-1 border-t border-[#E8E2CC]/60 dark:border-slate-800/80">
+            {/* Left group: Search, Product Category/Tag/Role/Dept/Status Filters, Refresh */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={itemSearch}
+                  onChange={(e) => {
+                    setItemSearch(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Cari item / kode..."
+                  className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs w-44"
+                />
               </div>
-            );
-          })}
-        </div>
 
-        <div className="overflow-x-auto max-h-[340px] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
-          <table className="w-full text-[11px] border-separate border-spacing-0">
-            <thead>
-              <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
-                <th className="sticky top-0 left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2 text-left min-w-[180px]">
-                  <ExcelHeaderFilter
-                    label={dimensionKey.toUpperCase()}
-                    colKey="name"
-                    getOptions={() => buildColumnFilterOptions(dimensionSummaryRows, (r) => r.name)}
-                    selectedValues={dimensionColFilters.name ?? []}
-                    onApplyFilter={(vals, isAll) => setDimensionColFilter('name', vals, isAll)}
-                    sortState={dimensionSort}
-                    onSortChange={setDimensionSort}
-                  />
-                </th>
-                {[
-                  { label: 'Item', colKey: 'itemCount', isNumeric: true },
-                  { label: 'Total Stok', colKey: 'totalStok', isNumeric: true },
-                  { label: 'History Qty', colKey: 'histQty', isNumeric: true },
-                  { label: 'Target Qty', colKey: 'targetQty', isNumeric: true },
-                  { label: 'History NS DPP', colKey: 'histNs', isNumeric: true },
-                  { label: 'Target NS DPP', colKey: 'targetDpp', isNumeric: true },
-                  { label: 'Growth %', colKey: 'growthPct', isNumeric: true },
-                  { label: 'Target GP', colKey: 'targetGp', isNumeric: true },
-                  { label: 'Target GM%', colKey: 'gmPct', isNumeric: true },
-                ].map(({ label, colKey, isNumeric }) => (
-                  <th
-                    key={colKey}
-                    className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
-                  >
-                    <ExcelHeaderFilter
-                      label={label}
-                      colKey={colKey}
-                      align="right"
-                      isNumeric={isNumeric}
-                      getOptions={() =>
-                        buildColumnFilterOptions(dimensionSummaryRows, dimensionFilterGetters[colKey])
-                      }
-                      selectedValues={dimensionColFilters[colKey] ?? []}
-                      onApplyFilter={(vals, isAll) => setDimensionColFilter(colKey, vals, isAll)}
-                      sortState={dimensionSort}
-                      onSortChange={setDimensionSort}
-                    />
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {pagedDimensionSummaryRows.map((row) => {
-                const isSelected = selectedDimensionFilter === row.name;
-                return (
-                  <tr
-                    key={row.name}
-                    onClick={() => {
-                      setSelectedDimensionFilter((prev) =>
-                        prev === row.name ? 'all' : row.name
-                      );
-                      setPage(1);
-                    }}
-                    className={`cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-[#FAF5E4] dark:bg-indigo-950/40'
-                        : 'hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
-                    }`}
-                  >
-                    <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-3 py-2 font-semibold text-[#5C4E0E] dark:text-white">
-                      {row.name}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
-                      {row.itemCount}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
-                      {row.totalStok.toLocaleString('id-ID')}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
-                      {row.histQty.toLocaleString('id-ID')}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
-                      {row.targetQty.toLocaleString('id-ID')}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                      {formatTargetCurrency(row.histNs, currencyUnit)}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
-                      {formatTargetCurrency(row.targetDpp, currencyUnit)}
-                    </td>
-                    <td
-                      onClick={(e) => {
-                        if (isEditMode && dimensionKey === 'dept') e.stopPropagation();
-                      }}
-                      className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold"
-                    >
-                      {isEditMode && dimensionKey === 'dept' && activeStoreTab !== 'all-store' ? (
-                        <input
-                          type="number"
-                          step={0.5}
-                          value={Number(row.growthPct.toFixed(1))}
-                          onChange={(e) =>
-                            handleEditDeptGrowthPct(row.name, Number(e.target.value))
-                          }
-                          className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1.5 py-0.5 font-bold"
-                        />
-                      ) : (
-                        <span
-                          className={
-                            row.growthPct >= 0
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-rose-600'
-                          }
-                        >
-                          {formatPercent(row.growthPct, true, 1)}
-                        </span>
-                      )}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                      {formatTargetCurrency(row.targetGp, currencyUnit)}
-                    </td>
-                    <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
-                      {formatPercent(row.gmPct, false, 1)}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        <ModuleTablePagination
-          currentPage={dimPage}
-          totalItems={processedDimensionSummaryRows.length}
-          pageSize={dimPageSize}
-          pageSizeOptions={[25, 50]}
-          onPageChange={setDimPage}
-          onPageSizeChange={(sz) => {
-            setDimPageSize(sz);
-            setDimPage(1);
-          }}
-          unitLabel="dimensi"
-        />
-      </div>
-
-      {/* PANEL 2 — Detail Alokasi Item */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
-            <h2 className="font-display text-sm sm:text-base font-bold text-[#5C4E0E] dark:text-white">
-              Detail Alokasi Item ({filteredItems.length} SKU)
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <TableRefreshButton size="xs" />
-
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={itemSearch}
-                onChange={(e) => {
-                  setItemSearch(e.target.value);
+              <ExcelColumnFilter
+                variant="pill"
+                label="Tag"
+                shortLabel="Tag"
+                options={filterOptions.tags.map((t) => ({ value: t.code, label: t.label }))}
+                selectedValues={tagFilter}
+                onApply={(vals, isAll) => {
+                  setTagFilter(isAll ? [] : vals);
                   setPage(1);
                 }}
-                placeholder="Cari item / kode..."
-                className="pl-8 pr-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] dark:bg-slate-800 text-xs w-44"
               />
-            </div>
 
-            <ExcelColumnFilter
-              variant="pill"
-              label="Tag"
-              shortLabel="Tag"
-              options={filterOptions.tags.map((t) => ({ value: t.code, label: t.label }))}
-              selectedValues={tagFilter}
-              onApply={(vals, isAll) => {
-                setTagFilter(isAll ? [] : vals);
-                setPage(1);
-              }}
-            />
-
-            <ExcelColumnFilter
-              variant="pill"
-              label="Role"
-              shortLabel="Role"
-              options={filterOptions.roles.map((r) => ({ value: r, label: r }))}
-              selectedValues={roleFilter}
-              onApply={(vals, isAll) => {
-                setRoleFilter(isAll ? [] : vals);
-                setPage(1);
-              }}
-            />
-
-            <ExcelColumnFilter
-              variant="pill"
-              label="Dept"
-              shortLabel="Dept"
-              options={filterOptions.depts.map((dp) => ({ value: dp, label: dp }))}
-              selectedValues={deptFilter}
-              onApply={(vals, isAll) => {
-                setDeptFilter(isAll ? [] : vals);
-                setPage(1);
-              }}
-            />
-
-            <ExcelColumnFilter
-              variant="pill"
-              label="Status Stok"
-              shortLabel="Status"
-              options={['Aman', 'Not OK', 'Kritis', 'OOS'].map((st) => ({ value: st, label: st }))}
-              selectedValues={stockStatusFilter}
-              onApply={(vals, isAll) => {
-                setStockStatusFilter(isAll ? [] : vals);
-                setPage(1);
-              }}
-            />
-
-            {(tagFilter.length > 0 ||
-              roleFilter.length > 0 ||
-              deptFilter.length > 0 ||
-              stockStatusFilter.length > 0 ||
-              Object.keys(itemColFilters).length > 0 ||
-              itemSearch.trim().length > 0) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTagFilter([]);
-                  setRoleFilter([]);
-                  setDeptFilter([]);
-                  setStockStatusFilter([]);
-                  setItemColFilters({});
-                  setItemSearch('');
+              <ExcelColumnFilter
+                variant="pill"
+                label="Role"
+                shortLabel="Role"
+                options={filterOptions.roles.map((r) => ({ value: r, label: r }))}
+                selectedValues={roleFilter}
+                onApply={(vals, isAll) => {
+                  setRoleFilter(isAll ? [] : vals);
                   setPage(1);
                 }}
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#5E5CE6] hover:underline"
-              >
-                <RotateCcw className="w-3 h-3" />
-                Reset Filter
-              </button>
-            )}
+              />
 
-            {canImport && (
-              <div className="inline-flex items-center gap-1.5">
+              <ExcelColumnFilter
+                variant="pill"
+                label="Dept"
+                shortLabel="Dept"
+                options={filterOptions.depts.map((dp) => ({ value: dp, label: dp }))}
+                selectedValues={deptFilter}
+                onApply={(vals, isAll) => {
+                  setDeptFilter(isAll ? [] : vals);
+                  setPage(1);
+                }}
+              />
+
+              <ExcelColumnFilter
+                variant="pill"
+                label="Status Stok"
+                shortLabel="Status"
+                options={['Aman', 'Not OK', 'Kritis', 'OOS'].map((st) => ({ value: st, label: st }))}
+                selectedValues={stockStatusFilter}
+                onApply={(vals, isAll) => {
+                  setStockStatusFilter(isAll ? [] : vals);
+                  setPage(1);
+                }}
+              />
+
+              {(tagFilter.length > 0 ||
+                roleFilter.length > 0 ||
+                deptFilter.length > 0 ||
+                stockStatusFilter.length > 0 ||
+                Object.keys(itemColFilters).length > 0 ||
+                itemSearch.trim().length > 0) && (
                 <button
                   type="button"
-                  onClick={openImportModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-300 dark:border-violet-700 bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/60 dark:hover:bg-violet-900/70 font-semibold text-violet-800 dark:text-violet-200 transition-colors"
-                  title="Import target hitungan manual dari Excel/CSV (otomatis terhubung ke Detail Target per Dimensi)"
+                  onClick={() => {
+                    setTagFilter([]);
+                    setRoleFilter([]);
+                    setDeptFilter([]);
+                    setStockStatusFilter([]);
+                    setItemColFilters({});
+                    setItemSearch('');
+                    setPage(1);
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#5E5CE6] hover:underline cursor-pointer"
                 >
-                  <Upload className="w-3.5 h-3.5" />
-                  Import Target Manual
+                  <RotateCcw className="w-3 h-3" />
+                  Reset Filter
                 </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void downloadManualTargetTemplateXLSX({
-                      periodKey,
-                      scopeLabel:
-                        activeStoreTab === 'all-store'
-                          ? 'All_Store'
-                          : activeStoreTab === 'new-store'
-                            ? 'New_Store'
-                            : 'Same_Store',
-                      activeStoreTab,
-                      existingItems: activeItemsDerived,
-                      products,
-                    })
-                  }
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC] hover:bg-[#DDD5B8] dark:bg-slate-800 font-semibold text-[#5C4E0E] dark:text-slate-200 transition-colors"
-                  title="Unduh template Excel (.xlsx) untuk pengisian target manual"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Template
-                </button>
-              </div>
-            )}
+              )}
+
+              <TableRefreshButton size="xs" />
+            </div>
           </div>
         </div>
 
-        <div className="overflow-auto max-h-[60vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
-          <table className="w-full text-[11px] border-separate border-spacing-0">
+        {dimensionKey !== 'item' ? (
+          <>
+            <div
+              ref={itemScrollRef}
+              onScroll={(e) => setItemScrollTop(e.currentTarget.scrollTop)}
+              className="overflow-auto max-h-[68vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800"
+            >
+              <table className="w-full text-[11px] border-separate border-spacing-0">
+                <thead>
+                  <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                    <th
+                      rowSpan={2}
+                      className="sticky top-0 left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2 text-left min-w-[180px]"
+                    >
+                      <ExcelHeaderFilter
+                        label={dimensionKey.toUpperCase()}
+                        colKey="name"
+                        getOptions={() => buildColumnFilterOptions(dimensionSummaryRows, (r) => r.name)}
+                        selectedValues={dimensionColFilters.name ?? []}
+                        onApplyFilter={(vals, isAll) => setDimensionColFilter('name', vals, isAll)}
+                        sortState={dimensionSort}
+                        onSortChange={setDimensionSort}
+                      />
+                    </th>
+                    {[
+                      { label: 'Item', colKey: 'itemCount', isNumeric: true },
+                      { label: 'Total Stok', colKey: 'totalStok', isNumeric: true },
+                    ].map(({ label, colKey, isNumeric }) => (
+                      <th
+                        key={colKey}
+                        rowSpan={2}
+                        className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
+                      >
+                        <ExcelHeaderFilter
+                          label={label}
+                          colKey={colKey}
+                          align="right"
+                          isNumeric={isNumeric}
+                          getOptions={() =>
+                            buildColumnFilterOptions(dimensionSummaryRows, dimensionFilterGetters[colKey])
+                          }
+                          selectedValues={dimensionColFilters[colKey] ?? []}
+                          onApplyFilter={(vals, isAll) => setDimensionColFilter(colKey, vals, isAll)}
+                          sortState={dimensionSort}
+                          onSortChange={setDimensionSort}
+                        />
+                      </th>
+                    ))}
+                    <th
+                      colSpan={2}
+                      className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                    >
+                      Sales QTY
+                    </th>
+                    <th
+                      colSpan={3}
+                      className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                    >
+                      Net Sales
+                    </th>
+                    <th
+                      colSpan={1}
+                      className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                    >
+                      Gross Profit
+                    </th>
+                    <th
+                      colSpan={1}
+                      className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                    >
+                      GM%
+                    </th>
+                  </tr>
+                  <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                    {[
+                      { label: historyPeriodShortLabel, colKey: 'histQty', isNumeric: true },
+                      { label: targetPeriodShortLabel, colKey: 'targetQty', isNumeric: true },
+                      { label: historyPeriodShortLabel, colKey: 'histNs', isNumeric: true },
+                      { label: targetPeriodShortLabel, colKey: 'targetDpp', isNumeric: true },
+                      { label: 'Growth %', colKey: 'growthPct', isNumeric: true },
+                      { label: targetPeriodShortLabel, colKey: 'targetGp', isNumeric: true },
+                      { label: targetPeriodShortLabel, colKey: 'gmPct', isNumeric: true },
+                    ].map(({ label, colKey, isNumeric }) => (
+                      <th
+                        key={colKey}
+                        className="sticky top-[28px] z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
+                      >
+                        <ExcelHeaderFilter
+                          label={label}
+                          colKey={colKey}
+                          align="right"
+                          isNumeric={isNumeric}
+                          getOptions={() =>
+                            buildColumnFilterOptions(dimensionSummaryRows, dimensionFilterGetters[colKey])
+                          }
+                          selectedValues={dimensionColFilters[colKey] ?? []}
+                          onApplyFilter={(vals, isAll) => setDimensionColFilter(colKey, vals, isAll)}
+                          sortState={dimensionSort}
+                          onSortChange={setDimensionSort}
+                        />
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {processedDimensionSummaryRows.map((row) => (
+                    <tr
+                      key={row.name}
+                      onClick={() => {
+                        setSelectedDimensionFilter(row.name);
+                        setDimensionKey('item');
+                        setPage(1);
+                      }}
+                      className="cursor-pointer transition-colors hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50"
+                    >
+                      <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-3 py-2 font-semibold text-[#5C4E0E] dark:text-white">
+                        {row.name}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                        {row.itemCount}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                        {row.totalStok.toLocaleString('id-ID')}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                        {row.histQty.toLocaleString('id-ID')}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
+                        {row.targetQty.toLocaleString('id-ID')}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {formatTargetCurrency(row.histNs, currencyUnit)}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
+                        {formatTargetCurrency(row.targetDpp, currencyUnit)}
+                      </td>
+                      <td
+                        onClick={(e) => {
+                          if (isEditMode && dimensionKey === 'dept') e.stopPropagation();
+                        }}
+                        className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold"
+                      >
+                        {isEditMode && dimensionKey === 'dept' && activeStoreTab !== 'all-store' ? (
+                          <input
+                            type="number"
+                            step={0.5}
+                            value={Number(row.growthPct.toFixed(1))}
+                            onChange={(e) =>
+                              handleEditDeptGrowthPct(row.name, Number(e.target.value))
+                            }
+                            className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1.5 py-0.5 font-bold"
+                          />
+                        ) : (
+                          <span
+                            className={
+                              row.growthPct >= 0
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-600'
+                            }
+                          >
+                            {formatPercent(row.growthPct, true, 1)}
+                          </span>
+                        )}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {formatTargetCurrency(row.targetGp, currencyUnit)}
+                      </td>
+                      <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
+                        {formatPercent(row.gmPct, false, 1)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+                {processedDimensionSummaryRows.length > 0 && (() => {
+                  let tItems = 0;
+                  let tStok = 0;
+                  let tHistQty = 0;
+                  let tTgtQty = 0;
+                  let tHistNs = 0;
+                  let tTgtDpp = 0;
+                  let tTgtGp = 0;
+                  for (const r of processedDimensionSummaryRows) {
+                    tItems += r.itemCount;
+                    tStok += r.totalStok;
+                    tHistQty += r.histQty;
+                    tTgtQty += r.targetQty;
+                    tHistNs += r.histNs;
+                    tTgtDpp += r.targetDpp;
+                    tTgtGp += r.targetGp;
+                  }
+                  const tGrowth = tHistNs > 0 ? ((tTgtDpp - tHistNs) / tHistNs) * 100 : 0;
+                  const tGm = computeWeightedGmPct(tTgtGp, tTgtDpp);
+                  return (
+                    <tfoot className="sticky bottom-0 z-20">
+                      <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold">
+                        <td className="sticky left-0 z-30 bg-[#DDD5B8] dark:bg-slate-800 border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2">
+                          Total ({processedDimensionSummaryRows.length} {dimensionKey})
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                          {tItems.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                          {tStok.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                          {tHistQty.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                          {tTgtQty.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                          {formatTargetCurrency(tHistNs, currencyUnit)}
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                          {formatTargetCurrency(tTgtDpp, currencyUnit)}
+                        </td>
+                        <td
+                          className={`border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num ${
+                            tGrowth >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600'
+                          }`}
+                        >
+                          {formatPercent(tGrowth, true, 1)}
+                        </td>
+                        <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                          {formatTargetCurrency(tTgtGp, currencyUnit)}
+                        </td>
+                        <td className="border-t-2 border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                          {formatPercent(tGm, false, 1)}
+                        </td>
+                      </tr>
+                    </tfoot>
+                  );
+                })()}
+              </table>
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              ref={itemScrollRef}
+              onScroll={(e) => setItemScrollTop(e.currentTarget.scrollTop)}
+              className="overflow-auto max-h-[68vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800"
+            >
+              <table className="w-full text-[11px] border-separate border-spacing-0">
             <thead>
               <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
-                <th className="sticky top-0 left-0 z-30 w-[112px] min-w-[112px] max-w-[112px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left">
+                <th
+                  rowSpan={2}
+                  className="sticky top-0 left-0 z-30 w-[112px] min-w-[112px] max-w-[112px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left"
+                >
                   <ExcelHeaderFilter
                     label="SKU"
                     colKey="itemCode"
@@ -3319,7 +3231,10 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                     searchPlaceholder="Cari SKU..."
                   />
                 </th>
-                <th className="sticky top-0 left-[112px] z-30 w-[205px] min-w-[205px] max-w-[205px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]">
+                <th
+                  rowSpan={2}
+                  className="sticky top-0 left-[112px] z-30 w-[205px] min-w-[205px] max-w-[205px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-left shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
+                >
                   <ExcelHeaderFilter
                     label="Item Name"
                     colKey="itemName"
@@ -3339,26 +3254,101 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                 </th>
                 {[
                   { label: 'Tag', colKey: 'tag' },
-                  { label: 'Product Role', colKey: 'productRole' },
-                  { label: 'Dept', colKey: 'dept' },
-                  { label: 'Sub Dept', colKey: 'subdept' },
-                  { label: 'Category', colKey: 'category' },
-                  { label: 'Subcategory', colKey: 'subcategory' },
                   { label: 'Stok DC', colKey: 'stokDc', align: 'right' as const, isNumeric: true },
                   { label: 'Stok Toko', colKey: 'stokToko', align: 'right' as const, isNumeric: true },
                   { label: 'Total Stok', colKey: 'totalStok', align: 'right' as const, isNumeric: true },
-                  { label: 'History Qty', colKey: 'historyQty', align: 'right' as const, isNumeric: true },
-                  { label: 'Target Qty', colKey: 'targetQty', align: 'right' as const, isNumeric: true },
+                ].map((col) => (
+                  <th
+                    key={col.colKey}
+                    rowSpan={2}
+                    className={`sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 whitespace-nowrap ${
+                      col.align === 'right' ? 'text-right' : 'text-left'
+                    }`}
+                  >
+                    <ExcelHeaderFilter
+                      label={col.label}
+                      colKey={col.colKey}
+                      align={col.align}
+                      isNumeric={col.isNumeric}
+                      getOptions={() =>
+                        buildColumnFilterOptions(activeItemsDerived, itemFilterGetters[col.colKey], {
+                          isNumeric: col.isNumeric,
+                        })
+                      }
+                      selectedValues={itemColFilters[col.colKey] ?? []}
+                      onApplyFilter={(vals, isAll) => setItemColFilter(col.colKey, vals, isAll)}
+                      sortState={itemExcelSort}
+                      onSortChange={(next) => {
+                        setItemExcelSort(next);
+                        setPage(1);
+                      }}
+                    />
+                  </th>
+                ))}
+                <th
+                  colSpan={3}
+                  className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                >
+                  Sales QTY
+                </th>
+                <th
+                  colSpan={3}
+                  className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                >
+                  Net Sales
+                </th>
+                <th
+                  colSpan={1}
+                  className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                >
+                  Gross Profit
+                </th>
+                <th
+                  colSpan={1}
+                  className="sticky top-0 z-20 h-[28px] py-1 px-2 text-center bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 whitespace-nowrap"
+                >
+                  GM%
+                </th>
+                {[
+                  { label: 'Dasar Alokasi', colKey: 'dasarAlokasi' },
+                  { label: 'Status Stok', colKey: 'statusStok' },
+                ].map((col) => (
+                  <th
+                    key={col.colKey}
+                    rowSpan={2}
+                    className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 whitespace-nowrap text-left"
+                  >
+                    <ExcelHeaderFilter
+                      label={col.label}
+                      colKey={col.colKey}
+                      getOptions={() =>
+                        buildColumnFilterOptions(activeItemsDerived, itemFilterGetters[col.colKey])
+                      }
+                      selectedValues={itemColFilters[col.colKey] ?? []}
+                      onApplyFilter={(vals, isAll) => setItemColFilter(col.colKey, vals, isAll)}
+                      sortState={itemExcelSort}
+                      onSortChange={(next) => {
+                        setItemExcelSort(next);
+                        setPage(1);
+                      }}
+                    />
+                  </th>
+                ))}
+              </tr>
+              <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                {[
+                  { label: historyPeriodShortLabel, colKey: 'historyQty', align: 'right' as const, isNumeric: true },
+                  { label: targetPeriodShortLabel, colKey: 'targetQty', align: 'right' as const, isNumeric: true },
                   { label: 'Growth Qty', colKey: 'growthQtyPct', align: 'right' as const, isNumeric: true },
                   {
-                    label: 'History NS DPP',
+                    label: historyPeriodShortLabel,
                     colKey: 'historyDpp',
                     align: 'right' as const,
                     isNumeric: true,
                     isCurrency: true,
                   },
                   {
-                    label: 'Target NS DPP',
+                    label: targetPeriodShortLabel,
                     colKey: 'targetDpp',
                     align: 'right' as const,
                     isNumeric: true,
@@ -3366,24 +3356,22 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                   },
                   { label: 'Growth', colKey: 'nsGrowthPct', align: 'right' as const, isNumeric: true },
                   {
-                    label: 'Target GP',
+                    label: targetPeriodShortLabel,
                     colKey: 'targetGp',
                     align: 'right' as const,
                     isNumeric: true,
                     isCurrency: true,
                   },
                   {
-                    label: 'Target GM%',
+                    label: targetPeriodShortLabel,
                     colKey: 'actualTargetGmPct',
                     align: 'right' as const,
                     isNumeric: true,
                   },
-                  { label: 'Dasar Alokasi', colKey: 'dasarAlokasi' },
-                  { label: 'Status Stok', colKey: 'statusStok' },
                 ].map((col) => (
                   <th
                     key={col.colKey}
-                    className={`sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 whitespace-nowrap ${
+                    className={`sticky top-[28px] z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 whitespace-nowrap ${
                       col.align === 'right' ? 'text-right' : 'text-left'
                     }`}
                   >
@@ -3413,7 +3401,24 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
               </tr>
             </thead>
             <tbody>
-              {pagedItems.map((d) => {
+              {(() => {
+                const ROW_H = 36;
+                const OVERSCAN = 15;
+                const VISIBLE = 24;
+                const total = filteredItems.length;
+                const startIdx = Math.max(0, Math.floor(itemScrollTop / ROW_H) - OVERSCAN);
+                const endIdx = Math.min(total, startIdx + VISIBLE + OVERSCAN * 2);
+                const topPad = startIdx * ROW_H;
+                const bottomPad = Math.max(0, (total - endIdx) * ROW_H);
+                const visibleSlice = filteredItems.slice(startIdx, endIdx);
+                return (
+                  <>
+                    {topPad > 0 && (
+                      <tr aria-hidden="true">
+                        <td colSpan={16} style={{ height: `${topPad}px`, padding: 0, border: 0 }} />
+                      </tr>
+                    )}
+                    {visibleSlice.map((d) => {
                 const handleUpdateTargetQty = (qty: number) => {
                   if (!canEdit || d.isPromoLocked) return;
                   setServerDimSummaries(null);
@@ -3522,21 +3527,6 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                         {d.tag}
                       </span>
                     </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap font-medium text-[#5C4E0E] dark:text-slate-200">
-                      {d.productRole}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
-                      {d.dept}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
-                      {d.subdept}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
-                      {d.category}
-                    </td>
-                    <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 whitespace-nowrap">
-                      {d.subcategory}
-                    </td>
                     <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num">
                       {d.stokDc.toLocaleString('id-ID')}
                     </td>
@@ -3623,22 +3613,98 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                   </tr>
                 );
               })}
+                    {bottomPad > 0 && (
+                      <tr aria-hidden="true">
+                        <td colSpan={16} style={{ height: `${bottomPad}px`, padding: 0, border: 0 }} />
+                      </tr>
+                    )}
+                  </>
+                );
+              })()}
             </tbody>
+            {filteredItems.length > 0 && (() => {
+              let tDc = 0;
+              let tToko = 0;
+              let tStok = 0;
+              let tHistQty = 0;
+              let tTgtQty = 0;
+              let tHistDpp = 0;
+              let tTgtDpp = 0;
+              let tTgtGp = 0;
+              for (const d of filteredItems) {
+                tDc += d.stokDc;
+                tToko += d.stokToko;
+                tStok += d.totalStok;
+                tHistQty += d.historyQty;
+                tTgtQty += d.targetQty;
+                tHistDpp += d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
+                tTgtDpp += d.targetDpp;
+                tTgtGp += d.targetGp;
+              }
+              const tQtyGrowth = tHistQty > 0 ? ((tTgtQty - tHistQty) / tHistQty) * 100 : 0;
+              const tNsGrowth = tHistDpp > 0 ? ((tTgtDpp - tHistDpp) / tHistDpp) * 100 : 0;
+              const tGm = computeWeightedGmPct(tTgtGp, tTgtDpp);
+              return (
+                <tfoot className="sticky bottom-0 z-20">
+                  <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-white font-bold">
+                    <td className="sticky left-0 z-30 w-[112px] min-w-[112px] max-w-[112px] bg-[#DDD5B8] dark:bg-slate-800 border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2">
+                      Total
+                    </td>
+                    <td className="sticky left-[112px] z-30 w-[205px] min-w-[205px] max-w-[205px] bg-[#DDD5B8] dark:bg-slate-800 border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                      {filteredItems.length.toLocaleString('id-ID')} SKU
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2">-</td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num">
+                      {tDc.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num">
+                      {tToko.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num">
+                      {tStok.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num">
+                      {tHistQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num">
+                      {tTgtQty.toLocaleString('id-ID')}
+                    </td>
+                    <td
+                      className={`border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num ${
+                        tQtyGrowth >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600'
+                      }`}
+                    >
+                      {formatPercent(tQtyGrowth, true, 1)}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatTargetCurrency(tHistDpp, currencyUnit)}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatTargetCurrency(tTgtDpp, currencyUnit)}
+                    </td>
+                    <td
+                      className={`border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num ${
+                        tNsGrowth >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-600'
+                      }`}
+                    >
+                      {formatPercent(tNsGrowth, true, 1)}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatTargetCurrency(tTgtGp, currencyUnit)}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2 text-right font-mono-num">
+                      {formatPercent(tGm, false, 1)}
+                    </td>
+                    <td className="border-t-2 border-r border-[#C9BE98] dark:border-slate-700 px-2 py-2">-</td>
+                    <td className="border-t-2 border-[#C9BE98] dark:border-slate-700 px-2 py-2">-</td>
+                  </tr>
+                </tfoot>
+              );
+            })()}
           </table>
         </div>
-
-        <ModuleTablePagination
-          currentPage={page}
-          totalItems={filteredItems.length}
-          pageSize={pageSize}
-          pageSizeOptions={[25, 50]}
-          onPageChange={setPage}
-          onPageSizeChange={(sz) => {
-            setPageSize(sz);
-            setPage(1);
-          }}
-          unitLabel="item"
-        />
+          </>
+        )}
       </div>
 
       {/* PANEL 3 — Harga Grosir (Target > Simulasi Target > Store) */}

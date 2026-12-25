@@ -136,6 +136,11 @@ const SimulasiTargetView = lazy(() =>
     default: m.SimulasiTargetView,
   }))
 );
+const ForecastView = lazy(() =>
+  import('./components/views/ForecastView').then((m) => ({
+    default: m.ForecastView,
+  }))
+);
 const ReportGmView = lazy(() =>
   import('./components/views/ReportGmView').then((m) => ({
     default: m.ReportGmView,
@@ -483,6 +488,8 @@ const DashboardShell: React.FC = () => {
         return <PurchaseOrderView key="po-monitoring" mode="monitoring" />;
       case 'inv-po-report':
         return <PurchaseOrderView key="po-report" mode="report" />;
+      case 'inv-forecast':
+        return <ForecastView />;
       case 'report-monthly-pptx':
         return <MonthlyReportPptxView />;
       case 'monitoring-upload':

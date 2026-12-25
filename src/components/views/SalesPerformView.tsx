@@ -2359,29 +2359,6 @@ export const SalesPerformView: React.FC = () => {
         <WorkspaceFilterBar showStore showPeriod showLySwitch align="left" />
 
         <div className="no-print flex flex-wrap items-center gap-2 ml-auto pl-3 border-l border-slate-200/80 dark:border-slate-800">
-          {/* Penuh / Jutaan / Miliyaran Switch */}
-          <div className="flex items-center p-1 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs">
-            {(
-              [
-                { id: 'full', label: 'Penuh (Rp)' },
-                { id: 'million', label: 'Jutaan (Jt)' },
-                { id: 'billion', label: 'Miliyaran (M)' },
-              ] as Array<{ id: DisplayUnit; label: string }>
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setDisplayUnit(opt.id)}
-                className={`px-2.5 py-1 rounded-lg font-semibold transition-colors whitespace-nowrap ${
-                  unit === opt.id
-                    ? 'bg-[#F9A602] text-white shadow-sm'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
 
           <SlideshowTriggerButton onClick={() => setSlideshowOpen(true)} />
 

@@ -104,12 +104,6 @@ const STACKED_TABLES: Array<{
   },
 ];
 
-const UNIT_OPTIONS: Array<{ id: DisplayUnit; label: string }> = [
-  { id: 'full', label: 'Penuh (Rp)' },
-  { id: 'million', label: 'Jutaan (Jt)' },
-  { id: 'billion', label: 'Miliyaran (M)' },
-];
-
 export const QtyRangeAnalysisSection: React.FC = () => {
   const {
     accessibleBranches: branches,
@@ -120,7 +114,6 @@ export const QtyRangeAnalysisSection: React.FC = () => {
     currentUser,
     refreshVersion,
     resolveItemHierarchy,
-    setDisplayUnit,
     pushToast,
   } = useRetailStore();
 
@@ -1029,24 +1022,6 @@ export const QtyRangeAnalysisSection: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Unit Display Switcher */}
-          <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
-            {UNIT_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setDisplayUnit(opt.id)}
-                className={`px-2.5 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                  unit === opt.id
-                    ? 'bg-[#F9A602] text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
           {canExport && (
             <button
               type="button"

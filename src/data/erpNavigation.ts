@@ -296,6 +296,13 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         ],
       },
       {
+        id: 'inv-forecast',
+        label: 'Forecast',
+        icon: TrendingUp,
+        section: 'Inventory & Stock',
+        targetMenu: 'inv-forecast',
+      },
+      {
         id: 'inv-monitoring-return',
         label: 'Monitoring Return',
         icon: RotateCcw,
@@ -942,6 +949,7 @@ export function deriveAllowedNavIdsFromMenus(allowedMenus: MenuKey[]): string[] 
       'inv-po-jwp',
       'inv-po-monitoring',
       'inv-po-report',
+      'inv-forecast',
       'inv-flush-out-food',
       'inv-flush-out-nonfood',
       'inv-monitoring-return'
@@ -1075,6 +1083,7 @@ const LEGACY_NAV_ID_ALIASES: Record<string, string[]> = {
     'inv-mino-pkm',
     'inv-po-jwp',
     'inv-po-monitoring',
+    'inv-forecast',
     'inv-po-report',
   ],
   'ar-inventory': ['ar-inventory-oos', 'ar-inventory-dsi', 'ar-inventory-stock'],
@@ -1132,9 +1141,16 @@ export function getEffectiveAllowedNavSet(permissions?: {
         if (validSelectableIds.has(campId)) out.add(campId);
       }
     }
-    if (out.has('inv-product-view') || out.has('inv-mino-pkm') || out.has('seting')) {
+    if (
+      out.has('inv-product-view') ||
+      out.has('inv-mino-pkm') ||
+      out.has('inv-po-jwp') ||
+      out.has('inv-po-monitoring') ||
+      out.has('seting')
+    ) {
       if (validSelectableIds.has('inv-flush-out-food')) out.add('inv-flush-out-food');
       if (validSelectableIds.has('inv-flush-out-nonfood')) out.add('inv-flush-out-nonfood');
+      if (validSelectableIds.has('inv-forecast')) out.add('inv-forecast');
       if (validSelectableIds.has('inv-monitoring-return')) out.add('inv-monitoring-return');
     }
     if (out.has('mp-report-sales') || out.has('seting')) {

@@ -13,6 +13,7 @@ export type MenuKey =
   | 'inv-po-jwp'
   | 'inv-po-monitoring'
   | 'inv-po-report'
+  | 'inv-forecast'
   | 'report-monthly-pptx'
   | 'report-member'
   | 'report-promo'

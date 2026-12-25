@@ -82,12 +82,6 @@ interface FlattenedDetailDisplayItem {
   remainingCount?: number;
 }
 
-const UNIT_OPTIONS: Array<{ id: DisplayUnit; label: string }> = [
-  { id: 'full', label: 'Penuh (Rp)' },
-  { id: 'million', label: 'Jutaan (Jt)' },
-  { id: 'billion', label: 'Miliyaran (M)' },
-];
-
 export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> = ({
   groupBy,
   onChangeGroupBy,
@@ -109,7 +103,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
   currMonthLabel,
   onExportPdf,
 }) => {
-  const { settings, currentUser, setDisplayUnit } = useRetailStore();
+  const { settings, currentUser } = useRetailStore();
 
   const canExport = currentUser?.permissions.canExport ?? false;
 
@@ -499,9 +493,49 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 space-y-4">
         {/* Title Only + Sub-tabs (Detail Sales | Analisis Range QTY) + Ekspor PDF */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-base font-bold text-slate-900 dark:text-white">
-            {activeTab === 'detail' ? 'Detail Sales' : 'Analisis Range QTY'}
-          </h2>
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-base font-bold text-slate-900 dark:text-white whitespace-nowrap">
+              {activeTab === 'detail' ? 'Detail Sales' : 'Analisis Range QTY'}
+            </h2>
+
+            {activeTab === 'detail' && (
+              <div className="no-print flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Tampilkan Baris per:
+                </span>
+                <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
+                  {HIERARCHY_LEVELS.map((lvl) => (
+                    <button
+                      key={lvl.id}
+                      type="button"
+                      onClick={() => {
+                        onChangeGroupBy(lvl.id);
+                        setOpenHierarchyLevel(null);
+                      }}
+                      className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        groupBy === lvl.id
+                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(isFiltered || hasHierarchyFilter) && (
+                  <button
+                    type="button"
+                    onClick={handleResetAllFilters}
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#F9A602] hover:underline whitespace-nowrap ml-1"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Reset Filter</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="no-print flex flex-wrap items-center gap-2.5">
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
@@ -550,63 +584,6 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
         {/* TAB 1: DETAIL SALES TABLE */}
         {activeTab === 'detail' && (
           <div className="space-y-3">
-            {/* Toolbar Row 1: Left = Tampilkan Baris per | Right = Penuh / Jutaan / Miliyaran */}
-            <div className="no-print pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                  Tampilkan Baris per:
-                </span>
-                <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
-                  {HIERARCHY_LEVELS.map((lvl) => (
-                    <button
-                      key={lvl.id}
-                      type="button"
-                      onClick={() => {
-                        onChangeGroupBy(lvl.id);
-                        setOpenHierarchyLevel(null);
-                      }}
-                      className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap shrink-0 ${
-                        groupBy === lvl.id
-                          ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                          : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {lvl.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Number Format Toggle: Penuh / Jutaan / Miliyaran */}
-              <div className="flex items-center gap-2">
-                {(isFiltered || hasHierarchyFilter) && (
-                  <button
-                    type="button"
-                    onClick={handleResetAllFilters}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#F9A602] hover:underline whitespace-nowrap"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                    <span>Reset Filter</span>
-                  </button>
-                )}
-                <div className="flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs">
-                  {UNIT_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setDisplayUnit(opt.id)}
-                      className={`px-2.5 py-1.5 rounded-lg font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                        unit === opt.id
-                          ? 'bg-[#F9A602] text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
 
             {/* Unified Freeze-Pane Table Card: Filter Bar Menempel Langsung di Atas Kolom Header */}
             <div className="rounded-xl border border-slate-200 dark:border-slate-700 overflow-hidden bg-white dark:bg-slate-900">

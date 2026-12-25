@@ -326,6 +326,8 @@ export const ReportPromoView: React.FC = () => {
     setCalendarComparisonMode,
     ensureTransactionRangesLoaded,
     filters,
+    settings,
+    setDisplayUnit,
     currentUser,
     pushToast,
   } = useRetailStore();
@@ -357,7 +359,9 @@ export const ReportPromoView: React.FC = () => {
   const [cutOffISO, setCutOffISO] = useState<string>(() =>
     buildIso(initialDateParts.year, initialDateParts.month, initialDateParts.day)
   );
-  const [displayInMillion, setDisplayInMillion] = useState<boolean>(false);
+  const displayInMillion = settings.displayUnit !== 'full';
+  const setDisplayInMillion = (inMillion: boolean) =>
+    setDisplayUnit(inMillion ? 'million' : 'full');
 
   // Branch filter (multi-select synced initially with global TopBar filter)
   const [branchFilterEncoded, setBranchFilterEncoded] = useState<string>(
