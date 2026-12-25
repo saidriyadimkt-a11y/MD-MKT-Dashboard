@@ -5,11 +5,14 @@ import {
   BadgeDollarSign,
   Check,
   Download,
+  Filter,
   Plus,
+  RotateCcw,
   Save,
   Search,
   X,
 } from 'lucide-react';
+import { ExcelColumnFilter, type ExcelFilterOption } from '../common/ExcelColumnFilter';
 import type { Branch, Product } from '../../types/retail';
 import { formatIDR } from '../../utils/formatters';
 import { getTodayISO } from '../../utils/currentDate';
@@ -33,7 +36,22 @@ export interface ProductViewPriceSimEntry {
   hargaJualExistOverride?: number | null;
   hargaPromoOverride?: number | null;
   hargaJualSuggest: number;
+  source?: 'manual' | 'filter';
 }
+
+interface SimPriceHierarchyFilters {
+  dept: string[];
+  subdept: string[];
+  category: string[];
+  subcategory: string[];
+}
+
+const EMPTY_SIM_FILTERS: SimPriceHierarchyFilters = {
+  dept: [],
+  subdept: [],
+  category: [],
+  subcategory: [],
+};
 
 const STORAGE_KEY = 'mdmkt_product_view_price_sim_v1';
 
@@ -129,6 +147,8 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
 }) => {
   const [addPickerOpen, setAddPickerOpen] = useState(false);
   const [addSearch, setAddSearch] = useState('');
+  const [simFilters, setSimFilters] = useState<SimPriceHierarchyFilters>(EMPTY_SIM_FILTERS);
+  const [dismissedCodes, setDismissedCodes] = useState<Set<string>>(() => new Set());
   const [addPopoverPos, setAddPopoverPos] = useState<{ top: number; left: number; width: number }>({
     top: 0,
     left: 0,
@@ -216,19 +236,94 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
     return null;
   };
 
-  const existingCodeKeys = useMemo(() => {
-    const s = new Set<string>();
+  const hasActiveSimFilter =
+    simFilters.dept.length > 0 ||
+    simFilters.subdept.length > 0 ||
+    simFilters.category.length > 0 ||
+    simFilters.subcategory.length > 0;
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.status !== 'Inactive'),
+    [products]
+  );
+
+  const simFilterOptions = useMemo(() => {
+    const deptCounts = new Map<string, number>();
+    const subdeptCounts = new Map<string, number>();
+    const catCounts = new Map<string, number>();
+    const subcatCounts = new Map<string, number>();
+
+    const fDept = simFilters.dept.length > 0 ? new Set(simFilters.dept) : null;
+    const fSubdept = simFilters.subdept.length > 0 ? new Set(simFilters.subdept) : null;
+    const fCat = simFilters.category.length > 0 ? new Set(simFilters.category) : null;
+
+    for (let i = 0; i < activeProducts.length; i++) {
+      const p = activeProducts[i];
+      const dVal = (p.dept || '').trim() || '(Tanpa Dept)';
+      const sdVal = (p.subdept || '').trim() || '(Tanpa Subdept)';
+      const cVal = (p.category || '').trim() || '(Tanpa Category)';
+      const scVal = (p.subcategory || '').trim() || '(Tanpa Subcategory)';
+
+      deptCounts.set(dVal, (deptCounts.get(dVal) ?? 0) + 1);
+      if (!fDept || fDept.has(dVal)) {
+        subdeptCounts.set(sdVal, (subdeptCounts.get(sdVal) ?? 0) + 1);
+        if (!fSubdept || fSubdept.has(sdVal)) {
+          catCounts.set(cVal, (catCounts.get(cVal) ?? 0) + 1);
+          if (!fCat || fCat.has(cVal)) {
+            subcatCounts.set(scVal, (subcatCounts.get(scVal) ?? 0) + 1);
+          }
+        }
+      }
+    }
+
+    const toOpts = (m: Map<string, number>): ExcelFilterOption[] =>
+      Array.from(m.entries())
+        .sort(([a], [b]) => a.localeCompare(b, 'id'))
+        .map(([val, cnt]) => ({
+          value: val,
+          label: val,
+          rightText: cnt.toLocaleString('id-ID'),
+        }));
+
+    return {
+      dept: toOpts(deptCounts),
+      subdept: toOpts(subdeptCounts),
+      category: toOpts(catCounts),
+      subcategory: toOpts(subcatCounts),
+    };
+  }, [activeProducts, simFilters.dept, simFilters.subdept, simFilters.category]);
+
+  const applySimFilter = (
+    key: keyof SimPriceHierarchyFilters,
+    nextValues: string[],
+    isAllSelected: boolean
+  ) => {
+    const resolved = isAllSelected || nextValues.length === 0 ? [] : nextValues;
+    setDismissedCodes(new Set());
+    setSimFilters((prev) => {
+      const next: SimPriceHierarchyFilters = { ...prev, [key]: resolved };
+      if (key === 'dept') {
+        next.subdept = [];
+        next.category = [];
+        next.subcategory = [];
+      } else if (key === 'subdept') {
+        next.category = [];
+        next.subcategory = [];
+      } else if (key === 'category') {
+        next.subcategory = [];
+      }
+      return next;
+    });
+  };
+
+  const entryByCodeMap = useMemo(() => {
+    const map = new Map<string, ProductViewPriceSimEntry>();
     entries.forEach((e) => {
       const k = normalizeItemCodeLoose(e.itemCode) || e.itemCode.trim().toLowerCase();
-      if (k) s.add(k);
+      if (k) map.set(k, e);
     });
-    return s;
+    return map;
   }, [entries]);
-
-  const addSearchResults = useMemo(
-    () => searchProductsForProductView(products, specsMap, addSearch, 50),
-    [products, specsMap, addSearch]
-  );
 
   const resolveProductMeta = (p: Product) =>
     resolveProductViewData({
@@ -240,6 +335,67 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
       promoByItem,
     });
 
+  const visibleEntries = useMemo(() => {
+    if (!hasActiveSimFilter) {
+      return entries.filter((e) => e.source === 'manual');
+    }
+    const fDept = simFilters.dept.length > 0 ? new Set(simFilters.dept) : null;
+    const fSubdept = simFilters.subdept.length > 0 ? new Set(simFilters.subdept) : null;
+    const fCat = simFilters.category.length > 0 ? new Set(simFilters.category) : null;
+    const fSubcat = simFilters.subcategory.length > 0 ? new Set(simFilters.subcategory) : null;
+
+    const result: ProductViewPriceSimEntry[] = [];
+    const seenKeys = new Set<string>();
+
+    for (let i = 0; i < activeProducts.length; i++) {
+      const p = activeProducts[i];
+      const dVal = (p.dept || '').trim() || '(Tanpa Dept)';
+      const sdVal = (p.subdept || '').trim() || '(Tanpa Subdept)';
+      const cVal = (p.category || '').trim() || '(Tanpa Category)';
+      const scVal = (p.subcategory || '').trim() || '(Tanpa Subcategory)';
+      if (fDept && !fDept.has(dVal)) continue;
+      if (fSubdept && !fSubdept.has(sdVal)) continue;
+      if (fCat && !fCat.has(cVal)) continue;
+      if (fSubcat && !fSubcat.has(scVal)) continue;
+
+      const code = (p.itemCode || p.sku || '').trim();
+      if (!code) continue;
+      const key = normalizeItemCodeLoose(code) || code.toLowerCase();
+      if (seenKeys.has(key) || dismissedCodes.has(key)) continue;
+      seenKeys.add(key);
+
+      const existing = entryByCodeMap.get(key);
+      if (existing) {
+        result.push(existing);
+      } else {
+        const res = resolveProductMeta(p);
+        result.push({
+          id: `pvsim::${key}`,
+          itemCode: code,
+          itemNameFallback: res.itemName,
+          tagFallback: res.tag,
+          hargaJualSuggest: Math.round(res.hargaJual || 0),
+          source: 'filter',
+        });
+      }
+    }
+    return result;
+  }, [hasActiveSimFilter, entries, activeProducts, simFilters, dismissedCodes, entryByCodeMap]);
+
+  const existingCodeKeys = useMemo(() => {
+    const s = new Set<string>();
+    visibleEntries.forEach((e) => {
+      const k = normalizeItemCodeLoose(e.itemCode) || e.itemCode.trim().toLowerCase();
+      if (k) s.add(k);
+    });
+    return s;
+  }, [visibleEntries]);
+
+  const addSearchResults = useMemo(
+    () => searchProductsForProductView(products, specsMap, addSearch, 50),
+    [products, specsMap, addSearch]
+  );
+
   const handleAddProduct = (p: Product) => {
     const code = (p.itemCode || p.sku || '').trim();
     if (!code) return;
@@ -248,20 +404,42 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
       onNotify(`Item ${code} sudah ada di tabel Simulasi Harga.`, 'info');
       return;
     }
+    setDismissedCodes((prev) => {
+      if (!prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.delete(key);
+      return next;
+    });
     const resolved = resolveProductMeta(p);
     const defaultSuggest = Math.round(resolved.hargaJual || 0);
+    const existing = entryByCodeMap.get(key);
+    if (existing) {
+      onChangeEntries(
+        entries.map((e) => (e.id === existing.id ? { ...e, source: 'manual' } : e))
+      );
+      return;
+    }
     const nextEntry: ProductViewPriceSimEntry = {
       id: `pvsim::${key}::${Date.now()}`,
       itemCode: code,
       itemNameFallback: resolved.itemName,
       tagFallback: resolved.tag,
       hargaJualSuggest: defaultSuggest,
+      source: 'manual',
     };
     onChangeEntries([...entries, nextEntry]);
   };
 
-  const handleRemoveEntry = (id: string) => {
-    onChangeEntries(entries.filter((e) => e.id !== id));
+  const handleRemoveEntry = (row: ResolvedSimRow) => {
+    const key = normalizeItemCodeLoose(row.itemCode) || row.itemCode.trim().toLowerCase();
+    if (hasActiveSimFilter && key) {
+      setDismissedCodes((prev) => {
+        const next = new Set(prev);
+        next.add(key);
+        return next;
+      });
+    }
+    onChangeEntries(entries.filter((e) => e.id !== row.entry.id));
   };
 
   const formatIntInput = (val: number): string => {
@@ -269,33 +447,39 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
     return rounded > 0 ? rounded.toLocaleString('id-ID') : '';
   };
 
-  const handleUpdateHpp = (id: string, rawStr: string) => {
-    const digits = rawStr.replace(/[^\d]/g, '');
-    const num = digits === '' ? null : Math.max(0, Number(digits) || 0);
-    onChangeEntries(
-      entries.map((e) => (e.id === id ? { ...e, hppOverride: num } : e))
-    );
+  const upsertEntryPatch = (
+    baseEntry: ProductViewPriceSimEntry,
+    patch: Partial<ProductViewPriceSimEntry>
+  ) => {
+    const exists = entries.some((e) => e.id === baseEntry.id);
+    if (exists) {
+      onChangeEntries(entries.map((e) => (e.id === baseEntry.id ? { ...e, ...patch } : e)));
+    } else {
+      onChangeEntries([...entries, { ...baseEntry, ...patch }]);
+    }
   };
 
-  const handleUpdateSuggest = (id: string, rawStr: string) => {
+  const handleUpdateHpp = (entry: ProductViewPriceSimEntry, rawStr: string) => {
+    const digits = rawStr.replace(/[^\d]/g, '');
+    const num = digits === '' ? null : Math.max(0, Number(digits) || 0);
+    upsertEntryPatch(entry, { hppOverride: num });
+  };
+
+  const handleUpdateSuggest = (entry: ProductViewPriceSimEntry, rawStr: string) => {
     const digits = rawStr.replace(/[^\d]/g, '');
     const num = digits === '' ? 0 : Math.max(0, Number(digits) || 0);
-    onChangeEntries(
-      entries.map((e) => (e.id === id ? { ...e, hargaJualSuggest: num } : e))
-    );
+    upsertEntryPatch(entry, { hargaJualSuggest: num });
   };
 
-  const handleUpdatePromo = (id: string, rawStr: string) => {
+  const handleUpdatePromo = (entry: ProductViewPriceSimEntry, rawStr: string) => {
     const digits = rawStr.replace(/[^\d]/g, '');
     const num = digits === '' ? null : Math.max(0, Number(digits) || 0);
-    onChangeEntries(
-      entries.map((e) => (e.id === id ? { ...e, hargaPromoOverride: num } : e))
-    );
+    upsertEntryPatch(entry, { hargaPromoOverride: num });
   };
 
   // Resolve all rows with live HPP, H.Jual Exist, Harga Promo, PPN Status, GM%, GM% Promo, GM% Suggest
   const resolvedRows: ResolvedSimRow[] = useMemo(() => {
-    return entries.map((entry) => {
+    return visibleEntries.map((entry) => {
       const prod = lookupProduct(entry.itemCode);
       if (prod) {
         const res = resolveProductMeta(prod);
@@ -368,7 +552,7 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
         gmDeltaPp,
       };
     });
-  }, [entries, productByCodeMap, branches, liveIndices, specsMap, promoByItem]);
+  }, [visibleEntries, productByCodeMap, branches, liveIndices, specsMap, promoByItem]);
 
   const summaryAvg = useMemo(() => {
     let gmExistSum = 0;
@@ -409,11 +593,11 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
       Tag: r.tag,
       HPP: Math.round(r.hpp),
       'H.Jual Exist': Math.round(r.hargaJualExist),
-      'Harga Promo': r.hargaPromo > 0 ? Math.round(r.hargaPromo) : 0,
-      'GM%': r.gmExistPct !== null ? Number(r.gmExistPct.toFixed(2)) : '',
-      'GM% Promo': r.gmPromoPct !== null ? Number(r.gmPromoPct.toFixed(2)) : '',
       'H.Jual Suggest': Math.round(r.hargaJualSuggest),
+      'H.Promo': r.hargaPromo > 0 ? Math.round(r.hargaPromo) : 0,
+      'GM% Exist': r.gmExistPct !== null ? Number(r.gmExistPct.toFixed(2)) : '',
       'GM% Suggest': r.gmSuggestPct !== null ? Number(r.gmSuggestPct.toFixed(2)) : '',
+      'GM% Promo': r.gmPromoPct !== null ? Number(r.gmPromoPct.toFixed(2)) : '',
     }));
     const ws = XLSX.utils.json_to_sheet(exportRows);
     const wb = XLSX.utils.book_new();
@@ -456,11 +640,66 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
             Tabel Simulasi Harga
           </h2>
           <span className="px-2 py-0.5 rounded-full text-[10px] font-mono-num font-bold bg-indigo-100/80 dark:bg-indigo-950/70 text-[#5E5CE6] dark:text-indigo-300">
-            {entries.length} Item
+            {resolvedRows.length} Item
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {/* Standardized Excel-Style Hierarchy Filter Bar (Sebelah kiri + Item) */}
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-0.5">
+            <Filter className="w-3 h-3 text-[#5E5CE6]" />
+            <span>Filter:</span>
+          </span>
+          <ExcelColumnFilter
+            variant="pill"
+            label="Dept"
+            shortLabel="Dept"
+            options={simFilterOptions.dept}
+            selectedValues={simFilters.dept}
+            emptyMeansAll
+            onApply={(vals, isAll) => applySimFilter('dept', vals, isAll)}
+          />
+          <ExcelColumnFilter
+            variant="pill"
+            label="Subdept"
+            shortLabel="Subdept"
+            options={simFilterOptions.subdept}
+            selectedValues={simFilters.subdept}
+            emptyMeansAll
+            onApply={(vals, isAll) => applySimFilter('subdept', vals, isAll)}
+          />
+          <ExcelColumnFilter
+            variant="pill"
+            label="Category"
+            shortLabel="Category"
+            options={simFilterOptions.category}
+            selectedValues={simFilters.category}
+            emptyMeansAll
+            onApply={(vals, isAll) => applySimFilter('category', vals, isAll)}
+          />
+          <ExcelColumnFilter
+            variant="pill"
+            label="Subcategory"
+            shortLabel="Subcategory"
+            options={simFilterOptions.subcategory}
+            selectedValues={simFilters.subcategory}
+            emptyMeansAll
+            onApply={(vals, isAll) => applySimFilter('subcategory', vals, isAll)}
+          />
+          {hasActiveSimFilter && (
+            <button
+              type="button"
+              onClick={() => {
+                setSimFilters(EMPTY_SIM_FILTERS);
+                setDismissedCodes(new Set());
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-[#5E5CE6] dark:text-indigo-300 hover:underline whitespace-nowrap cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Reset Filter</span>
+            </button>
+          )}
+
           {/* + Item Pembanding Button (Popover rendered via Portal z-[9999] on top of all tables) */}
           <button
             ref={addBtnRef}
@@ -561,7 +800,7 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
               document.body
             )}
 
-          {entries.length > 0 && (
+          {resolvedRows.length > 0 && (
             <>
               <button
                 type="button"
@@ -605,15 +844,15 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
               <th className="px-2.5 py-2.5 text-center whitespace-nowrap">Tag</th>
               <th className="px-3 py-2.5 text-right whitespace-nowrap">HPP</th>
               <th className="px-3 py-2.5 text-right whitespace-nowrap">H.Jual Exist</th>
-              <th className="px-3 py-2.5 text-right whitespace-nowrap">Harga Promo</th>
-              <th className="px-3 py-2.5 text-right whitespace-nowrap">GM%</th>
-              <th className="px-3 py-2.5 text-right whitespace-nowrap">GM% Promo</th>
               <th className="px-3 py-2.5 text-right whitespace-nowrap bg-indigo-100/70 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200">
                 H.Jual Suggest
               </th>
+              <th className="px-3 py-2.5 text-right whitespace-nowrap">H.Promo</th>
+              <th className="px-3 py-2.5 text-right whitespace-nowrap">GM% Exist</th>
               <th className="px-3 py-2.5 text-right whitespace-nowrap bg-indigo-100/70 dark:bg-indigo-950/50 text-indigo-900 dark:text-indigo-200">
-                GM%
+                GM% Suggest
               </th>
+              <th className="px-3 py-2.5 text-right whitespace-nowrap">GM% Promo</th>
               <th className="px-2 py-2.5 text-center w-9"></th>
             </tr>
           </thead>
@@ -621,7 +860,7 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
             {resolvedRows.length === 0 ? (
               <tr>
                 <td colSpan={11} className="py-10 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                  Belum ada item di tabel Simulasi Harga. Klik <strong>+ Item</strong> untuk menambahkan item pembanding.
+                  Pilih filter <strong>Dept / Subdept / Category / Subcategory</strong> di atas untuk menampilkan item aktif, atau klik <strong>+ Item</strong>.
                 </td>
               </tr>
             ) : (
@@ -672,7 +911,7 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
                         inputMode="numeric"
                         value={formatIntInput(r.hpp)}
                         placeholder="-"
-                        onChange={(e) => handleUpdateHpp(r.entry.id, e.target.value)}
+                        onChange={(e) => handleUpdateHpp(r.entry, e.target.value)}
                         className="w-28 px-2 py-1 rounded-lg text-right font-mono-num text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:border-[#5E5CE6] text-[#3B2314] dark:text-slate-100 outline-none"
                       />
                     </td>
@@ -681,13 +920,24 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
                       {r.hargaJualExist > 0 ? formatIDR(r.hargaJualExist) : '-'}
                     </td>
 
+                    <td className="px-2 py-1.5 text-right whitespace-nowrap bg-indigo-50/35 dark:bg-indigo-950/20">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formatIntInput(r.hargaJualSuggest)}
+                        placeholder="0"
+                        onChange={(e) => handleUpdateSuggest(r.entry, e.target.value)}
+                        className="w-28 px-2 py-1 rounded-lg text-right font-mono-num text-xs font-bold bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 focus:border-[#5E5CE6] dark:focus:border-[#F9A602] text-[#3B2314] dark:text-white outline-none"
+                      />
+                    </td>
+
                     <td className="px-2 py-1.5 text-right whitespace-nowrap">
                       <input
                         type="text"
                         inputMode="numeric"
                         value={formatIntInput(r.hargaPromo)}
                         placeholder="-"
-                        onChange={(e) => handleUpdatePromo(r.entry.id, e.target.value)}
+                        onChange={(e) => handleUpdatePromo(r.entry, e.target.value)}
                         className="w-24 px-2 py-1 rounded-lg text-right font-mono-num text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 focus:border-[#5E5CE6] text-slate-800 dark:text-slate-100 outline-none"
                       />
                     </td>
@@ -699,25 +949,6 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
                       title={`Basis pajak: ${r.ppnStatus}`}
                     >
                       {fmtPct(r.gmExistPct)}
-                    </td>
-
-                    <td
-                      className={`px-3 py-2 text-right font-mono-num font-bold whitespace-nowrap ${getMarginColorClass(
-                        r.gmPromoPct
-                      )}`}
-                    >
-                      {fmtPct(r.gmPromoPct)}
-                    </td>
-
-                    <td className="px-2 py-1.5 text-right whitespace-nowrap bg-indigo-50/35 dark:bg-indigo-950/20">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={formatIntInput(r.hargaJualSuggest)}
-                        placeholder="0"
-                        onChange={(e) => handleUpdateSuggest(r.entry.id, e.target.value)}
-                        className="w-28 px-2 py-1 rounded-lg text-right font-mono-num text-xs font-bold bg-white dark:bg-slate-900 border border-indigo-300 dark:border-indigo-700 focus:border-[#5E5CE6] dark:focus:border-[#F9A602] text-[#3B2314] dark:text-white outline-none"
-                      />
                     </td>
 
                     <td className="px-3 py-2 text-right font-mono-num whitespace-nowrap bg-indigo-50/35 dark:bg-indigo-950/20">
@@ -738,10 +969,18 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
                       )}
                     </td>
 
+                    <td
+                      className={`px-3 py-2 text-right font-mono-num font-bold whitespace-nowrap ${getMarginColorClass(
+                        r.gmPromoPct
+                      )}`}
+                    >
+                      {fmtPct(r.gmPromoPct)}
+                    </td>
+
                     <td className="px-2 py-2 text-center">
                       <button
                         type="button"
-                        onClick={() => handleRemoveEntry(r.entry.id)}
+                        onClick={() => handleRemoveEntry(r)}
                         className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                         title="Hapus baris"
                       >
@@ -756,17 +995,11 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
           {resolvedRows.length > 0 && (
             <tfoot>
               <tr className="bg-[#FAF6EF] dark:bg-slate-900 border-t-2 border-[#E6DCC6] dark:border-slate-700 font-bold text-[#3B2314] dark:text-white">
-                <td colSpan={6} className="px-3 py-2 text-xs">
+                <td colSpan={7} className="px-3 py-2 text-xs">
                   Rata-rata ({resolvedRows.length} SKU)
                 </td>
                 <td className={`px-3 py-2 text-right font-mono-num ${getMarginColorClass(summaryAvg.gmExist)}`}>
                   {fmtPct(summaryAvg.gmExist)}
-                </td>
-                <td className={`px-3 py-2 text-right font-mono-num ${getMarginColorClass(summaryAvg.gmPromo)}`}>
-                  {fmtPct(summaryAvg.gmPromo)}
-                </td>
-                <td className="px-3 py-2 text-right text-[11px] text-slate-500 dark:text-slate-400 bg-indigo-50/35 dark:bg-indigo-950/20">
-                  Avg GM% Suggest
                 </td>
                 <td
                   className={`px-3 py-2 text-right font-mono-num bg-indigo-50/35 dark:bg-indigo-950/20 ${getMarginColorClass(
@@ -774,6 +1007,9 @@ export const ProductViewPriceSimPanel: React.FC<ProductViewPriceSimPanelProps> =
                   )}`}
                 >
                   {fmtPct(summaryAvg.gmSuggest)}
+                </td>
+                <td className={`px-3 py-2 text-right font-mono-num ${getMarginColorClass(summaryAvg.gmPromo)}`}>
+                  {fmtPct(summaryAvg.gmPromo)}
                 </td>
                 <td />
               </tr>
