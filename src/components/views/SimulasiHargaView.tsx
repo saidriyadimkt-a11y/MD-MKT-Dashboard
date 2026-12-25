@@ -10,7 +10,9 @@ import {
   Download,
   Filter,
   Lock,
+  Minus,
   Percent,
+  Plus,
   RotateCcw,
   Save,
   Search,
@@ -477,6 +479,21 @@ export const SimulasiHargaView: React.FC = () => {
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(100);
+  const [viewGroupBy, setViewGroupBy] = useState<
+    'dept' | 'subdept' | 'category' | 'subcategory' | 'item'
+  >('item');
+  const [expandedTreeNodes, setExpandedTreeNodes] = useState<Set<string>>(() => new Set());
+  useEffect(() => {
+    setExpandedTreeNodes(new Set());
+  }, [viewGroupBy, periodKey]);
+  const toggleTreeNode = useCallback((nodeKey: string) => {
+    setExpandedTreeNodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeKey)) next.delete(nodeKey);
+      else next.add(nodeKey);
+      return next;
+    });
+  }, []);
   const [barDepts, setBarDepts] = useState<string[]>([]);
   const [barSubdepts, setBarSubdepts] = useState<string[]>([]);
   const [barCategories, setBarCategories] = useState<string[]>([]);
@@ -1265,6 +1282,206 @@ export const SimulasiHargaView: React.FC = () => {
     return filteredRows.slice(start, start + pageSize);
   }, [filteredRows, page, pageSize]);
 
+  interface HargaTreeRowMetrics {
+    name: string;
+    itemCount: number;
+    stok: number;
+    avgHpp: number;
+    avgActualHargaJual: number;
+    actualGmPct: number;
+    avgRecHargaJual: number;
+    recGmPct: number;
+    targetQty: number;
+    targetDppTotal: number;
+    targetGpTotal: number;
+    targetGmPct: number;
+  }
+
+  interface FlattenedHargaTreeNode {
+    key: string;
+    level: 'dept' | 'subdept' | 'category' | 'subcategory' | 'item';
+    depth: number;
+    metrics: HargaTreeRowMetrics;
+    hasChildren: boolean;
+    isExpanded: boolean;
+    leafItem?: (typeof filteredRows)[number];
+  }
+
+  const { flattenedHargaTreeRows, hargaTreeRootCount, hargaTreeTotals } = useMemo(() => {
+    if (viewGroupBy === 'item') {
+      return {
+        flattenedHargaTreeRows: [] as FlattenedHargaTreeNode[],
+        hargaTreeRootCount: 0,
+        hargaTreeTotals: null as HargaTreeRowMetrics | null,
+      };
+    }
+
+    const HIERARCHY: Array<'dept' | 'subdept' | 'category' | 'subcategory' | 'item'> = [
+      'dept',
+      'subdept',
+      'category',
+      'subcategory',
+      'item',
+    ];
+    const startIdx = HIERARCHY.indexOf(viewGroupBy);
+    if (startIdx < 0) {
+      return {
+        flattenedHargaTreeRows: [] as FlattenedHargaTreeNode[],
+        hargaTreeRootCount: 0,
+        hargaTreeTotals: null as HargaTreeRowMetrics | null,
+      };
+    }
+
+    const aggregateGroup = (
+      name: string,
+      entries: typeof filteredRows
+    ): HargaTreeRowMetrics => {
+      let stok = 0;
+      let targetQty = 0;
+      let targetDppTotal = 0;
+      let targetGpTotal = 0;
+      let actDppSum = 0;
+      let actGpSum = 0;
+      let recDppSum = 0;
+      let recGpSum = 0;
+      let hppWeighted = 0;
+      let actPriceWeighted = 0;
+      let recPriceWeighted = 0;
+      let weightSum = 0;
+      let hppSimple = 0;
+      let actPriceSimple = 0;
+      let recPriceSimple = 0;
+
+      for (let i = 0; i < entries.length; i++) {
+        const { row, derived } = entries[i];
+        const qtyWeight = Math.max(0, derived.recTargetQty);
+        stok += Math.round(row.stok ?? 0);
+        targetQty += derived.recTargetQty;
+        targetDppTotal += derived.targetDppTotal;
+        targetGpTotal += derived.targetGpTotal;
+        actDppSum += derived.actualDppTotal;
+        actGpSum += derived.actualGpTotal;
+        recDppSum += derived.recDppTotal;
+        recGpSum += derived.recGpTotal;
+        hppWeighted += row.hpp * qtyWeight;
+        actPriceWeighted += row.actualHargaJual * qtyWeight;
+        recPriceWeighted += derived.effectiveRecHargaJual * qtyWeight;
+        weightSum += qtyWeight;
+        hppSimple += row.hpp;
+        actPriceSimple += row.actualHargaJual;
+        recPriceSimple += derived.effectiveRecHargaJual;
+      }
+
+      const cnt = Math.max(1, entries.length);
+      return {
+        name,
+        itemCount: entries.length,
+        stok,
+        avgHpp: weightSum > 0 ? hppWeighted / weightSum : hppSimple / cnt,
+        avgActualHargaJual:
+          weightSum > 0 ? actPriceWeighted / weightSum : actPriceSimple / cnt,
+        actualGmPct: computeWeightedGmPct(actGpSum, actDppSum),
+        avgRecHargaJual: weightSum > 0 ? recPriceWeighted / weightSum : recPriceSimple / cnt,
+        recGmPct: computeWeightedGmPct(recGpSum, recDppSum),
+        targetQty,
+        targetDppTotal,
+        targetGpTotal,
+        targetGmPct: computeWeightedGmPct(targetGpTotal, targetDppTotal),
+      };
+    };
+
+    const out: FlattenedHargaTreeNode[] = [];
+    let rootCount = 0;
+
+    const visit = (
+      levelIdx: number,
+      depth: number,
+      parentKey: string,
+      entries: typeof filteredRows
+    ) => {
+      const level = HIERARCHY[levelIdx];
+      const nextLevelIdx = levelIdx + 1 < HIERARCHY.length ? levelIdx + 1 : -1;
+
+      if (level === 'item') {
+        const sortedLeaves = [...entries].sort(
+          (a, b) => b.derived.targetDppTotal - a.derived.targetDppTotal
+        );
+        for (let i = 0; i < sortedLeaves.length; i++) {
+          const entry = sortedLeaves[i];
+          const { row, derived } = entry;
+          out.push({
+            key: `${parentKey}::item:${row.itemCode}`,
+            level: 'item',
+            depth,
+            metrics: {
+              name: `${row.itemCode} — ${row.itemName}`,
+              itemCount: 1,
+              stok: Math.round(row.stok ?? 0),
+              avgHpp: row.hpp,
+              avgActualHargaJual: row.actualHargaJual,
+              actualGmPct: derived.actualGmPct,
+              avgRecHargaJual: derived.effectiveRecHargaJual,
+              recGmPct: derived.recGmPct,
+              targetQty: derived.recTargetQty,
+              targetDppTotal: derived.targetDppTotal,
+              targetGpTotal: derived.targetGpTotal,
+              targetGmPct: derived.targetGmPct,
+            },
+            hasChildren: false,
+            isExpanded: false,
+            leafItem: entry,
+          });
+        }
+        return;
+      }
+
+      const buckets = new Map<string, typeof filteredRows>();
+      for (let i = 0; i < entries.length; i++) {
+        const item = entries[i];
+        const key = (item.row[level] || 'Lainnya').trim() || 'Lainnya';
+        const list = buckets.get(key);
+        if (list) list.push(item);
+        else buckets.set(key, [item]);
+      }
+
+      const groups = Array.from(buckets.entries())
+        .map(([name, grpEntries]) => ({
+          name,
+          grpEntries,
+          metrics: aggregateGroup(name, grpEntries),
+        }))
+        .sort((a, b) => b.metrics.targetDppTotal - a.metrics.targetDppTotal);
+
+      if (depth === 0) rootCount = groups.length;
+
+      for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        const nodeKey = `${parentKey ? `${parentKey}::` : ''}${level}:${g.name}`;
+        const hasChildren = nextLevelIdx >= 0;
+        const isExpanded = hasChildren && expandedTreeNodes.has(nodeKey);
+        out.push({
+          key: nodeKey,
+          level,
+          depth,
+          metrics: g.metrics,
+          hasChildren,
+          isExpanded,
+        });
+        if (isExpanded && nextLevelIdx >= 0) {
+          visit(nextLevelIdx, depth + 1, nodeKey, g.grpEntries);
+        }
+      }
+    };
+
+    visit(startIdx, 0, '', filteredRows);
+    const totals = filteredRows.length > 0 ? aggregateGroup('Total', filteredRows) : null;
+    return {
+      flattenedHargaTreeRows: out,
+      hargaTreeRootCount: rootCount,
+      hargaTreeTotals: totals,
+    };
+  }, [filteredRows, viewGroupBy, expandedTreeNodes]);
+
   // KPI Summaries (reflecting filteredRows dynamically; NS DPP Rekomendasi === NS DPP Actual, Target Qty adjusts)
   const kpiTotals = useMemo(() => {
     let actDpp = 0;
@@ -1703,34 +1920,20 @@ export const SimulasiHargaView: React.FC = () => {
   return (
     <div className="space-y-5 animate-fade-in">
       {/* Header & Period Controls */}
-      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
-                Simulasi Harga &amp; Margin PPN 11%
-              </h1>
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FAF5E4] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 text-[11px] font-semibold text-[#5C4E0E] dark:text-indigo-300">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                Sync Target Store (All): {storeTargetMap.size || data.targetPlanningSyncCount} Item ·{' '}
-                {postedPromoMap.size || data.promoSyncCount} Promo
+      <div className="bg-white dark:bg-slate-900 rounded-2xl border border-[#E8E2CC] dark:border-slate-800 px-4 py-3 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-[#5C4E0E] dark:text-white tracking-tight">
+              Simulasi Harga &amp; Margin PPN 11%
+            </h1>
+            {isDirty && (
+              <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                • Belum disimpan
               </span>
-              <span
-                title="Target GM% ditarik otomatis dari menu Target GM% dengan prioritas: Target Item > Subcategory > Category > Subdept > Department > Product Role > Target Umum"
-                className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#DDD5B8]/60 dark:bg-amber-950/50 border border-[#C9BE98] dark:border-amber-800/70 text-[11px] font-semibold text-[#5C4E0E] dark:text-amber-300"
-              >
-                <Target className="w-3.5 h-3.5 text-[#7A6A22] dark:text-[#F9A602]" />
-                Sumber: Target GM% (Umum {masterTargetGm.targetGmTotalPct}%)
-              </span>
-              {isDirty && (
-                <span className="text-[11px] font-medium text-amber-700 dark:text-amber-400">
-                  • Belum disimpan
-                </span>
-              )}
-            </div>
+            )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <TableRefreshButton
               onRefresh={() => reloadPeriod(periodKey, { preserveMasterGm: true })}
             />
@@ -1750,31 +1953,11 @@ export const SimulasiHargaView: React.FC = () => {
               );
             })()}
 
-            <select
-              value=""
-              onChange={(e) => {
-                const pk = e.target.value;
-                if (!pk) return;
-                const [y, m] = pk.split('-').map(Number);
-                setSelectedYear(y);
-                setSelectedMonth(m);
-                void reloadPeriod(pk);
-              }}
-              className="px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200"
-            >
-              <option value="">Panggil Periode Tersimpan ({savedPeriods.length})</option>
-              {savedPeriods.map((sp) => (
-                <option key={sp.periodKey} value={sp.periodKey}>
-                  {sp.label} ({sp.itemCount} item)
-                </option>
-              ))}
-            </select>
-
             {canEdit && (
               <button
                 type="button"
                 onClick={handleSave}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-indigo-600 text-white text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 Simpan
@@ -2161,19 +2344,11 @@ export const SimulasiHargaView: React.FC = () => {
               </span>
             )}
           </div>
-          <TableRefreshButton
-            size="xs"
-            onRefresh={() => reloadPeriod(periodKey, { preserveMasterGm: true })}
-          />
-        </div>
-
-        {/* Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={() => setShowWholesaleModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-[#5C4E0E] dark:text-slate-950 text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DDD5B8] hover:bg-[#CFC49E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-[#5C4E0E] dark:text-slate-950 text-xs font-bold transition-colors cursor-pointer"
             >
               <Percent className="w-3.5 h-3.5" />
               Atur Potongan Harga Grosir
@@ -2237,7 +2412,7 @@ export const SimulasiHargaView: React.FC = () => {
                     },
                   ])
                 }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#7A6A22] dark:text-slate-300 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 Export Excel
@@ -2247,7 +2422,7 @@ export const SimulasiHargaView: React.FC = () => {
             <button
               type="button"
               onClick={handleResetRecommendations}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E8E2CC] dark:border-slate-700 bg-white hover:bg-[#FAF5E4] dark:bg-slate-800 text-xs font-medium text-[#5C4E0E] dark:text-slate-200 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               Reset Harga Rekomendasi
@@ -2256,14 +2431,53 @@ export const SimulasiHargaView: React.FC = () => {
             <button
               type="button"
               onClick={handleSave}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-xs font-semibold"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#7A6A22] hover:bg-[#5C4E0E] dark:bg-[#F9A602] dark:hover:bg-amber-500 text-white dark:text-slate-950 text-xs font-semibold cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               Simpan Periode
             </button>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+            <TableRefreshButton
+              size="xs"
+              onRefresh={() => reloadPeriod(periodKey, { preserveMasterGm: true })}
+            />
+          </div>
+        </div>
+
+        {/* Tampilkan Baris per (Hierarki Category Product -> Item) + Search */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="inline-flex flex-wrap items-center gap-2 text-xs">
+            <span className="px-1 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 whitespace-nowrap">
+              Tampilkan Baris per:
+            </span>
+            <div className="flex items-center p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 text-xs">
+              {(
+                [
+                  { k: 'dept', label: 'Department' },
+                  { k: 'subdept', label: 'Sub Dept.' },
+                  { k: 'category', label: 'Category' },
+                  { k: 'subcategory', label: 'Subcategory' },
+                  { k: 'item', label: 'Item' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.k}
+                  type="button"
+                  onClick={() => {
+                    setViewGroupBy(opt.k);
+                    setPage(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                    viewGroupBy === opt.k
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-[#7A6A22] dark:text-slate-400'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#7A6A22] dark:text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
               <input
@@ -2278,10 +2492,16 @@ export const SimulasiHargaView: React.FC = () => {
               />
             </div>
           </div>
+          {viewGroupBy !== 'item' && (
+            <span className="text-[11px] text-[#7A6A22] dark:text-slate-400 font-mono-num">
+              {hargaTreeRootCount.toLocaleString('id-ID')} {viewGroupBy}
+            </span>
+          )}
         </div>
 
-        {/* Standardized Excel-Style Filter Bar (AGENTS.md mandatory standard) */}
-        <div className="flex flex-wrap items-center gap-1.5 py-2 px-3 rounded-xl bg-[#FDF9EC]/80 dark:bg-slate-800/40 border border-[#E8E2CC] dark:border-slate-800 text-xs">
+        {/* Unified Table Card: Filter Category Product menempel langsung di atas header tabel */}
+        <div className="rounded-xl border border-[#E8E2CC] dark:border-slate-800 overflow-hidden bg-white dark:bg-slate-900">
+          <div className="flex flex-wrap items-center gap-1.5 py-2 px-3 bg-[#FDF9EC]/80 dark:bg-slate-800/40 border-b border-[#E8E2CC] dark:border-slate-800 text-xs">
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
             <Filter className="w-3 h-3 text-[#5E5CE6]" />
             Filter:
@@ -2426,11 +2646,272 @@ export const SimulasiHargaView: React.FC = () => {
           )}
         </div>
 
-        {/* Detail Table — Flat Per-Item Detail */}
-        <div
-          ref={tableContainerRef}
-          className="overflow-auto min-h-[340px] max-h-[64vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800"
-        >
+        {/* Detail Table — Expandable Hierarchy (Department..Subcategory) or Flat Per-Item */}
+        {viewGroupBy !== 'item' ? (
+          <div className="overflow-auto min-h-[340px] max-h-[64vh]">
+            <table className="w-full text-[11px] border-separate border-spacing-0">
+              <thead>
+                <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
+                  <th
+                    rowSpan={2}
+                    className="sticky top-0 left-0 z-30 min-w-[260px] bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2 text-left whitespace-nowrap shadow-[2px_0_5px_-2px_rgba(0,0,0,0.12)]"
+                  >
+                    {viewGroupBy === 'dept'
+                      ? 'DEPT'
+                      : viewGroupBy === 'subdept'
+                        ? 'SUB DEPT.'
+                        : viewGroupBy === 'category'
+                          ? 'CATEGORY'
+                          : 'SUBCATEGORY'}
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
+                  >
+                    Item
+                  </th>
+                  <th
+                    rowSpan={2}
+                    className="sticky top-0 z-20 bg-[#DDD5B8] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right whitespace-nowrap"
+                  >
+                    Stok
+                  </th>
+                  <th
+                    colSpan={5}
+                    className="sticky top-0 z-20 h-[30px] bg-[#D4CAAB] dark:bg-slate-800 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                  >
+                    Harga
+                  </th>
+                  <th
+                    colSpan={4}
+                    className="sticky top-0 z-20 h-[30px] bg-[#D4CAAB] dark:bg-slate-800 border-b border-[#C9BE98] dark:border-slate-700 px-2 py-1 text-center whitespace-nowrap"
+                  >
+                    Target
+                  </th>
+                </tr>
+                <tr className="bg-[#FAF5E4] dark:bg-slate-800/95 text-[#5C4E0E] dark:text-slate-200 font-semibold">
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    HPP
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    H.Jual Act
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    GM%
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    HJ.Suggest
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    GM% Suggest
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    QTY
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    NS DPP
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    GP
+                  </th>
+                  <th className="sticky top-[30px] z-20 bg-[#FAF5E4] dark:bg-slate-800/95 border-b border-[#C9BE98] dark:border-slate-700 px-2.5 py-1.5 text-right whitespace-nowrap">
+                    GM%
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {flattenedHargaTreeRows.map((node) => {
+                  const { metrics, level, depth, hasChildren, isExpanded, leafItem } = node;
+                  const rowBgClass =
+                    depth === 0
+                      ? 'bg-white dark:bg-slate-900 hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
+                      : level === 'item'
+                        ? 'bg-slate-50/70 dark:bg-slate-950/60 hover:bg-[#FDF9EC]/80 dark:hover:bg-slate-800/40'
+                        : 'bg-[#FAF5E4]/45 dark:bg-slate-900/70 hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50';
+                  const stickyBgClass =
+                    depth === 0
+                      ? 'bg-white dark:bg-slate-900'
+                      : level === 'item'
+                        ? 'bg-slate-50 dark:bg-slate-950'
+                        : 'bg-[#FAF5E4] dark:bg-slate-900';
+
+                  return (
+                    <tr
+                      key={node.key}
+                      onClick={() => {
+                        if (hasChildren) toggleTreeNode(node.key);
+                      }}
+                      className={`transition-colors ${hasChildren ? 'cursor-pointer' : ''} ${rowBgClass}`}
+                    >
+                      <td
+                        style={{ paddingLeft: `${12 + depth * 18}px` }}
+                        className={`sticky left-0 z-10 ${stickyBgClass} border-b border-r border-[#E8E2CC] dark:border-slate-800 pr-3 py-2 text-[#5C4E0E] dark:text-white shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)] ${
+                          depth === 0
+                            ? 'font-semibold'
+                            : level === 'item'
+                              ? 'font-normal text-slate-700 dark:text-slate-300'
+                              : 'font-medium'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          {hasChildren ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleTreeNode(node.key);
+                              }}
+                              aria-label={
+                                isExpanded ? `Collapse ${metrics.name}` : `Expand ${metrics.name}`
+                              }
+                              className="inline-flex items-center justify-center w-4 h-4 rounded border border-[#C9BE98] dark:border-slate-600 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 hover:border-[#F9A602] shrink-0 cursor-pointer"
+                            >
+                              {isExpanded ? (
+                                <Minus className="w-2.5 h-2.5" />
+                              ) : (
+                                <Plus className="w-2.5 h-2.5" />
+                              )}
+                            </button>
+                          ) : (
+                            <span className="inline-block w-4 text-center text-slate-400 shrink-0">
+                              •
+                            </span>
+                          )}
+                          <span className="truncate" title={metrics.name}>
+                            {metrics.name}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                        {metrics.itemCount.toLocaleString('id-ID')}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                        {metrics.stok.toLocaleString('id-ID')}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {formatIDR(Math.round(metrics.avgHpp))}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {formatIDR(Math.round(metrics.avgActualHargaJual))}
+                      </td>
+                      <td
+                        className={`border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-semibold whitespace-nowrap ${
+                          metrics.actualGmPct < 0
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-[#5C4E0E] dark:text-slate-200'
+                        }`}
+                      >
+                        {formatPercent(metrics.actualGmPct, false, 1)}
+                      </td>
+                      <td
+                        onClick={(e) => {
+                          if (leafItem) e.stopPropagation();
+                        }}
+                        className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap"
+                      >
+                        {leafItem ? (
+                          <FormattedPriceInput
+                            value={leafItem.derived.effectiveRecHargaJual}
+                            onChangeValue={(nextVal) => {
+                              updateData((prev) => ({
+                                ...prev,
+                                rows: prev.rows.map((r) =>
+                                  r.itemCode === leafItem.row.itemCode
+                                    ? {
+                                        ...r,
+                                        recHargaJual: nextVal,
+                                        recPriceManualOverride: true,
+                                      }
+                                    : r
+                                ),
+                              }));
+                            }}
+                            isManualOverride={leafItem.row.recPriceManualOverride}
+                          />
+                        ) : (
+                          <span className="font-semibold text-[#5C4E0E] dark:text-amber-300">
+                            {formatIDR(Math.round(metrics.avgRecHargaJual))}
+                          </span>
+                        )}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                        {formatPercent(metrics.recGmPct, false, 1)}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-semibold">
+                        {metrics.targetQty.toLocaleString('id-ID')}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {formatIDR(metrics.targetDppTotal)}
+                      </td>
+                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {formatIDR(metrics.targetGpTotal)}
+                      </td>
+                      <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
+                        {formatPercent(metrics.targetGmPct, false, 1)}
+                      </td>
+                    </tr>
+                  );
+                })}
+                {flattenedHargaTreeRows.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={12}
+                      className="px-4 py-8 text-center text-xs text-[#7A6A22] dark:text-slate-400"
+                    >
+                      Tidak ada item yang sesuai dengan filter aktif.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+              {hargaTreeTotals && (
+                <tfoot>
+                  <tr className="bg-[#FAF5E4] dark:bg-slate-800 font-bold text-[#5C4E0E] dark:text-white">
+                    <td className="sticky bottom-0 left-0 z-20 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-3 py-2">
+                      Total ({hargaTreeRootCount.toLocaleString('id-ID')} {viewGroupBy})
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                      {hargaTreeTotals.itemCount.toLocaleString('id-ID')}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                      {hargaTreeTotals.stok.toLocaleString('id-ID')}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(Math.round(hargaTreeTotals.avgHpp))}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(Math.round(hargaTreeTotals.avgActualHargaJual))}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                      {formatPercent(hargaTreeTotals.actualGmPct, false, 1)}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(Math.round(hargaTreeTotals.avgRecHargaJual))}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                      {formatPercent(hargaTreeTotals.recGmPct, false, 1)}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                      {hargaTreeTotals.targetQty.toLocaleString('id-ID')}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(hargaTreeTotals.targetDppTotal)}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-r border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                      {formatIDR(hargaTreeTotals.targetGpTotal)}
+                    </td>
+                    <td className="sticky bottom-0 z-10 bg-[#FAF5E4] dark:bg-slate-800 border-t border-[#C9BE98] dark:border-slate-700 px-2.5 py-2 text-right font-mono-num">
+                      {formatPercent(hargaTreeTotals.targetGmPct, false, 1)}
+                    </td>
+                  </tr>
+                </tfoot>
+              )}
+            </table>
+          </div>
+        ) : (
+          <div
+            ref={tableContainerRef}
+            className="overflow-auto min-h-[340px] max-h-[64vh]"
+          >
           <table className="w-full text-[11px] border-separate border-spacing-0">
             <thead>
               {/* Row 1 */}
@@ -2834,20 +3315,24 @@ export const SimulasiHargaView: React.FC = () => {
               )}
             </tbody>
           </table>
+          </div>
+        )}
         </div>
 
-        <ModuleTablePagination
-          currentPage={page}
-          totalItems={filteredRows.length}
-          pageSize={pageSize}
-          pageSizeOptions={[50, 100, 250, 500]}
-          onPageChange={setPage}
-          onPageSizeChange={(sz) => {
-            setPageSize(sz);
-            setPage(1);
-          }}
-          unitLabel="item"
-        />
+        {viewGroupBy === 'item' && (
+          <ModuleTablePagination
+            currentPage={page}
+            totalItems={filteredRows.length}
+            pageSize={pageSize}
+            pageSizeOptions={[50, 100, 250, 500]}
+            onPageChange={setPage}
+            onPageSizeChange={(sz) => {
+              setPageSize(sz);
+              setPage(1);
+            }}
+            unitLabel="item"
+          />
+        )}
       </div>
 
       {/* Modal: Pengaturan Potongan Harga Grosir (Shared dengan Target Simulation & Product View) */}

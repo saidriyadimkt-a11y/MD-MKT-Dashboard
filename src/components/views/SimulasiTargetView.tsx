@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   Filter,
   Lock,
+  Minus,
   Plus,
   RotateCcw,
   Save,
@@ -217,9 +218,11 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     loadedTxFromDateISO,
     ensureTransactionRangesLoaded,
   } = useRetailStore();
+  const targetSimNavId =
+    channel === 'marketplace' ? 'tgt-simulasi-target-marketplace' : 'tgt-simulasi-target-store';
   const canExport = currentUser?.permissions.canExport ?? false;
-  const canImport = canUserImportData(currentUser?.permissions);
-  const canEdit = canUserEditData(currentUser?.permissions);
+  const canImport = canUserImportData(currentUser?.permissions, targetSimNavId);
+  const canEdit = canUserEditData(currentUser?.permissions, targetSimNavId);
 
   const initialPeriod = resolveActiveYearMonth(dateBounds.endISO);
   const [selectedMonth, setSelectedMonth] = useState<number>(initialPeriod.month);
@@ -1845,6 +1848,198 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
     });
   }, [dimensionSummaryRows, dimensionColFilters, dimensionSort, dimensionFilterGetters, activeItemsDerived, targetHierarchyFilters, dimensionKey]);
 
+  const [expandedDimNodes, setExpandedDimNodes] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setExpandedDimNodes(new Set());
+  }, [dimensionKey, activeStoreTab, periodKey]);
+
+  const toggleDimNode = useCallback((nodeKey: string) => {
+    setExpandedDimNodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(nodeKey)) next.delete(nodeKey);
+      else next.add(nodeKey);
+      return next;
+    });
+  }, []);
+
+  interface FlattenedDimensionTreeNode {
+    key: string;
+    level: 'dept' | 'subdept' | 'category' | 'subcategory' | 'item';
+    depth: number;
+    row: TargetDimensionSummaryRow;
+    hasChildren: boolean;
+    isExpanded: boolean;
+    itemCode?: string;
+  }
+
+  const flattenedDimensionTreeRows = useMemo<FlattenedDimensionTreeNode[]>(() => {
+    if (dimensionKey === 'item') return [];
+    const HIERARCHY: Array<'dept' | 'subdept' | 'category' | 'subcategory' | 'item'> = [
+      'dept',
+      'subdept',
+      'category',
+      'subcategory',
+      'item',
+    ];
+    const startIdx = HIERARCHY.indexOf(dimensionKey);
+    if (startIdx < 0) return [];
+
+    const buildChildren = (
+      parentPath: Partial<Record<'dept' | 'subdept' | 'category' | 'subcategory', string>>,
+      nextLevel: 'dept' | 'subdept' | 'category' | 'subcategory' | 'item'
+    ): Array<{ row: TargetDimensionSummaryRow; itemCode?: string }> => {
+      const matchingItems = activeItemsDerived.filter((d) => {
+        if (parentPath.dept && (d.dept || 'Lainnya') !== parentPath.dept) return false;
+        if (parentPath.subdept && (d.subdept || 'Lainnya') !== parentPath.subdept) return false;
+        if (parentPath.category && (d.category || 'Lainnya') !== parentPath.category) return false;
+        if (parentPath.subcategory && (d.subcategory || 'Lainnya') !== parentPath.subcategory)
+          return false;
+        return true;
+      });
+
+      if (nextLevel === 'item') {
+        return matchingItems
+          .map((d) => {
+            const histDpp =
+              d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
+            return {
+              itemCode: d.itemCode,
+              row: {
+                name: `${d.itemCode} — ${d.itemName}`,
+                itemCount: 1,
+                totalStok: d.totalStok,
+                histQty: d.historyQty,
+                targetQty: d.targetQty,
+                histNs: histDpp,
+                targetNs: d.targetNs,
+                promoTargetNs: d.isPromoLocked ? d.targetDpp : 0,
+                nonPromoHistNs: d.isPromoLocked ? 0 : histDpp,
+                nonPromoTargetNs: d.isPromoLocked ? 0 : d.targetDpp,
+                targetDpp: d.targetDpp,
+                growthPct: d.nsGrowthPct,
+                targetGp: d.targetGp,
+                gmPct: d.actualTargetGmPct,
+              },
+            };
+          })
+          .sort((a, b) => b.row.targetDpp - a.row.targetDpp);
+      }
+
+      const map = new Map<
+        string,
+        {
+          name: string;
+          itemCount: number;
+          totalStok: number;
+          histQty: number;
+          targetQty: number;
+          histNs: number;
+          targetNs: number;
+          promoTargetNs: number;
+          nonPromoHistNs: number;
+          nonPromoTargetNs: number;
+          targetDpp: number;
+          targetGp: number;
+          gmSum: number;
+          gmCnt: number;
+        }
+      >();
+
+      matchingItems.forEach((d) => {
+        const key = d[nextLevel] || 'Lainnya';
+        const histDpp = d.historyDpp !== undefined ? d.historyDpp : d.historyNs / PPN_DIVISOR;
+        const cur = map.get(key) ?? {
+          name: key,
+          itemCount: 0,
+          totalStok: 0,
+          histQty: 0,
+          targetQty: 0,
+          histNs: 0,
+          targetNs: 0,
+          promoTargetNs: 0,
+          nonPromoHistNs: 0,
+          nonPromoTargetNs: 0,
+          targetDpp: 0,
+          targetGp: 0,
+          gmSum: 0,
+          gmCnt: 0,
+        };
+        cur.itemCount += 1;
+        cur.totalStok += d.totalStok;
+        cur.histQty += d.historyQty;
+        cur.targetQty += d.targetQty;
+        cur.histNs += histDpp;
+        cur.targetNs += d.targetNs;
+        if (d.isPromoLocked) cur.promoTargetNs += d.targetDpp;
+        else {
+          cur.nonPromoHistNs += histDpp;
+          cur.nonPromoTargetNs += d.targetDpp;
+        }
+        cur.targetDpp += d.targetDpp;
+        cur.targetGp += d.targetGp;
+        cur.gmSum += d.actualTargetGmPct;
+        cur.gmCnt += 1;
+        map.set(key, cur);
+      });
+
+      return Array.from(map.values())
+        .map(({ gmSum, gmCnt, ...r }) => ({
+          row: {
+            ...r,
+            growthPct: r.histNs > 0 ? ((r.targetDpp - r.histNs) / r.histNs) * 100 : 0,
+            gmPct:
+              r.targetDpp > 0
+                ? computeWeightedGmPct(r.targetGp, r.targetDpp)
+                : gmCnt > 0
+                  ? gmSum / gmCnt
+                  : 0,
+          },
+        }))
+        .sort((a, b) => b.row.targetDpp - a.row.targetDpp);
+    };
+
+    const out: FlattenedDimensionTreeNode[] = [];
+    const visit = (
+      levelIdx: number,
+      depth: number,
+      parentKey: string,
+      parentPath: Partial<Record<'dept' | 'subdept' | 'category' | 'subcategory', string>>,
+      entries: Array<{ row: TargetDimensionSummaryRow; itemCode?: string }>
+    ) => {
+      const level = HIERARCHY[levelIdx];
+      const nextLevel = levelIdx + 1 < HIERARCHY.length ? HIERARCHY[levelIdx + 1] : null;
+      for (const entry of entries) {
+        const nodeKey = `${parentKey ? `${parentKey}::` : ''}${level}:${entry.itemCode || entry.row.name}`;
+        const hasChildren = Boolean(nextLevel);
+        const isExpanded = hasChildren && expandedDimNodes.has(nodeKey);
+        out.push({
+          key: nodeKey,
+          level,
+          depth,
+          row: entry.row,
+          hasChildren,
+          isExpanded,
+          itemCode: entry.itemCode,
+        });
+        if (isExpanded && nextLevel && level !== 'item') {
+          const nextPath = { ...parentPath, [level]: entry.row.name };
+          const children = buildChildren(nextPath, nextLevel);
+          visit(levelIdx + 1, depth + 1, nodeKey, nextPath, children);
+        }
+      }
+    };
+
+    visit(
+      startIdx,
+      0,
+      '',
+      {},
+      processedDimensionSummaryRows.map((row) => ({ row }))
+    );
+    return out;
+  }, [dimensionKey, processedDimensionSummaryRows, activeItemsDerived, expandedDimNodes]);
+
   const setDimensionColFilter = (col: string, vals: string[], isAll: boolean) => {
     setDimensionColFilters((prev) => {
       const next = { ...prev };
@@ -2649,10 +2844,10 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
               <div className="flex items-center p-1 rounded-xl bg-[#FDF9EC] dark:bg-slate-800 text-xs">
                 {(
                   [
-                    { k: 'subcategory', label: 'Subcategory' },
-                    { k: 'category', label: 'Category' },
-                    { k: 'subdept', label: 'Sub Dept.' },
                     { k: 'dept', label: 'Department' },
+                    { k: 'subdept', label: 'Sub Dept.' },
+                    { k: 'category', label: 'Category' },
+                    { k: 'subcategory', label: 'Subcategory' },
                     { k: 'item', label: 'Item' },
                   ] as Array<{ k: TargetDimensionKey; label: string }>
                 ).map((opt) => (
@@ -3070,73 +3265,119 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                   </tr>
                 </thead>
                 <tbody>
-                  {processedDimensionSummaryRows.map((row) => (
-                    <tr
-                      key={row.name}
-                      onClick={() => {
-                        setSelectedDimensionFilter(row.name);
-                        setDimensionKey('item');
-                        setPage(1);
-                      }}
-                      className="cursor-pointer transition-colors hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50"
-                    >
-                      <td className="sticky left-0 z-10 bg-white dark:bg-slate-900 border-b border-r border-[#E8E2CC] dark:border-slate-800 px-3 py-2 font-semibold text-[#5C4E0E] dark:text-white">
-                        {row.name}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
-                        {row.itemCount}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
-                        {row.totalStok.toLocaleString('id-ID')}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
-                        {row.histQty.toLocaleString('id-ID')}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
-                        {row.targetQty.toLocaleString('id-ID')}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                        {formatTargetCurrency(row.histNs, currencyUnit)}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
-                        {formatTargetCurrency(row.targetDpp, currencyUnit)}
-                      </td>
-                      <td
-                        onClick={(e) => {
-                          if (isEditMode && dimensionKey === 'dept') e.stopPropagation();
+                  {flattenedDimensionTreeRows.map((node) => {
+                    const { row, level, depth, hasChildren, isExpanded } = node;
+                    const rowBgClass =
+                      depth === 0
+                        ? 'bg-white dark:bg-slate-900 hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50'
+                        : level === 'item'
+                          ? 'bg-slate-50/70 dark:bg-slate-950/60 hover:bg-[#FDF9EC]/80 dark:hover:bg-slate-800/40'
+                          : 'bg-[#FAF5E4]/45 dark:bg-slate-900/70 hover:bg-[#FDF9EC] dark:hover:bg-slate-800/50';
+                    const stickyBgClass =
+                      depth === 0
+                        ? 'bg-white dark:bg-slate-900'
+                        : level === 'item'
+                          ? 'bg-slate-50 dark:bg-slate-950'
+                          : 'bg-[#FAF5E4] dark:bg-slate-900';
+
+                    return (
+                      <tr
+                        key={node.key}
+                        onClick={() => {
+                          if (hasChildren) {
+                            toggleDimNode(node.key);
+                          }
                         }}
-                        className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold"
+                        className={`transition-colors ${hasChildren ? 'cursor-pointer' : ''} ${rowBgClass}`}
                       >
-                        {isEditMode && dimensionKey === 'dept' && activeStoreTab !== 'all-store' ? (
-                          <input
-                            type="number"
-                            step={0.5}
-                            value={Number(row.growthPct.toFixed(1))}
-                            onChange={(e) =>
-                              handleEditDeptGrowthPct(row.name, Number(e.target.value))
-                            }
-                            className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1.5 py-0.5 font-bold"
-                          />
-                        ) : (
-                          <span
-                            className={
-                              row.growthPct >= 0
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-rose-600'
-                            }
-                          >
-                            {formatPercent(row.growthPct, true, 1)}
-                          </span>
-                        )}
-                      </td>
-                      <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
-                        {formatTargetCurrency(row.targetGp, currencyUnit)}
-                      </td>
-                      <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
-                        {formatPercent(row.gmPct, false, 1)}
-                      </td>
-                    </tr>
-                  ))}
+                        <td
+                          style={{ paddingLeft: `${12 + depth * 18}px` }}
+                          className={`sticky left-0 z-10 ${stickyBgClass} border-b border-r border-[#E8E2CC] dark:border-slate-800 pr-3 py-2 text-[#5C4E0E] dark:text-white ${
+                            depth === 0 ? 'font-semibold' : level === 'item' ? 'font-normal text-slate-700 dark:text-slate-300' : 'font-medium'
+                          }`}
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            {hasChildren ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleDimNode(node.key);
+                                }}
+                                aria-label={isExpanded ? `Collapse ${row.name}` : `Expand ${row.name}`}
+                                className="inline-flex items-center justify-center w-4 h-4 rounded border border-[#C9BE98] dark:border-slate-600 bg-[#FDF9EC] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-200 hover:border-[#F9A602] shrink-0 cursor-pointer"
+                              >
+                                {isExpanded ? (
+                                  <Minus className="w-2.5 h-2.5" />
+                                ) : (
+                                  <Plus className="w-2.5 h-2.5" />
+                                )}
+                              </button>
+                            ) : (
+                              <span className="inline-block w-4 text-center text-slate-400 shrink-0">
+                                •
+                              </span>
+                            )}
+                            <span className="truncate" title={row.name}>
+                              {row.name}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                          {row.itemCount}
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                          {row.totalStok.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num">
+                          {row.histQty.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
+                          {row.targetQty.toLocaleString('id-ID')}
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                          {formatTargetCurrency(row.histNs, currencyUnit)}
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
+                          {formatTargetCurrency(row.targetDpp, currencyUnit)}
+                        </td>
+                        <td
+                          onClick={(e) => {
+                            if (isEditMode && dimensionKey === 'dept' && depth === 0) e.stopPropagation();
+                          }}
+                          className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num font-semibold"
+                        >
+                          {isEditMode && dimensionKey === 'dept' && depth === 0 && activeStoreTab !== 'all-store' ? (
+                            <input
+                              type="number"
+                              step={0.5}
+                              value={Number(row.growthPct.toFixed(1))}
+                              onChange={(e) =>
+                                handleEditDeptGrowthPct(row.name, Number(e.target.value))
+                              }
+                              className="w-16 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-amber-400 rounded px-1.5 py-0.5 font-bold"
+                            />
+                          ) : (
+                            <span
+                              className={
+                                row.growthPct >= 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-600'
+                              }
+                            >
+                              {formatPercent(row.growthPct, true, 1)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                          {formatTargetCurrency(row.targetGp, currencyUnit)}
+                        </td>
+                        <td className="border-b border-[#E8E2CC] dark:border-slate-800 px-2.5 py-2 text-right font-mono-num font-bold">
+                          {formatPercent(row.gmPct, false, 1)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
                 {processedDimensionSummaryRows.length > 0 && (() => {
                   let tItems = 0;
