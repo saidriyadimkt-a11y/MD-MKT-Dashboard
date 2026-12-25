@@ -6578,17 +6578,22 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     }
 
     if (txOrPerfUpdated) {
-      const cleanSynced = syncTxAggregatedDailyPerf(
-        nextTx,
-        nextPerf,
-        nextProducts,
-        nextBranches,
-        transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
-          ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
-          : undefined
-      );
-      latestDailyPerfRef.current = cleanSynced;
-      setDailyPerfRecords(cleanSynced);
+      const shouldResyncFromTx = selectedSet.has('transactions');
+      const finalPerf = shouldResyncFromTx
+        ? syncTxAggregatedDailyPerf(
+            nextTx,
+            nextPerf,
+            nextProducts,
+            nextBranches,
+            transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
+              ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
+              : undefined
+          )
+        : nextPerf;
+      latestDailyPerfRef.current = finalPerf;
+      persistIdbNow('dailyPerfRecords', finalPerf);
+      schedulePgDatasetSync('dailyPerfRecords', finalPerf, true, true);
+      setDailyPerfRecords(finalPerf);
     }
 
     if (selectedSet.has('histBaselines') && Array.isArray(backupData.histBaselines)) {
