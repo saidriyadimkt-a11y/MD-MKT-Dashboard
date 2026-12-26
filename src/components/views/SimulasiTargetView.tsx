@@ -2863,6 +2863,11 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
                       setDimensionSort(null);
                       setDimPage(1);
                       setPage(1);
+                      setItemScrollTop(0);
+                      if (itemScrollRef.current) {
+                        itemScrollRef.current.scrollTop = 0;
+                        itemScrollRef.current.scrollLeft = 0;
+                      }
                     }}
                     className={`px-3 py-1.5 rounded-lg font-medium transition-colors whitespace-nowrap cursor-pointer ${
                       dimensionKey === opt.k
@@ -3163,11 +3168,13 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         {dimensionKey !== 'item' ? (
           <>
             <div
-              ref={itemScrollRef}
-              onScroll={(e) => setItemScrollTop(e.currentTarget.scrollTop)}
+              key={`target-scroll-${dimensionKey}`}
               className="overflow-auto max-h-[68vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800"
             >
-              <table className="w-full text-[11px] border-separate border-spacing-0">
+              <table
+                key={`target-table-${dimensionKey}`}
+                className="w-full text-[11px] border-separate border-spacing-0"
+              >
                 <thead>
                   <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
                     <th
@@ -3445,11 +3452,15 @@ const StoreSimulasiTargetView: React.FC<SimulasiTargetViewProps> = ({ channel = 
         ) : (
           <>
             <div
+              key="target-scroll-item"
               ref={itemScrollRef}
               onScroll={(e) => setItemScrollTop(e.currentTarget.scrollTop)}
               className="overflow-auto max-h-[68vh] rounded-xl border border-[#E8E2CC] dark:border-slate-800"
             >
-              <table className="w-full text-[11px] border-separate border-spacing-0">
+              <table
+                key="target-table-item"
+                className="w-full text-[11px] border-separate border-spacing-0"
+              >
             <thead>
               <tr className="bg-[#DDD5B8] dark:bg-slate-800 text-[#5C4E0E] dark:text-slate-100 font-bold">
                 <th
