@@ -21,6 +21,8 @@ import { ExcelHeaderFilter, type ExcelSortState } from '../common/ExcelHeaderFil
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
 import {
   TargetPlanningPeriodData,
+  buildLatestSnapshotIndex,
+  buildStoreStockMatrixForProduct,
   combineSameAndNewStoreItems,
   computeTargetItemDerived,
   exportWorkbookXLSX,
@@ -104,6 +106,9 @@ interface ForecastLeafItem {
   category: string;
   subcategory: string;
   supplier: string;
+  stokToko: number;
+  stokDc: number;
+  totalStok: number;
   historyQty: number;
   historyNs: number;
   historyGp: number;
@@ -118,6 +123,9 @@ interface ForecastTreeNode {
   childCount: number;
   itemCode?: string;
   tag?: string;
+  stokToko: number;
+  stokDc: number;
+  totalStok: number;
   historyQty: number;
   historyNs: number;
   historyGp: number;
@@ -151,6 +159,7 @@ export const ForecastView: React.FC = () => {
     products,
     transactions,
     branches,
+    dailyStockSnapshots,
     isTransactionsPartial,
     ensureTransactionRangesLoaded,
     dateBounds,
@@ -372,9 +381,10 @@ export const ForecastView: React.FC = () => {
     return { map, matchedTxCount, minTxISO, maxTxISO };
   }, [transactions, historyStartISO, historyEndISO, productLookup]);
 
-  // Combine Target Simulation items across all selected months + attach History metrics
+  // Combine Target Simulation items across all selected months + attach History metrics & current Stock
   const allForecastItems = useMemo<ForecastLeafItem[]>(() => {
     const itemMap = new Map<string, ForecastLeafItem>();
+    const snapshotIndex = buildLatestSnapshotIndex(dailyStockSnapshots);
 
     for (let mIdx = 0; mIdx < selectedPeriodKeys.length; mIdx++) {
       const pk = selectedPeriodKeys[mIdx];
@@ -398,6 +408,33 @@ export const ForecastView: React.FC = () => {
 
         let leaf = itemMap.get(key);
         if (!leaf) {
+          let stokToko = row.stokToko ?? 0;
+          let stokDc = row.stokDc ?? 0;
+          if (prod) {
+            const stockMat = buildStoreStockMatrixForProduct(
+              prod,
+              branches,
+              dailyStockSnapshots,
+              snapshotIndex
+            );
+            stokDc = stockMat.DC;
+            stokToko =
+              stockMat.GYS + stockMat.GRS + stockMat.MLG + stockMat.NGL + stockMat.NYP + stockMat.SDA;
+            if (stokToko === 0) {
+              const snapMap = snapshotIndex.get(prod.itemCode);
+              if (snapMap) {
+                let sum = 0;
+                branches.forEach((b) => {
+                  if (b.code !== 'DC' && b.id !== 'dc') {
+                    sum += snapMap.get(b.id) ?? 0;
+                  }
+                });
+                stokToko = sum;
+              }
+            }
+          }
+          const totalStok = Math.max(0, stokToko + stokDc);
+
           leaf = {
             key,
             itemCode: code,
@@ -408,6 +445,9 @@ export const ForecastView: React.FC = () => {
             category: (prod?.category || row.category || '').trim() || '(Tanpa Category)',
             subcategory: (prod?.subcategory || row.subcategory || '').trim() || '(Tanpa Subcategory)',
             supplier: resolveSupplier(code),
+            stokToko,
+            stokDc,
+            totalStok,
             historyQty: hist.qty,
             historyNs: hist.ns,
             historyGp: hist.gp,
@@ -426,7 +466,7 @@ export const ForecastView: React.FC = () => {
     }
 
     return Array.from(itemMap.values());
-  }, [selectedPeriodKeys, targetDataByPeriod, productLookup, historyData, supplierByCode]);
+  }, [selectedPeriodKeys, targetDataByPeriod, productLookup, historyData, supplierByCode, dailyStockSnapshots, branches]);
 
   // Cascading Excel filter options
   const filterOptions = useMemo(() => {
@@ -541,6 +581,9 @@ export const ForecastView: React.FC = () => {
         : [(it) => it.dept, (it) => it.subdept, (it) => it.category, (it) => it.subcategory];
 
     const getNodeMetric = (n: ForecastTreeNode, key: string): number => {
+      if (key === 'stok-toko') return n.stokToko;
+      if (key === 'stok-dc') return n.stokDc;
+      if (key === 'stok-total') return n.totalStok;
       if (key === 'qty-hist') return n.historyQty;
       if (key === 'ns-hist') return n.historyNs;
       if (key === 'gp-hist') return n.historyGp;
@@ -587,6 +630,9 @@ export const ForecastView: React.FC = () => {
           childCount: 0,
           itemCode: it.itemCode,
           tag: it.tag,
+          stokToko: it.stokToko,
+          stokDc: it.stokDc,
+          totalStok: it.totalStok,
           historyQty: it.historyQty,
           historyNs: it.historyNs,
           historyGp: it.historyGp,
@@ -610,12 +656,18 @@ export const ForecastView: React.FC = () => {
       buckets.forEach((groupItems, groupName) => {
         const nodeId = `${parentId}::L${depth}::${groupName}`;
         const children = buildLevel(groupItems, depth + 1, nodeId);
+        let stokToko = 0;
+        let stokDc = 0;
+        let totalStok = 0;
         let historyQty = 0;
         let historyNs = 0;
         let historyGp = 0;
         const targetsByMonth: Record<string, MonthTargetMetrics> = {};
         for (let i = 0; i < children.length; i++) {
           const ch = children[i];
+          stokToko += ch.stokToko;
+          stokDc += ch.stokDc;
+          totalStok += ch.totalStok;
           historyQty += ch.historyQty;
           historyNs += ch.historyNs;
           historyGp += ch.historyGp;
@@ -627,6 +679,9 @@ export const ForecastView: React.FC = () => {
           level: depth,
           isLeaf: false,
           childCount: children.length,
+          stokToko,
+          stokDc,
+          totalStok,
           historyQty,
           historyNs,
           historyGp,
@@ -648,7 +703,10 @@ export const ForecastView: React.FC = () => {
           continue;
         }
         let val = 0;
-        if (colKey === 'qty-hist') val = r.historyQty;
+        if (colKey === 'stok-toko') val = r.stokToko;
+        else if (colKey === 'stok-dc') val = r.stokDc;
+        else if (colKey === 'stok-total') val = r.totalStok;
+        else if (colKey === 'qty-hist') val = r.historyQty;
         else if (colKey === 'ns-hist') val = r.historyNs;
         else if (colKey === 'gp-hist') val = r.historyGp;
         else if (colKey === 'qty-total') {
@@ -661,7 +719,8 @@ export const ForecastView: React.FC = () => {
         else if (colKey.startsWith('ns-')) val = r.targetsByMonth[colKey.slice(3)]?.ns ?? 0;
         else if (colKey.startsWith('gp-')) val = r.targetsByMonth[colKey.slice(3)]?.gp ?? 0;
 
-        const formatted = colKey.startsWith('qty-') ? fmtInt(val) : formatIDR(val);
+        const formatted =
+          colKey.startsWith('qty-') || colKey.startsWith('stok-') ? fmtInt(val) : formatIDR(val);
         if (!allowed.includes(formatted)) return false;
       }
       return true;
@@ -718,18 +777,24 @@ export const ForecastView: React.FC = () => {
 
   // Grand Totals
   const grandTotals = useMemo(() => {
+    let stokToko = 0;
+    let stokDc = 0;
+    let totalStok = 0;
     let historyQty = 0;
     let historyNs = 0;
     let historyGp = 0;
     const targetsByMonth: Record<string, MonthTargetMetrics> = {};
     for (let i = 0; i < treeRoots.length; i++) {
       const r = treeRoots[i];
+      stokToko += r.stokToko;
+      stokDc += r.stokDc;
+      totalStok += r.totalStok;
       historyQty += r.historyQty;
       historyNs += r.historyNs;
       historyGp += r.historyGp;
       sumNodesInto(targetsByMonth, r.targetsByMonth, selectedPeriodKeys);
     }
-    return { historyQty, historyNs, historyGp, targetsByMonth };
+    return { stokToko, stokDc, totalStok, historyQty, historyNs, historyGp, targetsByMonth };
   }, [treeRoots, selectedPeriodKeys]);
 
   const historyHeaderLabel = useMemo(
@@ -750,7 +815,10 @@ export const ForecastView: React.FC = () => {
       let valStr = r.label;
       if (colKey !== 'label') {
         let num = 0;
-        if (colKey === 'qty-hist') num = r.historyQty;
+        if (colKey === 'stok-toko') num = r.stokToko;
+        else if (colKey === 'stok-dc') num = r.stokDc;
+        else if (colKey === 'stok-total') num = r.totalStok;
+        else if (colKey === 'qty-hist') num = r.historyQty;
         else if (colKey === 'ns-hist') num = r.historyNs;
         else if (colKey === 'gp-hist') num = r.historyGp;
         else if (colKey === 'qty-total') {
@@ -762,7 +830,8 @@ export const ForecastView: React.FC = () => {
         } else if (colKey.startsWith('qty-')) num = r.targetsByMonth[colKey.slice(4)]?.qty ?? 0;
         else if (colKey.startsWith('ns-')) num = r.targetsByMonth[colKey.slice(3)]?.ns ?? 0;
         else if (colKey.startsWith('gp-')) num = r.targetsByMonth[colKey.slice(3)]?.gp ?? 0;
-        valStr = colKey.startsWith('qty-') ? fmtInt(num) : formatIDR(num);
+        valStr =
+          colKey.startsWith('qty-') || colKey.startsWith('stok-') ? fmtInt(num) : formatIDR(num);
       }
       if (!seen.has(valStr)) {
         seen.add(valStr);
@@ -786,6 +855,9 @@ export const ForecastView: React.FC = () => {
         SKU: it.itemCode,
         'Item Name': it.itemName,
         Tag: it.tag,
+        'Stok Toko': Math.round(it.stokToko),
+        'Stok DC': Math.round(it.stokDc),
+        'Total Stok': Math.round(it.totalStok),
         [`QTY ${historyHeaderLabel}`]: Math.round(it.historyQty),
       };
       let sumQty = 0;
@@ -1078,6 +1150,12 @@ export const ForecastView: React.FC = () => {
                   />
                 </th>
                 <th
+                  colSpan={3}
+                  className="border-b border-r border-[#C9BE98] dark:border-[#263044] px-3 py-2 text-center whitespace-nowrap"
+                >
+                  STOK
+                </th>
+                <th
                   colSpan={subColsPerMetric}
                   className="border-b border-r border-[#C9BE98] dark:border-[#263044] px-3 py-2 text-center whitespace-nowrap"
                 >
@@ -1097,8 +1175,32 @@ export const ForecastView: React.FC = () => {
                 </th>
               </tr>
 
-              {/* Header Row 2: Period History + Target Months with Excel Filter & Sort */}
+              {/* Header Row 2: Stock + Period History + Target Months with Excel Filter & Sort */}
               <tr className="bg-[#EAE3CB] dark:bg-[#1B2438] text-[#5C4E0E] dark:text-slate-200 font-semibold">
+                {[
+                  { label: 'Stok Toko', colKey: 'stok-toko' },
+                  { label: 'Stok DC', colKey: 'stok-dc' },
+                  { label: 'Total Stok', colKey: 'stok-total' },
+                ].map(({ label, colKey }) => (
+                  <th
+                    key={colKey}
+                    className={`border-b border-r border-[#C9BE98]/80 dark:border-[#263044] px-2.5 py-2 text-right whitespace-nowrap min-w-[100px] ${
+                      colKey === 'stok-total' ? 'font-bold' : ''
+                    }`}
+                  >
+                    <ExcelHeaderFilter
+                      label={label}
+                      colKey={colKey}
+                      align="right"
+                      isNumeric
+                      getOptions={() => getHeaderColOptions(colKey)}
+                      selectedValues={colFilters[colKey] ?? []}
+                      onApplyFilter={(vals, isAll) => setHeaderColFilter(colKey, vals, isAll)}
+                      sortState={excelSort}
+                      onSortChange={setExcelSort}
+                    />
+                  </th>
+                ))}
                 {(['QTY', 'NS', 'GP'] as const).map((metricKey, mIdx) => {
                   const prefix = metricKey.toLowerCase();
                   const histKey = `${prefix}-hist`;
@@ -1168,7 +1270,7 @@ export const ForecastView: React.FC = () => {
               {visibleRows.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={1 + subColsPerMetric * 3}
+                    colSpan={4 + subColsPerMetric * 3}
                     className="py-12 px-4 text-center text-xs text-slate-500 dark:text-slate-400 bg-white dark:bg-[#0B1021]"
                   >
                     {isLoadingTargets
@@ -1256,6 +1358,17 @@ export const ForecastView: React.FC = () => {
                         </div>
                       </td>
 
+                      {/* STOK */}
+                      <td className="border-b border-r border-[#EFE9D4]/70 dark:border-[#1E293B] px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {fmtInt(node.stokToko)}
+                      </td>
+                      <td className="border-b border-r border-[#EFE9D4]/70 dark:border-[#1E293B] px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
+                        {fmtInt(node.stokDc)}
+                      </td>
+                      <td className="border-b border-r border-[#EFE9D4]/70 dark:border-[#1E293B] px-2.5 py-2 text-right font-mono-num font-bold whitespace-nowrap">
+                        {fmtInt(node.totalStok)}
+                      </td>
+
                       {/* SALES QTY */}
                       <td className="border-b border-r border-[#EFE9D4]/70 dark:border-[#1E293B] px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
                         {fmtInt(node.historyQty)}
@@ -1322,6 +1435,17 @@ export const ForecastView: React.FC = () => {
                 <tr className="bg-[#DDD5B8] dark:bg-[#151C2C] text-[#5C4E0E] dark:text-white font-bold">
                   <td className="sticky left-0 z-30 bg-[#DDD5B8] dark:bg-[#151C2C] border-t-2 border-r border-[#C9BE98] dark:border-[#263044] px-3 py-2.5 whitespace-nowrap shadow-[4px_0_8px_-2px_rgba(0,0,0,0.18)]">
                     Grand Total ({filteredItems.length.toLocaleString('id-ID')} SKU)
+                  </td>
+
+                  {/* STOK */}
+                  <td className="border-t-2 border-r border-[#C9BE98] dark:border-[#263044] px-2.5 py-2.5 text-right font-mono-num whitespace-nowrap">
+                    {fmtInt(grandTotals.stokToko)}
+                  </td>
+                  <td className="border-t-2 border-r border-[#C9BE98] dark:border-[#263044] px-2.5 py-2.5 text-right font-mono-num whitespace-nowrap">
+                    {fmtInt(grandTotals.stokDc)}
+                  </td>
+                  <td className="border-t-2 border-r border-[#C9BE98] dark:border-[#263044] px-2.5 py-2.5 text-right font-mono-num whitespace-nowrap">
+                    {fmtInt(grandTotals.totalStok)}
                   </td>
 
                   {/* QTY */}
