@@ -24,6 +24,7 @@ import {
   ALL_BACKUP_DATASET_KEYS,
   BACKUP_DATASET_DESCRIPTORS,
   BackupDatasetKey,
+  BackupExtrasPayload,
   LastBackupMeta,
   RetailBackupDatasets,
   RetailBackupFile,
@@ -62,6 +63,53 @@ const DAILY_ONLY_KEYS: BackupDatasetKey[] = [
   'uploadLogs',
 ];
 
+type ExtraModuleGroupKey =
+  | 'marketplace-dm'
+  | 'budget-kpi'
+  | 'marketing-member'
+  | 'merch-ops'
+  | 'master-submenus';
+
+const EXTRA_MODULE_DESCRIPTORS: Array<{
+  key: ExtraModuleGroupKey;
+  label: string;
+  description: string;
+  unitLabel: string;
+}> = [
+  {
+    key: 'marketplace-dm',
+    label: 'Marketplace & Digital Marketing',
+    description: 'Sales & Target Marketplace, Ads, serta data performa Meta, TikTok, dan Google.',
+    unitLabel: 'modul',
+  },
+  {
+    key: 'budget-kpi',
+    label: 'Budget & Finance + KPI',
+    description: 'Master Budget Tahunan, Pengajuan, LPJ, Realisasi Budget, dan Rencana Kinerja KPI.',
+    unitLabel: 'modul',
+  },
+  {
+    key: 'marketing-member',
+    label: 'Marketing (KKP, Event, Program, Campaign & Member)',
+    description: 'Simulasi Promo/KKP, Event, Program Activity, Campaign, dan data Membership.',
+    unitLabel: 'modul',
+  },
+  {
+    key: 'merch-ops',
+    label: 'Merchandising & Operasional (PO, Flush Out, Return, Target GM%)',
+    description: 'Purchase Order, Monitoring Flush Out & Return, Minor–MPKM, Target GM%, Price & Target Sim.',
+    unitLabel: 'modul',
+  },
+  {
+    key: 'master-submenus',
+    label: 'Master Submenu Datasets',
+    description: 'Dataset upload Master Sales, Product, Pricing, Stock, Member, Social Media, Event & Calendar.',
+    unitLabel: 'dataset',
+  },
+];
+
+const ALL_EXTRA_MODULE_KEYS: ExtraModuleGroupKey[] = EXTRA_MODULE_DESCRIPTORS.map((d) => d.key);
+
 // ============================================================================
 // 1. BACKUP DATA PANEL
 // ============================================================================
@@ -89,6 +137,9 @@ export const BackupDataPanel: React.FC = () => {
   const canEditMaster = currentUser?.permissions.canEditMaster ?? false;
 
   const [selectedKeys, setSelectedKeys] = useState<BackupDatasetKey[]>(ALL_BACKUP_DATASET_KEYS);
+  const [selectedExtraGroups, setSelectedExtraGroups] =
+    useState<ExtraModuleGroupKey[]>(ALL_EXTRA_MODULE_KEYS);
+  const [previewExtras, setPreviewExtras] = useState<BackupExtrasPayload | undefined>(undefined);
   const [backupNote, setBackupNote] = useState<string>(() => getNextDefaultBackupNote());
   const [isExporting, setIsExporting] = useState<boolean>(false);
   const [isSavingDefault, setIsSavingDefault] = useState<boolean>(false);
@@ -96,9 +147,15 @@ export const BackupDataPanel: React.FC = () => {
   const [recentExportBanner, setRecentExportBanner] = useState<LastBackupMeta | null>(null);
 
   React.useEffect(() => {
+    void fetchServerBackupExtras().then((ex) => {
+      if (ex) setPreviewExtras(ex);
+    });
     const onHydrated = () => {
       setLastBackup(loadLastBackupMeta());
       setBackupNote(getNextDefaultBackupNote());
+      void fetchServerBackupExtras().then((ex) => {
+        if (ex) setPreviewExtras(ex);
+      });
     };
     window.addEventListener('mdmkt:data-hydrated', onHydrated);
     return () => window.removeEventListener('mdmkt:data-hydrated', onHydrated);
@@ -216,18 +273,166 @@ export const BackupDataPanel: React.FC = () => {
     );
   };
 
-  const handleSelectAll = () => setSelectedKeys(ALL_BACKUP_DATASET_KEYS);
-  const handleSelectDailyOnly = () => setSelectedKeys(DAILY_ONLY_KEYS);
+  const toggleExtraGroup = (key: ExtraModuleGroupKey) => {
+    setSelectedExtraGroups((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const extraGroupCounts = useMemo<Record<ExtraModuleGroupKey, number>>(() => {
+    const cfgs = previewExtras?.reportConfigs ?? {};
+    const sims = previewExtras?.simulasiPeriods ?? {};
+    const masters = previewExtras?.masterDatasets ?? {};
+    const countKeys = (keys: string[]) => keys.filter((k) => cfgs[k] !== undefined).length;
+    return {
+      'marketplace-dm': countKeys([
+        'marketplace_sales_report',
+        'mp_target_sim_store',
+        'master_target_budget_marketplace',
+        'digital_marketing_meta',
+        'digital_marketing_tiktok',
+        'digital_marketing_google',
+      ]),
+      'budget-kpi': countKeys([
+        'budget_finance_v2',
+        'kpi_module_v1',
+        'master_target_budget',
+        'report_gm_group_budgets',
+      ]),
+      'marketing-member':
+        countKeys([
+          'event_management_v1',
+          'program_activity_v1',
+          'campaign_v1',
+          'member_exec_overrides',
+          'member_master_segments',
+          'member_uploaded_customers',
+          'member_uploaded_invoices',
+        ]) + (sims.promo ? Object.keys(sims.promo).length : 0),
+      'merch-ops':
+        countKeys([
+          'inv_po_jwp_data',
+          'inv_po_orders_data',
+          'inv_po_receive_data',
+          'inv_po_kendala_notes',
+          'flush_out_v2',
+          'return_monitoring_v1',
+          'inv_minor_mpkm_store',
+          'inv_product_view_specs',
+          'master_target_gm_config_v1',
+          'target_sim_wholesale_pricing_v1',
+          'master_wholesale_prices_v1',
+          'master_tag_rules',
+        ]) +
+        (sims.harga ? Object.keys(sims.harga).length : 0) +
+        (sims.target ? Object.keys(sims.target).length : 0),
+      'master-submenus': Object.keys(masters).length,
+    };
+  }, [previewExtras]);
+
+  const handleSelectAll = () => {
+    setSelectedKeys(ALL_BACKUP_DATASET_KEYS);
+    setSelectedExtraGroups(ALL_EXTRA_MODULE_KEYS);
+  };
+  const handleSelectDailyOnly = () => {
+    setSelectedKeys(DAILY_ONLY_KEYS);
+    setSelectedExtraGroups([]);
+  };
   const handleSelectNonEmpty = () => {
     const nonEmpty = ALL_BACKUP_DATASET_KEYS.filter((k) => countByKey[k] > 0);
     setSelectedKeys(nonEmpty.length > 0 ? nonEmpty : ALL_BACKUP_DATASET_KEYS);
+    const nonEmptyExtras = ALL_EXTRA_MODULE_KEYS.filter((k) => extraGroupCounts[k] > 0);
+    setSelectedExtraGroups(nonEmptyExtras.length > 0 ? nonEmptyExtras : ALL_EXTRA_MODULE_KEYS);
+  };
+
+  const filterExtrasBySelection = (
+    rawExtras: BackupExtrasPayload | undefined
+  ): BackupExtrasPayload | undefined => {
+    if (!rawExtras || selectedExtraGroups.length === 0) return undefined;
+    if (selectedExtraGroups.length === ALL_EXTRA_MODULE_KEYS.length) return rawExtras;
+    const sel = new Set(selectedExtraGroups);
+    const pickCfg = (keys: string[], out: Record<string, unknown>) => {
+      for (const k of keys) {
+        if (rawExtras.reportConfigs && rawExtras.reportConfigs[k] !== undefined) {
+          out[k] = rawExtras.reportConfigs[k];
+        }
+      }
+    };
+    const reportConfigs: Record<string, unknown> = {};
+    const simulasiPeriods: Record<string, Record<string, unknown>> = {};
+    let masterDatasets: Record<string, unknown> | undefined;
+
+    if (sel.has('marketplace-dm')) {
+      pickCfg(
+        [
+          'marketplace_sales_report',
+          'mp_target_sim_store',
+          'master_target_budget_marketplace',
+          'digital_marketing_meta',
+          'digital_marketing_tiktok',
+          'digital_marketing_google',
+        ],
+        reportConfigs
+      );
+    }
+    if (sel.has('budget-kpi')) {
+      pickCfg(
+        ['budget_finance_v2', 'kpi_module_v1', 'master_target_budget', 'report_gm_group_budgets'],
+        reportConfigs
+      );
+    }
+    if (sel.has('marketing-member')) {
+      pickCfg(
+        [
+          'event_management_v1',
+          'program_activity_v1',
+          'campaign_v1',
+          'member_exec_overrides',
+          'member_master_segments',
+          'member_uploaded_customers',
+          'member_uploaded_invoices',
+        ],
+        reportConfigs
+      );
+      if (rawExtras.simulasiPeriods?.promo) simulasiPeriods.promo = rawExtras.simulasiPeriods.promo;
+    }
+    if (sel.has('merch-ops')) {
+      pickCfg(
+        [
+          'inv_po_jwp_data',
+          'inv_po_orders_data',
+          'inv_po_receive_data',
+          'inv_po_kendala_notes',
+          'flush_out_v2',
+          'return_monitoring_v1',
+          'inv_minor_mpkm_store',
+          'inv_product_view_specs',
+          'master_target_gm_config_v1',
+          'target_sim_wholesale_pricing_v1',
+          'master_wholesale_prices_v1',
+          'master_tag_rules',
+        ],
+        reportConfigs
+      );
+      if (rawExtras.simulasiPeriods?.harga) simulasiPeriods.harga = rawExtras.simulasiPeriods.harga;
+      if (rawExtras.simulasiPeriods?.target) simulasiPeriods.target = rawExtras.simulasiPeriods.target;
+    }
+    if (sel.has('master-submenus') && rawExtras.masterDatasets) {
+      masterDatasets = rawExtras.masterDatasets;
+    }
+    return {
+      ...(Object.keys(reportConfigs).length > 0 ? { reportConfigs } : {}),
+      ...(Object.keys(simulasiPeriods).length > 0 ? { simulasiPeriods } : {}),
+      ...(masterDatasets ? { masterDatasets } : {}),
+    };
   };
 
   const handleDownloadBackup = async () => {
     if (!canExport || selectedKeys.length === 0) return;
     setIsExporting(true);
     try {
-      const extras = await fetchServerBackupExtras();
+      const fetchedExtras = (await fetchServerBackupExtras()) ?? previewExtras;
+      const filteredExtras = filterExtrasBySelection(fetchedExtras);
       const payload = createBackupPayload({
         allData: allDatasets,
         selectedKeys,
@@ -237,7 +442,7 @@ export const BackupDataPanel: React.FC = () => {
           username: currentUser?.username ?? 'admin',
           fullName: currentUser?.fullName ?? settings.ownerName,
         },
-        extras,
+        extras: filteredExtras,
       });
       const { fileName, sizeBytes } = await downloadCompressedBackupFile(payload);
       const meta: LastBackupMeta = {
@@ -395,6 +600,59 @@ export const BackupDataPanel: React.FC = () => {
                 </div>
               );
             })}
+
+            <div className="p-4 sm:p-5 space-y-2.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Modul &amp; Konfigurasi Tambahan (Otomatis Terkompresi .json.gz)
+              </div>
+              <div className="space-y-2">
+                {EXTRA_MODULE_DESCRIPTORS.map((desc) => {
+                  const checked = selectedExtraGroups.includes(desc.key);
+                  const count = extraGroupCounts[desc.key] ?? 0;
+                  return (
+                    <label
+                      key={desc.key}
+                      className={`flex items-start justify-between gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${
+                        checked
+                          ? 'border-[#F9A602]/50 bg-indigo-50/40 dark:bg-indigo-950/20 dark:border-indigo-500/40'
+                          : 'border-slate-200/80 dark:border-slate-800 hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                      }`}
+                    >
+                      <div className="flex items-start gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleExtraGroup(desc.key)}
+                          className="mt-0.5 h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-[#F9A602] focus:ring-[#F9A602]"
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-white">
+                            {desc.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {desc.description}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`text-xs sm:text-sm font-bold font-mono-num ${
+                            count > 0
+                              ? 'text-slate-900 dark:text-white'
+                              : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          {count.toLocaleString('id-ID')}
+                        </div>
+                        <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                          {desc.unitLabel}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         </div>
 
@@ -465,10 +723,10 @@ export const BackupDataPanel: React.FC = () => {
               <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 p-3">
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">Dataset Dipilih</div>
                 <div className="mt-1 text-lg font-bold font-mono-num text-slate-900 dark:text-white">
-                  {selectedKeys.length}
+                  {selectedKeys.length + selectedExtraGroups.length}
                   <span className="text-xs font-normal text-slate-400">
                     {' '}
-                    / {ALL_BACKUP_DATASET_KEYS.length}
+                    / {ALL_BACKUP_DATASET_KEYS.length + ALL_EXTRA_MODULE_KEYS.length}
                   </span>
                 </div>
               </div>
@@ -512,7 +770,7 @@ export const BackupDataPanel: React.FC = () => {
               className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#F9A602] hover:bg-indigo-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap"
             >
               <HardDriveDownload className="w-4 h-4 shrink-0" />
-              <span>{isExporting ? 'Menyiapkan File...' : 'Unduh File Backup (.json)'}</span>
+              <span>{isExporting ? 'Mengompresi & Mengunduh...' : 'Unduh File Backup (.json.gz)'}</span>
             </button>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
