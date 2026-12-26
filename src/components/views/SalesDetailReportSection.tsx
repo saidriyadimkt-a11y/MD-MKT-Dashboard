@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDown,
+  FileSpreadsheet,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
@@ -26,6 +27,7 @@ import {
 import { QtyRangeAnalysisSection } from './QtyRangeAnalysisSection';
 import { ExcelFilterPopover } from '../common/ExcelFilterPopover';
 import { TableRefreshButton } from '../common/TableRefreshButton';
+import { exportWorkbookXLSX } from '../../utils/promoMerchEngine';
 
 interface SalesDetailReportSectionProps {
   groupBy: HierarchyLevel;
@@ -103,7 +105,7 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
   currMonthLabel,
   onExportPdf,
 }) => {
-  const { settings, currentUser } = useRetailStore();
+  const { settings, currentUser, products } = useRetailStore();
 
   const canExport = currentUser?.permissions.canExport ?? false;
 
@@ -569,14 +571,189 @@ export const SalesDetailReportSection: React.FC<SalesDetailReportSectionProps> =
             <TableRefreshButton size="sm" />
 
             {canExport && activeTab === 'detail' && (
-              <button
-                type="button"
-                onClick={onExportPdf}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-              >
-                <FileDown className="w-3.5 h-3.5 text-[#F9A602]" />
-                <span>Ekspor PDF</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const leafMetaByItem = new Map<
+                      string,
+                      { dept: string; subdept: string; category: string; subcategory: string }
+                    >();
+                    leafRecords.forEach((lr) => {
+                      if (lr.item && !leafMetaByItem.has(lr.item)) {
+                        leafMetaByItem.set(lr.item, {
+                          dept: lr.dept,
+                          subdept: lr.subdept,
+                          category: lr.category,
+                          subcategory: lr.subcategory,
+                        });
+                      }
+                    });
+                    const productByName = new Map<string, (typeof products)[number]>();
+                    products.forEach((p) => {
+                      const key = (p.name || '').trim().toUpperCase();
+                      if (key && !productByName.has(key)) productByName.set(key, p);
+                    });
+
+                    const formatDetailExcelRow = (
+                      r: SalesDetailRow,
+                      meta?: {
+                        dept?: string;
+                        subdept?: string;
+                        category?: string;
+                        subcategory?: string;
+                        itemCode?: string;
+                      },
+                      includeHierarchy = true
+                    ): Record<string, string | number> => ({
+                      ...(includeHierarchy
+                        ? {
+                            Department: meta?.dept ?? '-',
+                            Subdepartment: meta?.subdept ?? '-',
+                            Category: meta?.category ?? '-',
+                            Subcategory: meta?.subcategory ?? '-',
+                            'Item Code': meta?.itemCode ?? '-',
+                            Item: r.label,
+                          }
+                        : {
+                            [activeColTitle]: r.label,
+                          }),
+                      '%Cont NS (%)': Number(r.contNs.toFixed(2)),
+                      [`QTY ${ly2MonthLabel}`]: Math.round(r.qtyLy2),
+                      [`QTY ${ly1MonthLabel}`]: Math.round(r.qtyLy1),
+                      [`QTY ${lmMonthLabel}`]: Math.round(r.qtyLm),
+                      [`QTY ${currMonthLabel}`]: Math.round(r.qtyCm),
+                      'QTY Trgt': Math.round(r.qtyTrgt),
+                      'QTY Grt LM (%)': r.qtyGrtLm !== null ? Number(r.qtyGrtLm.toFixed(2)) : '-',
+                      'QTY Grt LY (%)': r.qtyGrtLy !== null ? Number(r.qtyGrtLy.toFixed(2)) : '-',
+                      'QTY ACHV (%)': Number(r.qtyAchv.toFixed(2)),
+                      [`NS ${ly2MonthLabel}`]: Math.round(r.nsLy2),
+                      [`NS ${ly1MonthLabel}`]: Math.round(r.nsLy1),
+                      [`NS ${lmMonthLabel}`]: Math.round(r.nsLm),
+                      [`NS ${currMonthLabel}`]: Math.round(r.nsCm),
+                      'NS Trgt': Math.round(r.nsTrgt),
+                      'NS Grt LM (%)': r.nsGrtLm !== null ? Number(r.nsGrtLm.toFixed(2)) : '-',
+                      'NS Grt LY (%)': r.nsGrtLy !== null ? Number(r.nsGrtLy.toFixed(2)) : '-',
+                      'NS ACHV (%)': Number(r.nsAchv.toFixed(2)),
+                      [`GP ${ly2MonthLabel}`]: Math.round(r.gpLy2),
+                      [`GP ${ly1MonthLabel}`]: Math.round(r.gpLy1),
+                      [`GP ${lmMonthLabel}`]: Math.round(r.gpLm),
+                      [`GP ${currMonthLabel}`]: Math.round(r.gpCm),
+                      'GP Trgt': Math.round(r.gpTrgt),
+                      'GP Grt LM (%)': r.gpGrtLm !== null ? Number(r.gpGrtLm.toFixed(2)) : '-',
+                      'GP Grt LY (%)': r.gpGrtLy !== null ? Number(r.gpGrtLy.toFixed(2)) : '-',
+                      'GP ACHV (%)': Number(r.gpAchv.toFixed(2)),
+                      [`%GM ${ly2MonthLabel}`]: Number(r.gmLy2.toFixed(2)),
+                      [`%GM ${ly1MonthLabel}`]: Number(r.gmLy1.toFixed(2)),
+                      [`%GM ${lmMonthLabel}`]: Number(r.gmLm.toFixed(2)),
+                      [`%GM ${currMonthLabel}`]: Number(r.gmCm.toFixed(2)),
+                      '%GM Trgt': Number(r.gmTrgt.toFixed(2)),
+                      '%GM Grt LM (pt)': r.gmGrtLm !== null ? Number(r.gmGrtLm.toFixed(2)) : '-',
+                      '%GM Grt LY (pt)': r.gmGrtLy !== null ? Number(r.gmGrtLy.toFixed(2)) : '-',
+                      '%GM ACHV (%)': Number(r.gmAchv.toFixed(2)),
+                    });
+
+                    if (groupBy === 'item') {
+                      const itemRows = detailRows.map((r) => {
+                        const lMeta = leafMetaByItem.get(r.label);
+                        const prod = productByName.get(r.label.trim().toUpperCase());
+                        return formatDetailExcelRow(
+                          r,
+                          {
+                            dept: lMeta?.dept ?? prod?.dept ?? '-',
+                            subdept: lMeta?.subdept ?? prod?.subdept ?? '-',
+                            category: lMeta?.category ?? prod?.category ?? '-',
+                            subcategory: lMeta?.subcategory ?? prod?.subcategory ?? '-',
+                            itemCode: prod?.itemCode ?? '-',
+                          },
+                          true
+                        );
+                      });
+                      itemRows.push(
+                        formatDetailExcelRow(
+                          grandTotal,
+                          {
+                            dept: 'GRAND TOTAL',
+                            subdept: '',
+                            category: '',
+                            subcategory: '',
+                            itemCode: '',
+                          },
+                          true
+                        )
+                      );
+                      void exportWorkbookXLSX(`Detail_Sales_Item_${currMonthLabel}.xlsx`, [
+                        { name: 'Detail Item', rows: itemRows },
+                      ]);
+                    } else {
+                      const summaryRows = [
+                        ...detailRows.map((r) => formatDetailExcelRow(r, undefined, false)),
+                        formatDetailExcelRow(grandTotal, undefined, false),
+                      ];
+                      const itemLeafRows = leafRecords.map((lr) => {
+                        const prod = productByName.get(lr.item.trim().toUpperCase());
+                        const nsTrgt = lr.rawTrgtNs;
+                        const gpTrgt = lr.rawTrgtGp;
+                        const gmLy2 = lr.nsLy2 !== 0 ? (lr.gpLy2 / lr.nsLy2) * 100 : 0;
+                        const gmLy1 = lr.nsLy1 !== 0 ? (lr.gpLy1 / lr.nsLy1) * 100 : 0;
+                        const gmLm = lr.nsLm !== 0 ? (lr.gpLm / lr.nsLm) * 100 : 0;
+                        const gmCm = lr.nsCm !== 0 ? (lr.gpCm / lr.nsCm) * 100 : 0;
+                        const gmTrgt = nsTrgt !== 0 ? (gpTrgt / nsTrgt) * 100 : 0;
+                        return {
+                          Department: lr.dept,
+                          Subdepartment: lr.subdept,
+                          Category: lr.category,
+                          Subcategory: lr.subcategory,
+                          'Item Code': prod?.itemCode ?? '-',
+                          Item: lr.item,
+                          [`QTY ${ly2MonthLabel}`]: Math.round(lr.qtyLy2),
+                          [`QTY ${ly1MonthLabel}`]: Math.round(lr.qtyLy1),
+                          [`QTY ${lmMonthLabel}`]: Math.round(lr.qtyLm),
+                          [`QTY ${currMonthLabel}`]: Math.round(lr.qtyCm),
+                          [`NS ${ly2MonthLabel}`]: Math.round(lr.nsLy2),
+                          [`NS ${ly1MonthLabel}`]: Math.round(lr.nsLy1),
+                          [`NS ${lmMonthLabel}`]: Math.round(lr.nsLm),
+                          [`NS ${currMonthLabel}`]: Math.round(lr.nsCm),
+                          'NS Trgt': Math.round(nsTrgt),
+                          [`GP ${ly2MonthLabel}`]: Math.round(lr.gpLy2),
+                          [`GP ${ly1MonthLabel}`]: Math.round(lr.gpLy1),
+                          [`GP ${lmMonthLabel}`]: Math.round(lr.gpLm),
+                          [`GP ${currMonthLabel}`]: Math.round(lr.gpCm),
+                          'GP Trgt': Math.round(gpTrgt),
+                          [`%GM ${ly2MonthLabel}`]: Number(gmLy2.toFixed(2)),
+                          [`%GM ${ly1MonthLabel}`]: Number(gmLy1.toFixed(2)),
+                          [`%GM ${lmMonthLabel}`]: Number(gmLm.toFixed(2)),
+                          [`%GM ${currMonthLabel}`]: Number(gmCm.toFixed(2)),
+                          '%GM Trgt': Number(gmTrgt.toFixed(2)),
+                        };
+                      });
+                      const sheets: Array<{
+                        name: string;
+                        rows: Record<string, string | number>[];
+                      }> = [{ name: `Detail ${activeColTitle}`, rows: summaryRows }];
+                      if (itemLeafRows.length > 0) {
+                        sheets.push({ name: 'Detail Item', rows: itemLeafRows });
+                      }
+                      void exportWorkbookXLSX(
+                        `Detail_Sales_${activeColTitle}_${currMonthLabel}.xlsx`,
+                        sheets
+                      );
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-900/50 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Ekspor Excel</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onExportPdf}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FileDown className="w-3.5 h-3.5 text-[#F9A602]" />
+                  <span>Ekspor PDF</span>
+                </button>
+              </>
             )}
           </div>
         </div>
