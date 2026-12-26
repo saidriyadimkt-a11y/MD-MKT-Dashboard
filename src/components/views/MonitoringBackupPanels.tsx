@@ -28,12 +28,15 @@ import {
   RetailBackupDatasets,
   RetailBackupFile,
   createBackupPayload,
-  downloadBackupJsonFile,
+  downloadCompressedBackupFile,
+  fetchServerBackupExtras,
   formatBytes,
   getNextDefaultBackupNote,
   loadLastBackupMeta,
   parseAndValidateBackupFile,
+  readBackupFileText,
   recordBackupDailySequence,
+  restoreBackupExtras,
   saveLastBackupMeta,
 } from '../../utils/backupRestore';
 
@@ -220,10 +223,11 @@ export const BackupDataPanel: React.FC = () => {
     setSelectedKeys(nonEmpty.length > 0 ? nonEmpty : ALL_BACKUP_DATASET_KEYS);
   };
 
-  const handleDownloadBackup = () => {
+  const handleDownloadBackup = async () => {
     if (!canExport || selectedKeys.length === 0) return;
     setIsExporting(true);
     try {
+      const extras = await fetchServerBackupExtras();
       const payload = createBackupPayload({
         allData: allDatasets,
         selectedKeys,
@@ -233,8 +237,9 @@ export const BackupDataPanel: React.FC = () => {
           username: currentUser?.username ?? 'admin',
           fullName: currentUser?.fullName ?? settings.ownerName,
         },
+        extras,
       });
-      const { fileName, sizeBytes } = downloadBackupJsonFile(payload);
+      const { fileName, sizeBytes } = await downloadCompressedBackupFile(payload);
       const meta: LastBackupMeta = {
         createdAtISO: payload.createdAtISO,
         fileName,
@@ -627,14 +632,21 @@ export const RestoreBackupPanel: React.FC<RestoreBackupPanelProps> = ({
     setRestoreResult(null);
     setConfirmingReplace(false);
 
-    if (!file.name.toLowerCase().endsWith('.json') && file.type && !file.type.includes('json')) {
-      setParseError('Format file harus berupa JSON (.json) hasil ekspor dari menu Backup Data.');
+    const lowerName = file.name.toLowerCase();
+    if (
+      !lowerName.endsWith('.json') &&
+      !lowerName.endsWith('.gz') &&
+      file.type &&
+      !file.type.includes('json') &&
+      !file.type.includes('gzip')
+    ) {
+      setParseError('Format file harus berupa .json atau .json.gz hasil ekspor dari menu Backup Data.');
       setParsedBackup(null);
       return;
     }
 
     try {
-      const text = await file.text();
+      const text = await readBackupFileText(file);
       const result = parseAndValidateBackupFile(text);
       if (!result.ok) {
         setParseError(result.error);
@@ -699,6 +711,9 @@ export const RestoreBackupPanel: React.FC<RestoreBackupPanelProps> = ({
     const summary = restoreBackupData(parsedBackup.data, selectedKeys, restoreMode, {
       fileName: loadedFileName,
     });
+    if (parsedBackup.extras) {
+      void restoreBackupExtras(parsedBackup.extras);
+    }
 
     setRestoreResult({
       fileName: loadedFileName,
@@ -783,7 +798,7 @@ export const RestoreBackupPanel: React.FC<RestoreBackupPanelProps> = ({
         <input
           ref={fileInputRef}
           type="file"
-          accept=".json,application/json"
+          accept=".json,.gz,.json.gz,application/json,application/gzip"
           onChange={handleFileInputChange}
           className="hidden"
           disabled={!canImport}

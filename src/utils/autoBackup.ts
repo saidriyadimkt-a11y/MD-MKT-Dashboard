@@ -3,7 +3,9 @@ import {
   ALL_BACKUP_DATASET_KEYS,
   RetailBackupDatasets,
   RetailBackupFile,
+  compressBackupJsonToGzipBlob,
   createBackupPayload,
+  fetchServerBackupExtras,
   saveLastBackupMeta,
 } from './backupRestore';
 import { idbDelete, idbGet, idbSet } from './indexedDb';
@@ -304,7 +306,7 @@ export async function requestBrowserDirectoryPermission(): Promise<boolean> {
 
 async function writeToSavedBrowserDirectory(
   fileName: string,
-  jsonText: string
+  content: string | Blob
 ): Promise<{ ok: boolean; folderName?: string }> {
   const handle = await getSavedBrowserDirectoryHandle();
   if (!handle) return { ok: false };
@@ -317,7 +319,7 @@ async function writeToSavedBrowserDirectory(
     }
     const fileHandle = await handle.getFileHandle(fileName, { create: true });
     const writable = await fileHandle.createWritable();
-    await writable.write(jsonText);
+    await writable.write(content);
     await writable.close();
     return { ok: true, folderName: handle.name };
   } catch {
@@ -424,7 +426,7 @@ export function buildAutoBackupFileName(trigger: AutoBackupTrigger, now = new Da
   const hh = String(now.getHours()).padStart(2, '0');
   const min = String(now.getMinutes()).padStart(2, '0');
   const ss = String(now.getSeconds()).padStart(2, '0');
-  return `autobackup-${trigger}-${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}.json`;
+  return `autobackup-${trigger}-${yyyy}-${mm}-${dd}_${hh}-${min}-${ss}.json.gz`;
 }
 
 export function getLocalDateISO(now = new Date()): string {
@@ -511,12 +513,14 @@ export async function executeAutoBackup(params: {
   const needsBrowserPayload = !savedToServer || dirPerm === 'granted' || params.trigger === 'manual';
 
   if (needsBrowserPayload) {
+    const extras = await fetchServerBackupExtras();
     const payload = createBackupPayload({
       allData: params.allData,
       selectedKeys: ALL_BACKUP_DATASET_KEYS,
       brandName: params.brandName,
       note,
       createdBy: params.createdBy,
+      extras,
     });
     createdAtISO = payload.createdAtISO;
     totalRecords = Object.values(payload.counts).reduce((s, n) => s + (Number(n) || 0), 0);
@@ -563,10 +567,14 @@ export async function executeAutoBackup(params: {
 
     // 2. Save to Chosen Computer Folder via File System Access API (only when granted)
     if (dirPerm === 'granted') {
-      const browserRes = await writeToSavedBrowserDirectory(fileName, getJsonText());
+      const { blob, isGzip } = await compressBackupJsonToGzipBlob(getJsonText());
+      const targetName =
+        !isGzip && fileName.endsWith('.gz') ? fileName.slice(0, -3) : fileName;
+      const browserRes = await writeToSavedBrowserDirectory(targetName, blob);
       if (browserRes.ok) {
         savedToBrowserFolder = true;
         browserFolderName = browserRes.folderName;
+        if (!sizeBytes) sizeBytes = blob.size;
         savedLocations.push(`Folder PC (${browserRes.folderName})`);
       }
     }

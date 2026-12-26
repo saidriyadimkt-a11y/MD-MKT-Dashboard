@@ -3,10 +3,11 @@ import { createWriteStream } from 'fs';
 import fs from 'fs/promises';
 import path from 'path';
 import { promisify } from 'util';
-import { gzip } from 'zlib';
+import { createGzip, gunzip, gzip } from 'zlib';
 import type { PoolClient } from 'pg';
 
 const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 
 async function sendJsonMaybeGzip(
   req: { headers?: Record<string, string | string[] | undefined> },
@@ -3337,7 +3338,7 @@ export function registerApiRoutes(app: Express): void {
     const trimmed = raw.trim();
     if (!trimmed || trimmed.length > 160) return null;
     if (path.basename(trimmed) !== trimmed) return null;
-    if (!/^[a-zA-Z0-9._-]+\.json$/.test(trimmed)) return null;
+    if (!/^[a-zA-Z0-9._-]+\.json(?:\.gz)?$/.test(trimmed)) return null;
     if (trimmed.startsWith('.')) return null;
     return trimmed;
   };
@@ -3477,7 +3478,12 @@ export function registerApiRoutes(app: Express): void {
     }
 
     const tmpPath = `${targetFile}.${Date.now()}.tmp`;
-    await fs.writeFile(tmpPath, params.jsonText, 'utf8');
+    if (params.fileName.toLowerCase().endsWith('.gz')) {
+      const compressed = await gzipAsync(Buffer.from(params.jsonText, 'utf8'), { level: 6 });
+      await fs.writeFile(tmpPath, compressed);
+    } else {
+      await fs.writeFile(tmpPath, params.jsonText, 'utf8');
+    }
     await fs.rename(tmpPath, targetFile);
     const stat = await fs.stat(targetFile);
 
@@ -3485,7 +3491,9 @@ export function registerApiRoutes(app: Express): void {
       const entries = await fs.readdir(params.dir);
       const autoFiles: Array<{ name: string; mtimeMs: number }> = [];
       for (const name of entries) {
-        if (!name.startsWith('autobackup-') || !name.endsWith('.json')) continue;
+        if (!name.startsWith('autobackup-') || (!name.endsWith('.json') && !name.endsWith('.json.gz'))) {
+          continue;
+        }
         const full = path.join(params.dir, name);
         const st = await fs.stat(full).catch(() => null);
         if (st && st.isFile()) {
@@ -3505,6 +3513,209 @@ export function registerApiRoutes(app: Express): void {
 
     return { sizeBytes: stat.size };
   };
+
+  const collectServerExtrasForBackup = async (): Promise<{
+    reportConfigs: Record<string, unknown>;
+    simulasiPeriods: Record<string, Record<string, unknown>>;
+    masterDatasets: Record<string, unknown>;
+  }> => {
+    const reportConfigs: Record<string, unknown> = {};
+    const simulasiPeriods: Record<string, Record<string, unknown>> = {
+      promo: {},
+      harga: {},
+      target: {},
+    };
+    const masterDatasets: Record<string, unknown> = {};
+
+    const EXCLUDE_CONFIG_KEYS = new Set(['last_backup_meta', 'backup_daily_seq', 'auto_backup_config']);
+
+    if (!isPgAvailable()) {
+      for (const key of ALLOWED_REPORT_CONFIG_KEYS) {
+        if (EXCLUDE_CONFIG_KEYS.has(key)) continue;
+        const val = await readLocalReportConfig(key).catch(() => null);
+        if (val !== null && val !== undefined) reportConfigs[key] = val;
+      }
+      for (const type of Object.keys(SIM_TABLE_MAP)) {
+        const list = await listLocalSimPeriods(type).catch(() => []);
+        for (const p of list) {
+          const d = await readLocalSimPeriod(type, p.periodKey).catch(() => null);
+          if (d !== null && d !== undefined) simulasiPeriods[type][p.periodKey] = d;
+        }
+      }
+      for (const kind of VALID_MASTER_KINDS) {
+        const ds = await readLocalMasterDataset(kind).catch(() => null);
+        if (ds && Array.isArray(ds.rows) && ds.rows.length > 0) {
+          masterDatasets[kind] = ds;
+        }
+      }
+      return { reportConfigs, simulasiPeriods, masterDatasets };
+    }
+
+    const pool = getPool();
+    const cfgRes = await pool
+      .query<{ key: string; data: unknown }>('SELECT key, data FROM report_configs')
+      .catch(() => ({ rows: [] as Array<{ key: string; data: unknown }> }));
+    for (const r of cfgRes.rows) {
+      if (r.key && !EXCLUDE_CONFIG_KEYS.has(r.key) && r.data !== null && r.data !== undefined) {
+        reportConfigs[r.key] = r.data;
+      }
+    }
+
+    for (const [type, table] of Object.entries(SIM_TABLE_MAP)) {
+      const simRes = await pool
+        .query<{ period_key: string; data: unknown }>(`SELECT period_key, data FROM ${table}`)
+        .catch(() => ({ rows: [] as Array<{ period_key: string; data: unknown }> }));
+      for (const r of simRes.rows) {
+        if (r.period_key && r.data !== null && r.data !== undefined) {
+          simulasiPeriods[type][r.period_key] = r.data;
+        }
+      }
+    }
+
+    const mstRes = await pool
+      .query<{ kind: string; headers: unknown; rows: unknown; updated_at_iso: string }>(
+        'SELECT kind, headers, rows, updated_at_iso FROM master_submenu_datasets'
+      )
+      .catch(() => ({
+        rows: [] as Array<{ kind: string; headers: unknown; rows: unknown; updated_at_iso: string }>,
+      }));
+    for (const r of mstRes.rows) {
+      if (r.kind && Array.isArray(r.rows) && r.rows.length > 0) {
+        masterDatasets[r.kind] = {
+          headers: Array.isArray(r.headers) ? r.headers : [],
+          rows: r.rows,
+          updatedAtISO: r.updated_at_iso || '',
+        };
+      }
+    }
+
+    return { reportConfigs, simulasiPeriods, masterDatasets };
+  };
+
+  app.get('/api/backup/export-extras', requireAuth, async (_req: AuthenticatedRequest, res) => {
+    try {
+      const extras = await collectServerExtrasForBackup();
+      return res.json({ extras });
+    } catch (err) {
+      console.error('Error in GET /api/backup/export-extras:', err);
+      return res.status(500).json({ error: 'Gagal mengekspor data modul tambahan.' });
+    }
+  });
+
+  app.post('/api/backup/restore-extras', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
+    try {
+      const body = (req.body || {}) as {
+        extras?: {
+          reportConfigs?: Record<string, unknown>;
+          simulasiPeriods?: Record<string, Record<string, unknown>>;
+          masterDatasets?: Record<string, { headers?: string[]; rows?: Array<Record<string, string>>; updatedAtISO?: string }>;
+        };
+      };
+      const extras = body.extras;
+      if (!extras || typeof extras !== 'object') {
+        return res.json({ ok: true, restoredConfigs: 0, restoredSims: 0, restoredMasters: 0 });
+      }
+
+      let restoredConfigs = 0;
+      let restoredSims = 0;
+      let restoredMasters = 0;
+
+      if (extras.reportConfigs && typeof extras.reportConfigs === 'object') {
+        for (const [key, val] of Object.entries(extras.reportConfigs)) {
+          if (!ALLOWED_REPORT_CONFIG_KEYS.has(key) || val === undefined) continue;
+          if (!isPgAvailable()) {
+            await writeLocalReportConfig(key, val);
+          } else {
+            await getPool().query(
+              `INSERT INTO report_configs (key, data, updated_at)
+               VALUES ($1, $2::jsonb, NOW())
+               ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+              [key, JSON.stringify(val)]
+            );
+          }
+          restoredConfigs++;
+        }
+      }
+
+      if (extras.simulasiPeriods && typeof extras.simulasiPeriods === 'object') {
+        for (const [type, periodsObj] of Object.entries(extras.simulasiPeriods)) {
+          const table = SIM_TABLE_MAP[type];
+          if (!table || !periodsObj || typeof periodsObj !== 'object') continue;
+          for (const [periodKey, payload] of Object.entries(periodsObj)) {
+            if (!payload || typeof payload !== 'object') continue;
+            const pObj = payload as Record<string, unknown>;
+            const savedAtISO =
+              typeof pObj.savedAtISO === 'string' ? pObj.savedAtISO : new Date().toISOString();
+            const itemCount =
+              type === 'promo'
+                ? (Array.isArray(pObj.programItems) ? pObj.programItems.length : 0) ||
+                  (Array.isArray(pObj.kkpRows) ? pObj.kkpRows.length : 0)
+                : Array.isArray(pObj.rows)
+                  ? pObj.rows.length
+                  : Array.isArray((pObj.sameStore as Record<string, unknown> | undefined)?.items)
+                    ? ((pObj.sameStore as Record<string, unknown>).items as unknown[]).length
+                    : 0;
+            const status =
+              type === 'promo' ? (pObj.status === 'POSTED' ? 'POSTED' : 'DRAFT') : undefined;
+            if (!isPgAvailable()) {
+              await writeLocalSimPeriod(type, periodKey, {
+                periodKey,
+                savedAtISO,
+                itemCount,
+                ...(status ? { status } : {}),
+                data: pObj,
+              });
+            } else if (type === 'promo') {
+              await getPool().query(
+                `INSERT INTO ${table} (period_key, status, saved_at_iso, item_count, data)
+                 VALUES ($1, $2, $3, $4, $5::jsonb)
+                 ON CONFLICT (period_key) DO UPDATE SET
+                   status = EXCLUDED.status, saved_at_iso = EXCLUDED.saved_at_iso,
+                   item_count = EXCLUDED.item_count, data = EXCLUDED.data`,
+                [periodKey, status, savedAtISO, itemCount, JSON.stringify(pObj)]
+              );
+            } else {
+              await getPool().query(
+                `INSERT INTO ${table} (period_key, saved_at_iso, item_count, data)
+                 VALUES ($1, $2, $3, $4::jsonb)
+                 ON CONFLICT (period_key) DO UPDATE SET
+                   saved_at_iso = EXCLUDED.saved_at_iso, item_count = EXCLUDED.item_count, data = EXCLUDED.data`,
+                [periodKey, savedAtISO, itemCount, JSON.stringify(pObj)]
+              );
+            }
+            restoredSims++;
+          }
+        }
+      }
+
+      if (extras.masterDatasets && typeof extras.masterDatasets === 'object') {
+        for (const [kind, ds] of Object.entries(extras.masterDatasets)) {
+          if (!VALID_MASTER_KINDS.has(kind) || !ds || typeof ds !== 'object') continue;
+          const headers = Array.isArray(ds.headers) ? ds.headers : [];
+          const rows = Array.isArray(ds.rows) ? ds.rows : [];
+          const updatedAtISO =
+            typeof ds.updatedAtISO === 'string' ? ds.updatedAtISO : new Date().toISOString();
+          if (!isPgAvailable()) {
+            await writeLocalMasterDataset(kind, { headers, rows, updatedAtISO });
+          } else {
+            await getPool().query(
+              `INSERT INTO master_submenu_datasets (kind, headers, rows, updated_at_iso)
+               VALUES ($1, $2::jsonb, $3::jsonb, $4)
+               ON CONFLICT (kind) DO UPDATE SET
+                 headers = EXCLUDED.headers, rows = EXCLUDED.rows, updated_at_iso = EXCLUDED.updated_at_iso`,
+              [kind, JSON.stringify(headers), JSON.stringify(rows), updatedAtISO]
+            );
+          }
+          restoredMasters++;
+        }
+      }
+
+      return res.json({ ok: true, restoredConfigs, restoredSims, restoredMasters });
+    } catch (err) {
+      console.error('Error in POST /api/backup/restore-extras:', err);
+      return res.status(500).json({ error: 'Gagal memulihkan data modul tambahan.' });
+    }
+  });
 
   // Streaming server-side Auto-Backup directly from PostgreSQL (handles 500k+ rows / 500MB+ without hitting V8 string limit)
   app.post('/api/backup/save-from-db', requireAuth, async (req: AuthenticatedRequest, res) => {
@@ -3587,6 +3798,7 @@ export function registerApiRoutes(app: Express): void {
           counts[k] = data[k].length;
           totalRecords += data[k].length;
         }
+        const extras = await collectServerExtrasForBackup();
         const jsonText = JSON.stringify({
           format: 'retailpulse-backup',
           version: 1,
@@ -3597,6 +3809,7 @@ export function registerApiRoutes(app: Express): void {
           includedKeys,
           counts,
           data,
+          extras,
         });
         const { sizeBytes } = await writeBackupFileAndPrune({
           dir,
@@ -3647,12 +3860,22 @@ export function registerApiRoutes(app: Express): void {
       };
       const totalRecords = Object.values(counts).reduce((s, n) => s + n, 0);
 
+      const extras = await collectServerExtrasForBackup();
       const tmpPath = `${targetFile}.${Date.now()}.tmp`;
-      const stream = createWriteStream(tmpPath, { encoding: 'utf8' });
+      const isGzip = fileName.toLowerCase().endsWith('.gz');
+      const fileStream = createWriteStream(tmpPath);
+      const gzipStream = isGzip ? createGzip({ level: 6 }) : null;
+      const stream: NodeJS.WritableStream = gzipStream ?? fileStream;
       let streamError: Error | null = null;
-      stream.on('error', (err) => {
+      fileStream.on('error', (err) => {
         streamError = err;
       });
+      if (gzipStream) {
+        gzipStream.on('error', (err) => {
+          streamError = err;
+        });
+        gzipStream.pipe(fileStream);
+      }
       const writeChunk = async (chunk: string) => {
         if (streamError) throw streamError;
         if (!stream.write(chunk)) {
@@ -3720,13 +3943,19 @@ export function registerApiRoutes(app: Express): void {
         for (const [k, arr] of Object.entries(smallDatasets)) {
           await writeChunk(`,${JSON.stringify(k)}:${JSON.stringify(arr)}`);
         }
-        await writeChunk('}}');
+        await writeChunk(`},"extras":${JSON.stringify(extras)}}`);
         await new Promise<void>((resolve, reject) => {
-          stream.end(() => resolve());
-          stream.once('error', reject);
+          fileStream.once('finish', () => resolve());
+          fileStream.once('error', reject);
+          if (gzipStream) {
+            gzipStream.end();
+          } else {
+            fileStream.end();
+          }
         });
       } catch (streamErr) {
-        stream.destroy();
+        if (gzipStream) gzipStream.destroy();
+        fileStream.destroy();
         await fs.unlink(tmpPath).catch(() => undefined);
         throw streamErr;
       }
@@ -3734,12 +3963,14 @@ export function registerApiRoutes(app: Express): void {
       await fs.rename(tmpPath, targetFile);
       const stat = await fs.stat(targetFile);
 
-      // Prune old autobackup-*.json files beyond maxRetention
+      // Prune old autobackup-*.json / autobackup-*.json.gz files beyond maxRetention
       try {
         const entries = await fs.readdir(dir);
         const autoFiles: Array<{ name: string; mtimeMs: number }> = [];
         for (const name of entries) {
-          if (!name.startsWith('autobackup-') || !name.endsWith('.json')) continue;
+          if (!name.startsWith('autobackup-') || (!name.endsWith('.json') && !name.endsWith('.json.gz'))) {
+            continue;
+          }
           const full = path.join(dir, name);
           const st = await fs.stat(full).catch(() => null);
           if (st && st.isFile()) {
@@ -3837,7 +4068,7 @@ export function registerApiRoutes(app: Express): void {
       }> = [];
 
       for (const name of entries) {
-        if (!name.endsWith('.json') || name.startsWith('.')) continue;
+        if ((!name.endsWith('.json') && !name.endsWith('.json.gz')) || name.startsWith('.')) continue;
         const full = path.join(dir, name);
         const st = await fs.stat(full).catch(() => null);
         if (!st || !st.isFile()) continue;
@@ -3879,7 +4110,9 @@ export function registerApiRoutes(app: Express): void {
       if (!targetFile.startsWith(dir + path.sep)) {
         return res.status(400).json({ error: 'Path file backup tidak diizinkan.' });
       }
-      const text = await fs.readFile(targetFile, 'utf8');
+      const text = fileName.toLowerCase().endsWith('.gz')
+        ? (await gunzipAsync(await fs.readFile(targetFile))).toString('utf8')
+        : await fs.readFile(targetFile, 'utf8');
       return res.json({ fileName, content: text });
     } catch (err) {
       console.error('Error in GET /api/backup/read-local/:fileName:', err);

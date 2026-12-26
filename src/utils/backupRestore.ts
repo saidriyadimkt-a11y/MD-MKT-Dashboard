@@ -42,6 +42,12 @@ export interface RetailBackupDatasets {
   uploadLogs: UploadLogEntry[];
 }
 
+export interface BackupExtrasPayload {
+  reportConfigs?: Record<string, unknown>;
+  simulasiPeriods?: Record<string, Record<string, unknown>>;
+  masterDatasets?: Record<string, unknown>;
+}
+
 export interface RetailBackupFile {
   format: 'retailpulse-backup';
   version: 1;
@@ -55,6 +61,7 @@ export interface RetailBackupFile {
   includedKeys: BackupDatasetKey[];
   counts: Partial<Record<BackupDatasetKey, number>>;
   data: Partial<RetailBackupDatasets>;
+  extras?: BackupExtrasPayload;
 }
 
 export interface LastBackupMeta {
@@ -242,7 +249,11 @@ export function formatBytes(bytes: number): string {
   return `${mb.toFixed(2)} MB`;
 }
 
-export function buildBackupFileName(brandName: string, date = new Date()): string {
+export function buildBackupFileName(
+  brandName: string,
+  date = new Date(),
+  compressed = false
+): string {
   const safeBrand = (brandName || 'Sales-Dashboard')
     .trim()
     .replace(/[^a-zA-Z0-9_-]+/g, '-')
@@ -254,7 +265,7 @@ export function buildBackupFileName(brandName: string, date = new Date()): strin
   const dd = String(date.getDate()).padStart(2, '0');
   const hh = String(date.getHours()).padStart(2, '0');
   const min = String(date.getMinutes()).padStart(2, '0');
-  return `Backup-${safeBrand}-${yyyy}-${mm}-${dd}_${hh}${min}.json`;
+  return `Backup-${safeBrand}-${yyyy}-${mm}-${dd}_${hh}${min}.json${compressed ? '.gz' : ''}`;
 }
 
 export function createBackupPayload(params: {
@@ -263,6 +274,7 @@ export function createBackupPayload(params: {
   brandName: string;
   note?: string;
   createdBy: { username: string; fullName: string };
+  extras?: BackupExtrasPayload;
 }): RetailBackupFile {
   const includedKeys = params.selectedKeys.filter((k) => ALL_BACKUP_DATASET_KEYS.includes(k));
   const data: Partial<RetailBackupDatasets> = {};
@@ -288,7 +300,87 @@ export function createBackupPayload(params: {
     includedKeys,
     counts,
     data,
+    ...(params.extras ? { extras: params.extras } : {}),
   };
+}
+
+export async function compressBackupJsonToGzipBlob(
+  jsonText: string
+): Promise<{ blob: Blob; isGzip: boolean }> {
+  if (typeof CompressionStream !== 'undefined') {
+    try {
+      const source = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const compressedStream = source.stream().pipeThrough(new CompressionStream('gzip'));
+      const blob = await new Response(compressedStream, {
+        headers: { 'Content-Type': 'application/gzip' },
+      }).blob();
+      return { blob, isGzip: true };
+    } catch {
+      // Fallback to uncompressed JSON if browser CompressionStream fails
+    }
+  }
+  return {
+    blob: new Blob([jsonText], { type: 'application/json;charset=utf-8' }),
+    isGzip: false,
+  };
+}
+
+export async function readBackupFileText(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  const hasGzipMagic = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (hasGzipMagic || file.name.toLowerCase().endsWith('.gz')) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('Browser tidak mendukung dekompresi .gz (DecompressionStream).');
+    }
+    const ds = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+    return await new Response(ds).text();
+  }
+  return new TextDecoder('utf-8').decode(bytes);
+}
+
+export async function fetchServerBackupExtras(): Promise<BackupExtrasPayload | undefined> {
+  if (!isDbConnected()) return undefined;
+  try {
+    const res = await apiFetch<{ extras?: BackupExtrasPayload }>('/api/backup/export-extras', {
+      silent: true,
+    });
+    if (res.ok && res.data?.extras) return res.data.extras;
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export async function restoreBackupExtras(extras?: BackupExtrasPayload): Promise<void> {
+  if (!extras || !isDbConnected()) return;
+  try {
+    await apiFetch('/api/backup/restore-extras', {
+      method: 'POST',
+      body: JSON.stringify({ extras }),
+    });
+  } catch {
+    // ignore
+  }
+}
+
+export async function downloadCompressedBackupFile(
+  payload: RetailBackupFile,
+  fileName?: string
+): Promise<{ fileName: string; sizeBytes: number; isGzip: boolean }> {
+  const jsonString = JSON.stringify(payload);
+  const { blob, isGzip } = await compressBackupJsonToGzipBlob(jsonString);
+  const baseName = fileName || buildBackupFileName(payload.brandName, new Date(payload.createdAtISO), isGzip);
+  const finalName = isGzip && !baseName.toLowerCase().endsWith('.gz') ? `${baseName}.gz` : baseName;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = finalName;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return { fileName: finalName, sizeBytes: blob.size, isGzip };
 }
 
 export function downloadBackupJsonFile(
@@ -472,6 +564,8 @@ export function parseAndValidateBackupFile(rawText: string): ParseBackupResult {
 
   const rawCreator = isObjectRecord(parsed.createdBy) ? parsed.createdBy : {};
 
+  const rawExtras = isObjectRecord(parsed.extras) ? (parsed.extras as BackupExtrasPayload) : undefined;
+
   const backup: RetailBackupFile = {
     format: 'retailpulse-backup',
     version: 1,
@@ -486,6 +580,7 @@ export function parseAndValidateBackupFile(rawText: string): ParseBackupResult {
     includedKeys: foundKeys,
     counts: validatedCounts,
     data: validatedData,
+    ...(rawExtras ? { extras: rawExtras } : {}),
   };
 
   return { ok: true, backup };

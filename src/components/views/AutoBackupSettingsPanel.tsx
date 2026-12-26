@@ -39,9 +39,10 @@ import {
 import {
   ALL_BACKUP_DATASET_KEYS,
   RetailBackupFile,
-  downloadBackupJsonFile,
+  downloadCompressedBackupFile,
   formatBytes,
   parseAndValidateBackupFile,
+  restoreBackupExtras,
 } from '../../utils/backupRestore';
 import { formatDateID } from '../../utils/formatters';
 
@@ -413,6 +414,9 @@ export const AutoBackupSettingsPanel: React.FC = () => {
     const result = restoreBackupData(backup.data, keysToRestore, modeToUse, {
       fileName: item.fileName,
     });
+    if (backup.extras) {
+      void restoreBackupExtras(backup.extras);
+    }
     pushToast(
       `Pemulihan selesai (${modeToUse === 'replace' ? 'Timpa Total' : 'Gabung'}): ${result.restoredDatasets} dataset, ${result.totalRowsRestored.toLocaleString('id-ID')} baris dipulihkan`,
       'success'
@@ -425,8 +429,8 @@ export const AutoBackupSettingsPanel: React.FC = () => {
     try {
       const backup = await loadPayloadForItem(item);
       if (!backup) return;
-      downloadBackupJsonFile(backup, item.fileName);
-      pushToast(`File ${item.fileName} berhasil diunduh`, 'success');
+      const { fileName } = await downloadCompressedBackupFile(backup, item.fileName);
+      pushToast(`File ${fileName} berhasil diunduh`, 'success');
     } finally {
       setBusyItemId(null);
     }
