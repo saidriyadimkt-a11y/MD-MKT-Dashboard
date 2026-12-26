@@ -5,6 +5,12 @@ import path from 'path';
 import { promisify } from 'util';
 import { createGzip, gunzip, gzip } from 'zlib';
 import type { PoolClient } from 'pg';
+import {
+  DEFAULT_GDRIVE_BACKUP_CONFIG,
+  type GdriveBackupConfig,
+  normalizeGdriveBackupConfig,
+  uploadBackupFileToGdrive,
+} from './gdriveBackup';
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -2978,6 +2984,7 @@ export function registerApiRoutes(app: Express): void {
     'app_default_snapshot',
     'app_default_snapshot_meta',
     'auto_backup_config',
+    'gdrive_backup_config',
     'digital_marketing_meta',
     'digital_marketing_tiktok',
     'digital_marketing_google',
@@ -3527,7 +3534,12 @@ export function registerApiRoutes(app: Express): void {
     };
     const masterDatasets: Record<string, unknown> = {};
 
-    const EXCLUDE_CONFIG_KEYS = new Set(['last_backup_meta', 'backup_daily_seq', 'auto_backup_config']);
+    const EXCLUDE_CONFIG_KEYS = new Set([
+      'last_backup_meta',
+      'backup_daily_seq',
+      'auto_backup_config',
+      'gdrive_backup_config',
+    ]);
 
     if (!isPgAvailable()) {
       for (const key of ALLOWED_REPORT_CONFIG_KEYS) {
@@ -4145,4 +4157,365 @@ export function registerApiRoutes(app: Express): void {
       return res.status(404).json({ error: 'Gagal menghapus file backup lokal.' });
     }
   });
+
+  // 11. Google Drive VPS Auto-Backup Config, Immediate Upload & Server-Side 18:00 WIB Scheduler
+  const GDRIVE_CONFIG_FILE = path.join(BACKUP_BASE_DIR, '.gdrive-backup-config.json');
+
+  const readGdriveBackupConfig = async (): Promise<GdriveBackupConfig> => {
+    if (isPgAvailable()) {
+      try {
+        const res = await getPool().query<{ data: unknown }>(
+          `SELECT data FROM report_configs WHERE key = 'gdrive_backup_config' LIMIT 1`
+        );
+        if (res.rows[0]?.data) {
+          return normalizeGdriveBackupConfig(res.rows[0].data);
+        }
+      } catch {
+        // fall through
+      }
+    }
+    try {
+      const raw = await fs.readFile(GDRIVE_CONFIG_FILE, 'utf8');
+      return normalizeGdriveBackupConfig(JSON.parse(raw));
+    } catch {
+      return { ...DEFAULT_GDRIVE_BACKUP_CONFIG };
+    }
+  };
+
+  const writeGdriveBackupConfig = async (cfg: GdriveBackupConfig): Promise<void> => {
+    await fs.mkdir(BACKUP_BASE_DIR, { recursive: true });
+    const tmp = `${GDRIVE_CONFIG_FILE}.tmp`;
+    await fs.writeFile(tmp, JSON.stringify(cfg, null, 2), 'utf8');
+    await fs.rename(tmp, GDRIVE_CONFIG_FILE);
+
+    if (isPgAvailable()) {
+      try {
+        await getPool().query(
+          `INSERT INTO report_configs (key, data, updated_at)
+           VALUES ('gdrive_backup_config', $1::jsonb, NOW())
+           ON CONFLICT (key) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW()`,
+          [JSON.stringify(cfg)]
+        );
+      } catch (err) {
+        console.warn('[GDriveBackup] Gagal sinkron config ke PostgreSQL:', err);
+      }
+    }
+  };
+
+  const runServerBackupAndGdriveSync = async (params: {
+    trigger: 'scheduled' | 'manual';
+    brandName?: string;
+    note?: string;
+    createdBy?: { username: string; fullName: string };
+  }): Promise<{
+    ok: boolean;
+    fileName: string;
+    filePath: string;
+    sizeBytes: number;
+    gdriveOk: boolean;
+    gdriveFileId?: string;
+    gdriveError?: string;
+  }> => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+    const fileName = `autobackup-${params.trigger}-${wib.getUTCFullYear()}-${pad(wib.getUTCMonth() + 1)}-${pad(wib.getUTCDate())}_${pad(wib.getUTCHours())}-${pad(wib.getUTCMinutes())}-${pad(wib.getUTCSeconds())}.json.gz`;
+
+    const currentCfg = await readServerAutoBackupConfig();
+    const { dir } = resolveSafeBackupDir(currentCfg.serverFolderSubpath);
+    const maxRetention = Math.min(50, Math.max(3, Math.round(currentCfg.maxRetention || 15)));
+    await fs.mkdir(dir, { recursive: true });
+    const targetFile = path.resolve(dir, fileName);
+
+    const includedKeys = [
+      'transactions',
+      'dailyPerfRecords',
+      'dailyStockSnapshots',
+      'products',
+      'branches',
+      'targets',
+      'itemTargets',
+      'hijriCalendar',
+      'histBaselines',
+      'uploadLogs',
+    ] as const;
+    const createdAtISO = now.toISOString();
+    const brandName = params.brandName || 'MD & MKT Dashboard';
+    const note =
+      params.note ||
+      (params.trigger === 'scheduled'
+        ? 'Auto Backup VPS Terjadwal 18:00 WIB'
+        : 'Manual Backup VPS ke Google Drive');
+    const createdBy = params.createdBy || { username: 'system', fullName: 'VPS Scheduler' };
+    const extras = await collectServerExtrasForBackup();
+
+    let sizeBytes = 0;
+    if (!isPgAvailable()) {
+      const ws = await readLocalWorkspace();
+      const data: Record<string, unknown[]> = {
+        transactions: Array.isArray(ws.transactions) ? ws.transactions : [],
+        dailyPerfRecords: Array.isArray(ws.dailyPerfRecords) ? ws.dailyPerfRecords : [],
+        dailyStockSnapshots: Array.isArray(ws.dailyStockSnapshots) ? ws.dailyStockSnapshots : [],
+        products: Array.isArray(ws.products) ? ws.products : [],
+        branches: Array.isArray(ws.branches) ? ws.branches : [],
+        targets: Array.isArray(ws.targets) ? ws.targets : [],
+        itemTargets: Array.isArray(ws.itemTargets) ? ws.itemTargets : [],
+        hijriCalendar: Array.isArray(ws.hijriCalendar) ? ws.hijriCalendar : [],
+        histBaselines: Array.isArray(ws.histBaselines) ? ws.histBaselines : [],
+        uploadLogs: Array.isArray(ws.uploadLogs) ? ws.uploadLogs : [],
+      };
+      const counts: Record<string, number> = {};
+      for (const k of includedKeys) counts[k] = data[k].length;
+      const jsonText = JSON.stringify({
+        format: 'retailpulse-backup',
+        version: 1,
+        createdAtISO,
+        brandName,
+        note,
+        createdBy,
+        includedKeys,
+        counts,
+        data,
+        extras,
+      });
+      const resWrite = await writeBackupFileAndPrune({
+        dir,
+        fileName,
+        jsonText,
+        maxRetention,
+      });
+      sizeBytes = resWrite.sizeBytes;
+    } else {
+      const nonTxWs = await fetchNormalizedWorkspaceFromPg({
+        txRecentDays: 1,
+        includeAllTransactions: false,
+        includeAllProductDailyPrices: true,
+      });
+      const smallDatasets: Record<string, unknown[]> = {
+        dailyPerfRecords: nonTxWs.dailyPerfRecords,
+        dailyStockSnapshots: nonTxWs.dailyStockSnapshots,
+        products: nonTxWs.products,
+        branches: nonTxWs.branches,
+        targets: nonTxWs.targets,
+        itemTargets: nonTxWs.itemTargets,
+        hijriCalendar: nonTxWs.hijriCalendar,
+        histBaselines: nonTxWs.histBaselines,
+        uploadLogs: nonTxWs.uploadLogs,
+      };
+      const counts: Record<string, number> = {
+        transactions: nonTxWs.transactionsMeta.totalCount,
+        dailyPerfRecords: smallDatasets.dailyPerfRecords.length,
+        dailyStockSnapshots: smallDatasets.dailyStockSnapshots.length,
+        products: smallDatasets.products.length,
+        branches: smallDatasets.branches.length,
+        targets: smallDatasets.targets.length,
+        itemTargets: smallDatasets.itemTargets.length,
+        hijriCalendar: smallDatasets.hijriCalendar.length,
+        histBaselines: smallDatasets.histBaselines.length,
+        uploadLogs: smallDatasets.uploadLogs.length,
+      };
+      const tmpPath = `${targetFile}.${Date.now()}.tmp`;
+      const fileStream = createWriteStream(tmpPath);
+      const gzipStream = createGzip({ level: 6 });
+      gzipStream.pipe(fileStream);
+      const writeChunk = async (chunk: string) => {
+        if (!gzipStream.write(chunk)) {
+          await new Promise<void>((resolve, reject) => {
+            gzipStream.once('drain', resolve);
+            gzipStream.once('error', reject);
+          });
+        }
+      };
+      try {
+        const headerJson = JSON.stringify({
+          format: 'retailpulse-backup',
+          version: 1,
+          createdAtISO,
+          brandName,
+          note,
+          createdBy,
+          includedKeys,
+          counts,
+        });
+        await writeChunk(`${headerJson.slice(0, -1)},"data":{"transactions":[`);
+        const pool = getPool();
+        const BATCH_SIZE = 8000;
+        let lastDateISO: string | null = null;
+        let lastId: string | null = null;
+        let firstTx = true;
+        while (true) {
+          const batchRes =
+            lastDateISO === null
+              ? await pool.query(
+                  'SELECT * FROM transactions ORDER BY date_iso ASC, id ASC LIMIT $1',
+                  [BATCH_SIZE]
+                )
+              : await pool.query(
+                  'SELECT * FROM transactions WHERE (date_iso, id) > ($1, $2) ORDER BY date_iso ASC, id ASC LIMIT $3',
+                  [lastDateISO, lastId, BATCH_SIZE]
+                );
+          if (batchRes.rows.length === 0) break;
+          const parts: string[] = [];
+          for (let i = 0; i < batchRes.rows.length; i++) {
+            parts.push(JSON.stringify(mapPgTransactionRow(batchRes.rows[i] as Record<string, unknown>)));
+          }
+          await writeChunk((firstTx ? '' : ',') + parts.join(','));
+          firstTx = false;
+          const tail = batchRes.rows[batchRes.rows.length - 1] as Record<string, unknown>;
+          lastDateISO = String(tail.date_iso || '');
+          lastId = String(tail.id || '');
+          if (batchRes.rows.length < BATCH_SIZE) break;
+        }
+        await writeChunk(']');
+        for (const [k, arr] of Object.entries(smallDatasets)) {
+          await writeChunk(`,${JSON.stringify(k)}:${JSON.stringify(arr)}`);
+        }
+        await writeChunk(`},"extras":${JSON.stringify(extras)}}`);
+        await new Promise<void>((resolve, reject) => {
+          fileStream.once('finish', resolve);
+          fileStream.once('error', reject);
+          gzipStream.end();
+        });
+        await fs.rename(tmpPath, targetFile);
+        sizeBytes = (await fs.stat(targetFile)).size;
+      } catch (err) {
+        gzipStream.destroy();
+        fileStream.destroy();
+        await fs.unlink(tmpPath).catch(() => undefined);
+        throw err;
+      }
+    }
+
+    const gdriveCfg = await readGdriveBackupConfig();
+    let gdriveOk = false;
+    let gdriveFileId: string | undefined;
+    let gdriveError: string | undefined;
+    if (gdriveCfg.enabled) {
+      const up = await uploadBackupFileToGdrive({
+        filePath: targetFile,
+        fileName,
+        config: gdriveCfg,
+      });
+      gdriveOk = up.ok;
+      gdriveFileId = up.fileId;
+      gdriveError = up.error;
+      await writeGdriveBackupConfig({
+        ...gdriveCfg,
+        lastUploadAtISO: up.ok ? new Date().toISOString() : gdriveCfg.lastUploadAtISO,
+        lastUploadFileName: up.ok ? fileName : gdriveCfg.lastUploadFileName,
+        lastUploadFileId: up.ok ? up.fileId : gdriveCfg.lastUploadFileId,
+        lastError: up.ok ? '' : up.error || 'Gagal upload Google Drive',
+      });
+    }
+
+    return {
+      ok: true,
+      fileName,
+      filePath: targetFile,
+      sizeBytes,
+      gdriveOk,
+      gdriveFileId,
+      gdriveError,
+    };
+  };
+
+  app.get('/api/backup/gdrive-config', requireAuth, async (_req: AuthenticatedRequest, res) => {
+    try {
+      const cfg = await readGdriveBackupConfig();
+      return res.json({
+        config: {
+          ...cfg,
+          serviceAccountJson: '',
+          hasServiceAccountJson: Boolean(cfg.serviceAccountJson),
+        },
+      });
+    } catch (err) {
+      console.error('Error in GET /api/backup/gdrive-config:', err);
+      return res.status(500).json({ error: 'Gagal memuat konfigurasi Google Drive.' });
+    }
+  });
+
+  app.put('/api/backup/gdrive-config', requireAuth, requireWriteAccess, async (req: AuthenticatedRequest, res) => {
+    try {
+      const existing = await readGdriveBackupConfig();
+      const body = (req.body as { config?: Partial<GdriveBackupConfig> })?.config || {};
+      const next = normalizeGdriveBackupConfig({
+        ...existing,
+        ...body,
+        serviceAccountJson:
+          typeof body.serviceAccountJson === 'string' && body.serviceAccountJson.trim()
+            ? body.serviceAccountJson.trim()
+            : existing.serviceAccountJson,
+      });
+      await writeGdriveBackupConfig(next);
+      return res.json({
+        ok: true,
+        config: {
+          ...next,
+          serviceAccountJson: '',
+          hasServiceAccountJson: Boolean(next.serviceAccountJson),
+        },
+      });
+    } catch (err) {
+      console.error('Error in PUT /api/backup/gdrive-config:', err);
+      return res.status(500).json({ error: 'Gagal menyimpan konfigurasi Google Drive.' });
+    }
+  });
+
+  app.post('/api/backup/gdrive-now', requireAuth, async (req: AuthenticatedRequest, res) => {
+    try {
+      const cfg = await readGdriveBackupConfig();
+      if (!cfg.enabled) {
+        return res.status(400).json({ error: 'Aktifkan Upload Google Drive terlebih dahulu.' });
+      }
+      const result = await runServerBackupAndGdriveSync({
+        trigger: 'manual',
+        createdBy: {
+          username: req.authUser?.username || 'admin',
+          fullName: req.authUser?.fullName || 'Administrator',
+        },
+      });
+      return res.json(result);
+    } catch (err) {
+      console.error('Error in POST /api/backup/gdrive-now:', err);
+      return res.status(500).json({ error: 'Gagal menjalankan backup ke Google Drive.' });
+    }
+  });
+
+  // Server-side daily 18:00 WIB scheduler (runs on VPS even when no browser is open)
+  let serverScheduledBackupRunning = false;
+  const checkServerDailyBackupSchedule = async () => {
+    if (serverScheduledBackupRunning) return;
+    try {
+      const cfg = await readServerAutoBackupConfig();
+      if (!cfg.dailyScheduleEnabled) return;
+      const now = new Date();
+      const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const todayWIB = `${wib.getUTCFullYear()}-${pad(wib.getUTCMonth() + 1)}-${pad(wib.getUTCDate())}`;
+      const hhmmWIB = `${pad(wib.getUTCHours())}:${pad(wib.getUTCMinutes())}`;
+      if (cfg.lastScheduledDateISO === todayWIB || hhmmWIB < (cfg.scheduleTime || '18:00')) {
+        return;
+      }
+      serverScheduledBackupRunning = true;
+      const resBackup = await runServerBackupAndGdriveSync({ trigger: 'scheduled' });
+      await writeServerAutoBackupConfig({
+        ...cfg,
+        lastAutoBackupAtISO: new Date().toISOString(),
+        lastAutoBackupFileName: resBackup.fileName,
+        lastAutoBackupTrigger: 'scheduled',
+        lastScheduledDateISO: todayWIB,
+      });
+      console.log(
+        `[AutoBackup VPS] Backup terjadwal ${resBackup.fileName} selesai (${resBackup.sizeBytes} bytes)${resBackup.gdriveOk ? ` · Google Drive OK (${resBackup.gdriveFileId})` : resBackup.gdriveError ? ` · GDrive: ${resBackup.gdriveError}` : ''}`
+      );
+    } catch (err) {
+      console.error('[AutoBackup VPS] Gagal menjalankan jadwal harian:', err);
+    } finally {
+      serverScheduledBackupRunning = false;
+    }
+  };
+  setInterval(() => {
+    void checkServerDailyBackupSchedule();
+  }, 60_000);
 }

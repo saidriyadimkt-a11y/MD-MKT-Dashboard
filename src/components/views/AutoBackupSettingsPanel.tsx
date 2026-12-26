@@ -4,21 +4,25 @@ import {
   CalendarClock,
   CheckCircle2,
   Clock,
+  Cloud,
   Database,
   Download,
   FolderCheck,
   FolderOpen,
   HardDrive,
   HardDriveDownload,
+  KeyRound,
   Loader2,
   RefreshCw,
   RotateCcw,
   Save,
+  Send,
   ShieldCheck,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
+import { apiFetch } from '../../lib/apiClient';
 import { useRetailStore } from '../../context/RetailStoreContext';
 import {
   AutoBackupTrigger,
@@ -154,6 +158,141 @@ export const AutoBackupSettingsPanel: React.FC = () => {
   } | null>(null);
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('replace');
 
+  // Google Drive VPS Sync state
+  const [gdriveEnabled, setGdriveEnabled] = useState(false);
+  const [gdriveMethod, setGdriveMethod] = useState<'service_account' | 'rclone'>('service_account');
+  const [gdriveFolderId, setGdriveFolderId] = useState('');
+  const [gdriveRcloneRemote, setGdriveRcloneRemote] = useState('gdrive:MD-MKT-Backup');
+  const [gdriveServiceAccountJson, setGdriveServiceAccountJson] = useState('');
+  const [gdriveHasServiceAccountJson, setGdriveHasServiceAccountJson] = useState(false);
+  const [gdriveLastUploadAtISO, setGdriveLastUploadAtISO] = useState<string | undefined>(undefined);
+  const [gdriveLastUploadFileName, setGdriveLastUploadFileName] = useState<string | undefined>(
+    undefined
+  );
+  const [gdriveLastUploadFileId, setGdriveLastUploadFileId] = useState<string | undefined>(
+    undefined
+  );
+  const [gdriveLastError, setGdriveLastError] = useState<string | undefined>(undefined);
+  const [loadingGdrive, setLoadingGdrive] = useState(false);
+  const [savingGdrive, setSavingGdrive] = useState(false);
+  const [uploadingGdriveNow, setUploadingGdriveNow] = useState(false);
+
+  const loadGdriveConfig = useCallback(async () => {
+    setLoadingGdrive(true);
+    try {
+      const res = await apiFetch<{
+        config?: {
+          enabled?: boolean;
+          method?: 'service_account' | 'rclone';
+          folderId?: string;
+          rcloneRemote?: string;
+          hasServiceAccountJson?: boolean;
+          lastUploadAtISO?: string;
+          lastUploadFileName?: string;
+          lastUploadFileId?: string;
+          lastError?: string;
+        };
+      }>('/api/backup/gdrive-config');
+      if (!res.ok || !res.data?.config) return;
+      const cfg = res.data.config;
+      setGdriveEnabled(Boolean(cfg.enabled));
+      setGdriveMethod(cfg.method === 'rclone' ? 'rclone' : 'service_account');
+      setGdriveFolderId(cfg.folderId ?? '');
+      setGdriveRcloneRemote(cfg.rcloneRemote || 'gdrive:MD-MKT-Backup');
+      setGdriveHasServiceAccountJson(Boolean(cfg.hasServiceAccountJson));
+      setGdriveLastUploadAtISO(cfg.lastUploadAtISO);
+      setGdriveLastUploadFileName(cfg.lastUploadFileName);
+      setGdriveLastUploadFileId(cfg.lastUploadFileId);
+      setGdriveLastError(cfg.lastError);
+    } catch {
+      // Ignore if backend is offline
+    } finally {
+      setLoadingGdrive(false);
+    }
+  }, []);
+
+  const handleSaveGdriveConfig = async () => {
+    if (!canConfigure) return;
+    setSavingGdrive(true);
+    try {
+      const payload: Record<string, unknown> = {
+        enabled: gdriveEnabled,
+        method: gdriveMethod,
+        folderId: gdriveFolderId.trim(),
+        rcloneRemote: gdriveRcloneRemote.trim() || 'gdrive:MD-MKT-Backup',
+      };
+      if (gdriveServiceAccountJson.trim()) {
+        payload.serviceAccountJson = gdriveServiceAccountJson.trim();
+      }
+      const res = await apiFetch<{
+        ok?: boolean;
+        config?: {
+          hasServiceAccountJson?: boolean;
+          lastError?: string;
+        };
+      }>('/api/backup/gdrive-config', {
+        method: 'PUT',
+        body: JSON.stringify({ config: payload }),
+      });
+      if (!res.ok) {
+        throw new Error(res.error || 'Gagal menyimpan pengaturan Google Drive.');
+      }
+      if (res.data?.config) {
+        setGdriveHasServiceAccountJson(Boolean(res.data.config.hasServiceAccountJson));
+        setGdriveLastError(res.data.config.lastError);
+      }
+      setGdriveServiceAccountJson('');
+      pushToast('Pengaturan Google Drive VPS Sync tersimpan.', 'success');
+    } catch (error) {
+      pushToast(
+        error instanceof Error ? error.message : 'Gagal menyimpan pengaturan Google Drive.',
+        'warning'
+      );
+    } finally {
+      setSavingGdrive(false);
+    }
+  };
+
+  const handleUploadGdriveNow = async () => {
+    setUploadingGdriveNow(true);
+    try {
+      const res = await apiFetch<{
+        ok?: boolean;
+        fileName?: string;
+        sizeBytes?: number;
+        gdriveOk?: boolean;
+        gdriveFileId?: string;
+        gdriveError?: string;
+        error?: string;
+      }>('/api/backup/gdrive-now', {
+        method: 'POST',
+      });
+      if (!res.ok || !res.data) {
+        throw new Error(res.error || 'Gagal menjalankan backup & upload ke Google Drive.');
+      }
+      const data = res.data;
+      await Promise.all([loadGdriveConfig(), refreshBackupLists()]);
+      if (data.gdriveOk) {
+        pushToast(
+          `Backup ${data.fileName ?? ''} berhasil di-upload ke Google Drive.`,
+          'success'
+        );
+      } else {
+        pushToast(
+          `Backup lokal tersimpan (${data.fileName ?? ''}), namun upload Google Drive gagal: ${data.gdriveError || 'Cek konfigurasi.'}`,
+          'warning'
+        );
+      }
+    } catch (error) {
+      pushToast(
+        error instanceof Error ? error.message : 'Gagal upload backup ke Google Drive.',
+        'warning'
+      );
+    } finally {
+      setUploadingGdriveNow(false);
+    }
+  };
+
   useEffect(() => {
     setEnabledOnUpload(autoBackupConfig.enabledOnUpload);
     setDailyScheduleEnabled(autoBackupConfig.dailyScheduleEnabled);
@@ -196,7 +335,8 @@ export const AutoBackupSettingsPanel: React.FC = () => {
   useEffect(() => {
     void refreshPermissionState();
     void refreshBackupLists();
-  }, [refreshPermissionState, refreshBackupLists]);
+    void loadGdriveConfig();
+  }, [refreshPermissionState, refreshBackupLists, loadGdriveConfig]);
 
   useEffect(() => {
     const handler = () => {
@@ -839,6 +979,171 @@ export const AutoBackupSettingsPanel: React.FC = () => {
               <p className="text-[11px] text-[#7A6A22] dark:text-slate-400 leading-relaxed">
                 File lama otomatis dibersihkan sesuai batas maksimal file agar kapasitas penyimpanan tetap ringan.
               </p>
+            </div>
+          </div>
+
+          {/* C. Google Drive VPS Sync (Jadwal Harian 18:00 WIB) */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-[#E8E2CC] dark:border-slate-800 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Cloud className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+                <span className="text-xs font-bold text-[#5C4E0E] dark:text-white">
+                  C. Sinkronisasi Google Drive via VPS (Otomatis Harian {scheduleTime || '18:00'} WIB)
+                </span>
+                {loadingGdrive && <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-500" />}
+              </div>
+
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={gdriveEnabled}
+                  disabled={!canConfigure}
+                  onChange={(e) => setGdriveEnabled(e.target.checked)}
+                  className="w-4 h-4 rounded accent-sky-600"
+                />
+                <span className="text-xs font-semibold text-[#5C4E0E] dark:text-slate-200">
+                  Aktifkan Upload Google Drive
+                </span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+                  Metode Upload VPS
+                </label>
+                <select
+                  value={gdriveMethod}
+                  disabled={!canConfigure}
+                  onChange={(e) =>
+                    setGdriveMethod(e.target.value === 'rclone' ? 'rclone' : 'service_account')
+                  }
+                  className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-950 text-[#5C4E0E] dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/30 disabled:opacity-50"
+                >
+                  <option value="service_account">Google Service Account (JSON)</option>
+                  <option value="rclone">Rclone Remote (VPS CLI)</option>
+                </select>
+              </div>
+
+              {gdriveMethod === 'service_account' ? (
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+                    Google Drive Folder ID (dari URL folder Drive)
+                  </label>
+                  <input
+                    type="text"
+                    value={gdriveFolderId}
+                    disabled={!canConfigure}
+                    onChange={(e) => setGdriveFolderId(e.target.value)}
+                    placeholder="Contoh: 1AbCdEfGhIjKlMnOpQrStUvWxYz"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-950 text-[#5C4E0E] dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/30 disabled:opacity-50"
+                  />
+                </div>
+              ) : (
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400 mb-1">
+                    Rclone Remote &amp; Path di VPS
+                  </label>
+                  <input
+                    type="text"
+                    value={gdriveRcloneRemote}
+                    disabled={!canConfigure}
+                    onChange={(e) => setGdriveRcloneRemote(e.target.value)}
+                    placeholder="Contoh: gdrive:MD-MKT-Backup"
+                    className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-950 text-[#5C4E0E] dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/30 disabled:opacity-50"
+                  />
+                </div>
+              )}
+            </div>
+
+            {gdriveMethod === 'service_account' && (
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-[#7A6A22] dark:text-slate-400">
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>Service Account JSON Key</span>
+                  </label>
+                  {gdriveHasServiceAccountJson && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                      <CheckCircle2 className="w-3 h-3" />
+                      JSON Key Tersimpan di Server
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  rows={3}
+                  value={gdriveServiceAccountJson}
+                  disabled={!canConfigure}
+                  onChange={(e) => setGdriveServiceAccountJson(e.target.value)}
+                  placeholder={
+                    gdriveHasServiceAccountJson
+                      ? 'Biarkan kosong jika tidak ingin mengganti JSON Key yang sudah tersimpan...'
+                      : 'Tempel isi file JSON Service Account Google Cloud di sini (pastikan folder Google Drive sudah di-share ke client_email dengan akses Editor)...'
+                  }
+                  className="w-full px-3 py-2 text-[11px] font-mono rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-950 text-[#5C4E0E] dark:text-white focus:outline-none focus:ring-2 focus:ring-sky-500/30 disabled:opacity-50"
+                />
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="text-[11px] text-[#7A6A22] dark:text-slate-400 space-y-0.5">
+                {gdriveLastUploadAtISO ? (
+                  <div className="flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-medium">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Upload terakhir:{' '}
+                      {new Date(gdriveLastUploadAtISO).toLocaleString('id-ID', {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      })}{' '}
+                      ({gdriveLastUploadFileName})
+                    </span>
+                  </div>
+                ) : (
+                  <span>Belum ada riwayat upload ke Google Drive.</span>
+                )}
+                {gdriveLastError && (
+                  <div className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400 font-medium">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>Error terakhir: {gdriveLastError}</span>
+                  </div>
+                )}
+                {gdriveLastUploadFileId && (
+                  <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                    Drive ID: {gdriveLastUploadFileId}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveGdriveConfig()}
+                  disabled={!canConfigure || savingGdrive}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FAF5E4] hover:bg-[#DDD5B8] dark:bg-slate-800 dark:hover:bg-slate-700 text-[#5C4E0E] dark:text-slate-200 text-xs font-semibold transition-colors disabled:opacity-50"
+                >
+                  {savingGdrive ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  <span>Simpan Config Drive</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => void handleUploadGdriveNow()}
+                  disabled={uploadingGdriveNow}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold shadow-sm transition-colors disabled:opacity-50"
+                >
+                  {uploadingGdriveNow ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5" />
+                  )}
+                  <span>Backup &amp; Upload ke Google Drive Sekarang</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
