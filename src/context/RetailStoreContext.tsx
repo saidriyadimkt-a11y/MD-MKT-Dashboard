@@ -4134,8 +4134,14 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     const nextProducts = products.map((p) => (p.id === product.id ? product : p));
     setProducts(nextProducts);
     if (transactions.length > 0) {
+      const now = new Date();
+      const prevMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+        .toISOString()
+        .slice(0, 10);
       setDailyPerfRecords(
-        syncTxAggregatedDailyPerf(transactions, dailyPerfRecords, nextProducts, branches)
+        syncTxAggregatedDailyPerf(transactions, dailyPerfRecords, nextProducts, branches, {
+          preserveExistingGpBeforeISO: prevMonthStart,
+        })
       );
     }
     pushToast(`Master Produk "${product.name}" diperbarui`);
@@ -4468,14 +4474,21 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         const perfSnapshot = dailyPerfRecords;
         const branchSnapshot = branches;
         window.setTimeout(() => {
+          const now = new Date();
+          const prevMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+            .toISOString()
+            .slice(0, 10);
           const nextPerf = syncTxAggregatedDailyPerf(
             txSnapshot,
             perfSnapshot,
             nextProducts,
             branchSnapshot,
-            transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
-              ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
-              : undefined
+            {
+              ...(transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
+                ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
+                : {}),
+              preserveExistingGpBeforeISO: prevMonthStart,
+            }
           );
           latestDailyPerfRef.current = nextPerf;
           persistIdbNow('dailyPerfRecords', nextPerf);
@@ -5212,15 +5225,22 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           const txSnapshot = transactions;
           const branchSnapshot = branches;
           window.setTimeout(() => {
+            const now = new Date();
+            const prevMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+              .toISOString()
+              .slice(0, 10);
             const prevPerf = latestDailyPerfRef.current;
             const nextPerf = syncTxAggregatedDailyPerf(
               txSnapshot,
               prevPerf,
               nextProducts,
               branchSnapshot,
-              transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
-                ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
-                : undefined
+              {
+                ...(transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
+                  ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
+                  : {}),
+                preserveExistingGpBeforeISO: prevMonthStart,
+              }
             );
             latestDailyPerfRef.current = nextPerf;
             persistIdbNow('dailyPerfRecords', nextPerf);

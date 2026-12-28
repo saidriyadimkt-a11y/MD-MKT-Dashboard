@@ -50,9 +50,10 @@ export function syncTxAggregatedDailyPerf(
   existingPerfRecords: DailySalesPerfRecord[],
   products: Product[],
   branches: Branch[],
-  options?: { preserveTxAggregatedBeforeISO?: string }
+  options?: { preserveTxAggregatedBeforeISO?: string; preserveExistingGpBeforeISO?: string }
 ): DailySalesPerfRecord[] {
   const preserveBeforeISO = options?.preserveTxAggregatedBeforeISO || '';
+  const preserveGpBeforeISO = options?.preserveExistingGpBeforeISO || '';
   const dedupedTransactions = deduplicateTransactions(transactions);
 
   const prodByCode = new Map<string, Product>();
@@ -117,11 +118,22 @@ export function syncTxAggregatedDailyPerf(
   }
 
   const mergedMap = new Map<string, DailySalesPerfRecord>();
+  const preservedGpByKey = new Map<string, number>();
 
   // 1. Keep all explicitly imported SPD/STD/APC records intact using canonical branchId::dateISO key
   // Also preserve older tx-aggregated rows outside the partial loaded transaction window so historical summaries are never lost
   for (let i = 0; i < existingPerfRecords.length; i++) {
     const rec = existingPerfRecords[i];
+    if (
+      preserveGpBeforeISO &&
+      rec.dateISO &&
+      rec.dateISO < preserveGpBeforeISO &&
+      typeof rec.grossProfitActual === 'number' &&
+      Number.isFinite(rec.grossProfitActual)
+    ) {
+      const gpKey = buildDailyPerfDedupKey(rec);
+      if (gpKey) preservedGpByKey.set(gpKey, rec.grossProfitActual);
+    }
     if (rec.source === 'tx-aggregated') {
       if (preserveBeforeISO && rec.dateISO && rec.dateISO < preserveBeforeISO) {
         const canonicalId = buildDailyPerfDedupKey(rec);
@@ -141,6 +153,7 @@ export function syncTxAggregatedDailyPerf(
       const bucketSpd = round2(bucket.netSales);
       const preservedStd = rec.stdActual > 0 ? rec.stdActual : bucket.txCount;
       const resolvedApc = preservedStd > 0 ? round2(bucketSpd / preservedStd) : rec.apcActual;
+      const preservedGp = preservedGpByKey.get(canonicalId);
       mergedMap.set(canonicalId, {
         ...rec,
         id: canonicalId,
@@ -150,7 +163,7 @@ export function syncTxAggregatedDailyPerf(
         // Preserve imported source so explicit DAILY SALES PERFORMANCE STD/APC is never overwritten by txCount
         source: rec.source || ('imported' as const),
         netSalesDpp: bucketSpd,
-        grossProfitActual: round2(bucket.grossProfit),
+        grossProfitActual: preservedGp !== undefined ? preservedGp : round2(bucket.grossProfit),
       });
     } else {
       mergedMap.set(canonicalId, rec.id === canonicalId ? rec : { ...rec, id: canonicalId });
@@ -165,6 +178,7 @@ export function syncTxAggregatedDailyPerf(
     const spdActual = round2(bucket.netSales);
     const stdActual = bucket.txCount;
     const apcActual = stdActual > 0 ? round2(spdActual / stdActual) : 0;
+    const preservedGp = preservedGpByKey.get(id);
 
     mergedMap.set(id, {
       id,
@@ -189,7 +203,7 @@ export function syncTxAggregatedDailyPerf(
       apcGrowthLmPct: null,
       apcGrowthLyPct: null,
       netSalesDpp: spdActual,
-      grossProfitActual: round2(bucket.grossProfit),
+      grossProfitActual: preservedGp !== undefined ? preservedGp : round2(bucket.grossProfit),
     });
   });
 
