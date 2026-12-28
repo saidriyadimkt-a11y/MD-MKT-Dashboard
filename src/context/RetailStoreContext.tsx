@@ -81,6 +81,13 @@ import {
   withActiveMenuPermissions,
 } from '../utils/permissionUtils';
 import { syncTxAggregatedDailyPerf } from '../utils/preAggregate';
+
+function getClosedMonthGpCutoffISO(): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))
+    .toISOString()
+    .slice(0, 10);
+}
 import {
   buildCanonicalDailyPerfRecords,
   buildDailyPerfDedupKey,
@@ -1660,7 +1667,8 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
               bootTx,
               hasExistingIdbData && Array.isArray(idbPerf) ? idbPerf : [],
               bootProducts,
-              bootBranches
+              bootBranches,
+              { preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO() }
             );
             const bootCalendar = generateHijriCalendarRange(2023, 2028, 0);
             const bootSettings = INITIAL_SETTINGS;
@@ -1888,9 +1896,12 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
                     cleanPerf,
                     nextProducts ?? [],
                     nextBranches ?? branches,
-                    isPartialTx && txMeta?.loadedFromDateISO
-                      ? { preserveTxAggregatedBeforeISO: txMeta.loadedFromDateISO }
-                      : undefined
+                    {
+                      ...(isPartialTx && txMeta?.loadedFromDateISO
+                        ? { preserveTxAggregatedBeforeISO: txMeta.loadedFromDateISO }
+                        : {}),
+                      preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO(),
+                    }
                   );
                 })()
               : null;
@@ -2174,7 +2185,10 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
           cleanPerf,
           Array.isArray(loadedProducts) ? loadedProducts : [],
           branches,
-          earliestTxISO ? { preserveTxAggregatedBeforeISO: earliestTxISO } : undefined
+          {
+            ...(earliestTxISO ? { preserveTxAggregatedBeforeISO: earliestTxISO } : {}),
+            preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO(),
+          }
         );
         lastIdbWrittenRef.current.dailyPerfRecords = preAggregated;
         setDailyPerfRecords(preAggregated);
@@ -2203,9 +2217,12 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         dedupedPerf,
         latestProductsRef.current,
         latestBranchesRef.current,
-        transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
-          ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
-          : undefined
+        {
+          ...(transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
+            ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
+            : {}),
+          preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO(),
+        }
       );
 
       if (dedupedTx.length !== currentTx.length) {
@@ -6625,9 +6642,12 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
             nextPerf,
             nextProducts,
             nextBranches,
-            transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
-              ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
-              : undefined
+            {
+              ...(transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
+                ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
+                : {}),
+              preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO(),
+            }
           )
         : nextPerf;
       latestDailyPerfRef.current = finalPerf;
@@ -7495,9 +7515,12 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
                     deduplicateDailyPerfRecords(ws.dailyPerfRecords),
                     nextProducts ?? latestProductsRef.current,
                     nextBranches ?? latestBranchesRef.current,
-                    isPartialTx && ws.transactionsMeta?.loadedFromDateISO
-                      ? { preserveTxAggregatedBeforeISO: ws.transactionsMeta.loadedFromDateISO }
-                      : undefined
+                    {
+                      ...(isPartialTx && ws.transactionsMeta?.loadedFromDateISO
+                        ? { preserveTxAggregatedBeforeISO: ws.transactionsMeta.loadedFromDateISO }
+                        : {}),
+                      preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO(),
+                    }
                   )
                 : null;
             const nextHist = Array.isArray(ws.histBaselines) ? ws.histBaselines : null;
