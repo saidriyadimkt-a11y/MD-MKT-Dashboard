@@ -42,6 +42,7 @@ import {
   Activity,
   ShieldCheck,
   Layers,
+  Palette,
   Presentation,
   Gauge,
   Award,
@@ -125,6 +126,29 @@ export const ERP_MODULES: ErpModuleConfig[] = [
         icon: UserCheck,
         section: 'Promotions & Loyalty',
         targetMenu: 'report-member',
+      },
+      {
+        id: 'crm-design',
+        label: 'Design',
+        icon: Palette,
+        section: 'Promotions & Loyalty',
+        children: [
+          {
+            id: 'crm-design-proposal',
+            label: 'Proposal',
+            icon: FileText,
+          },
+          {
+            id: 'crm-design-schedule',
+            label: 'Schedule',
+            icon: CalendarRange,
+          },
+          {
+            id: 'crm-design-report',
+            label: 'Report',
+            icon: FileBarChart2,
+          },
+        ],
       },
       // Section: Digital Marketing
       {
@@ -898,6 +922,9 @@ export function deriveAllowedNavIdsFromMenus(allowedMenus: MenuKey[]): string[] 
   ) {
     ids.push(
       'crm-member',
+      'crm-design-proposal',
+      'crm-design-schedule',
+      'crm-design-report',
       'crm-campaign-pengajuan',
       'crm-campaign-monitoring',
       'crm-campaign-report',
@@ -1134,6 +1161,9 @@ export function getEffectiveAllowedNavSet(permissions?: {
     }
     if (out.has('prm-kkp') || out.has('crm-member') || out.has('seting')) {
       for (const campId of [
+        'crm-design-proposal',
+        'crm-design-schedule',
+        'crm-design-report',
         'crm-campaign-pengajuan',
         'crm-campaign-monitoring',
         'crm-campaign-report',

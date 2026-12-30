@@ -2999,6 +2999,7 @@ export function registerApiRoutes(app: Express): void {
     'budget_finance_v2',
     'campaign_v1',
     'event_management_v1',
+    'design_management_v1',
     'flush_out_v2',
     'kpi_module_v1',
     'inv_minor_mpkm_store',

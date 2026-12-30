@@ -21,8 +21,6 @@ import { ExcelHeaderFilter, type ExcelSortState } from '../common/ExcelHeaderFil
 import { REFERENCE_TODAY_ISO } from '../../data/seedData';
 import {
   TargetPlanningPeriodData,
-  buildLatestSnapshotIndex,
-  buildStoreStockMatrixForProduct,
   combineSameAndNewStoreItems,
   computeTargetItemDerived,
   exportWorkbookXLSX,
@@ -381,10 +379,32 @@ export const ForecastView: React.FC = () => {
     return { map, matchedTxCount, minTxISO, maxTxISO };
   }, [transactions, historyStartISO, historyEndISO, productLookup]);
 
+  // Latest stock per (looseItemCode, branchId) — identical to Product View
+  const latestStockByItemBranch = useMemo(() => {
+    const map = new Map<string, Map<string, { dateISO: string; qty: number }>>();
+    for (let i = 0; i < dailyStockSnapshots.length; i++) {
+      const s = dailyStockSnapshots[i];
+      const key = normalizeItemCodeLoose(s.itemCode);
+      if (!key) continue;
+      let bMap = map.get(key);
+      if (!bMap) {
+        bMap = new Map();
+        map.set(key, bMap);
+      }
+      const prev = bMap.get(s.branchId);
+      if (!prev || s.dateISO > prev.dateISO) {
+        bMap.set(s.branchId, {
+          dateISO: s.dateISO,
+          qty: Number(s.qty) || 0,
+        });
+      }
+    }
+    return map;
+  }, [dailyStockSnapshots]);
+
   // Combine Target Simulation items across all selected months + attach History metrics & current Stock
   const allForecastItems = useMemo<ForecastLeafItem[]>(() => {
     const itemMap = new Map<string, ForecastLeafItem>();
-    const snapshotIndex = buildLatestSnapshotIndex(dailyStockSnapshots);
 
     for (let mIdx = 0; mIdx < selectedPeriodKeys.length; mIdx++) {
       const pk = selectedPeriodKeys[mIdx];
@@ -408,30 +428,26 @@ export const ForecastView: React.FC = () => {
 
         let leaf = itemMap.get(key);
         if (!leaf) {
-          let stokToko = row.stokToko ?? 0;
-          let stokDc = row.stokDc ?? 0;
-          if (prod) {
-            const stockMat = buildStoreStockMatrixForProduct(
-              prod,
-              branches,
-              dailyStockSnapshots,
-              snapshotIndex
-            );
-            stokDc = stockMat.DC;
-            stokToko =
-              stockMat.GYS + stockMat.GRS + stockMat.MLG + stockMat.NGL + stockMat.NYP + stockMat.SDA;
-            if (stokToko === 0) {
-              const snapMap = snapshotIndex.get(prod.itemCode);
-              if (snapMap) {
-                let sum = 0;
-                branches.forEach((b) => {
-                  if (b.code !== 'DC' && b.id !== 'dc') {
-                    sum += snapMap.get(b.id) ?? 0;
-                  }
-                });
-                stokToko = sum;
-              }
+          const stockBranchMap =
+            latestStockByItemBranch.get(normalizeItemCodeLoose(prod?.itemCode || code)) ??
+            latestStockByItemBranch.get(key);
+          let stokToko = 0;
+          let stokDc = 0;
+          if (branches.length > 0 && (stockBranchMap || prod)) {
+            for (let bIdx = 0; bIdx < branches.length; bIdx++) {
+              const b = branches[bIdx];
+              const snap = stockBranchMap?.get(b.id);
+              const qty = snap ? snap.qty : Number(prod?.stockByBranch?.[b.id]) || 0;
+              const isWarehouse =
+                (b.category || '').toLowerCase() === 'warehouse' ||
+                b.code === 'DC' ||
+                b.code === 'AA000';
+              if (isWarehouse) stokDc += qty;
+              else stokToko += qty;
             }
+          } else {
+            stokToko = row.stokToko ?? 0;
+            stokDc = row.stokDc ?? 0;
           }
           const totalStok = Math.max(0, stokToko + stokDc);
 
@@ -466,7 +482,7 @@ export const ForecastView: React.FC = () => {
     }
 
     return Array.from(itemMap.values());
-  }, [selectedPeriodKeys, targetDataByPeriod, productLookup, historyData, supplierByCode, dailyStockSnapshots, branches]);
+  }, [selectedPeriodKeys, targetDataByPeriod, productLookup, historyData, supplierByCode, latestStockByItemBranch, branches]);
 
   // Cascading Excel filter options
   const filterOptions = useMemo(() => {

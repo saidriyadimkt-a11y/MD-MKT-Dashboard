@@ -51,6 +51,11 @@ const CampaignView = lazy(() =>
     default: m.CampaignView,
   }))
 );
+const DesignManagementView = lazy(() =>
+  import('./components/views/DesignManagementView').then((m) => ({
+    default: m.DesignManagementView,
+  }))
+);
 const SalesPerformView = lazy(() =>
   import('./components/views/SalesPerformView').then((m) => ({
     default: m.SalesPerformView,
@@ -433,6 +438,15 @@ const DashboardShell: React.FC = () => {
       }
       if (activeNode.id === 'crm-program-activity') {
         return <ProgramActivityView />;
+      }
+      if (activeNode.id === 'crm-design-proposal') {
+        return <DesignManagementView key="design-proposal" mode="proposal" />;
+      }
+      if (activeNode.id === 'crm-design-schedule') {
+        return <DesignManagementView key="design-schedule" mode="schedule" />;
+      }
+      if (activeNode.id === 'crm-design-report') {
+        return <DesignManagementView key="design-report" mode="report" />;
       }
       if (activeNode.id === 'crm-campaign-pengajuan') {
         return <CampaignView key="campaign-submission" mode="submission" />;
