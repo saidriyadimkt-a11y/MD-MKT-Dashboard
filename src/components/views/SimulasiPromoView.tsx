@@ -408,6 +408,7 @@ export const SimulasiPromoView: React.FC = () => {
     dailyStockSnapshots,
     currentUser,
     pushToast,
+    applyKkpPriceRevisions,
     dateBounds,
     isTransactionsPartial,
     ensureTransactionRangesLoaded,
@@ -747,6 +748,7 @@ export const SimulasiPromoView: React.FC = () => {
       await globalLoading.track('Posting Program Promo...', async () => {
         const materialized = materializePeriodData(periodData);
         const res = await postPromoToSimulasiHarga(materialized, products, transactions);
+        const masterUpdated = applyKkpPriceRevisions(res.revisedProducts);
         setPeriodData({
           ...materialized,
           status: 'POSTED',
@@ -754,7 +756,9 @@ export const SimulasiPromoView: React.FC = () => {
         });
         setIsDirty(false);
         pushToast(
-          `✓ Program Promo ${formatPeriodLabel(periodKey)} di-POSTING. ${res.syncedItemsCount} item promo tersinkron ke Simulasi Harga & Target Planning.`,
+          masterUpdated > 0
+            ? `✓ Program Promo ${formatPeriodLabel(periodKey)} di-POSTING. ${res.syncedItemsCount} item promo tersinkron & ${masterUpdated} revisi HPP/Price diterapkan ke seluruh menu dashboard.`
+            : `✓ Program Promo ${formatPeriodLabel(periodKey)} di-POSTING. ${res.syncedItemsCount} item promo tersinkron ke Simulasi Harga & Target Planning.`,
           'success'
         );
       });
@@ -1812,12 +1816,22 @@ export const SimulasiPromoView: React.FC = () => {
                             />
                           </td>
 
-                          {/* PRICE */}
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                            {formatIDR(derived.hpp)}
+                          {/* PRICE (Editable HPP & Price) */}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <PromoNumberInput
+                              value={derived.hpp}
+                              min={0}
+                              onCommit={(val) => updateItem({ hpp: val, hppManualOverride: true })}
+                              className="w-24 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5"
+                            />
                           </td>
-                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-2 py-1.5 text-right font-mono-num whitespace-nowrap">
-                            {formatIDR(derived.price)}
+                          <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
+                            <PromoNumberInput
+                              value={derived.price}
+                              min={0}
+                              onCommit={(val) => updateItem({ price: val, priceManualOverride: true })}
+                              className="w-24 text-right bg-[#FDF9EC] dark:bg-slate-800 border border-[#E8E2CC] dark:border-slate-700 rounded px-1.5 py-0.5"
+                            />
                           </td>
                           <td className="border-b border-r border-[#E8E2CC] dark:border-slate-800 px-1 py-1 text-right font-mono-num">
                             <PromoNumberInput

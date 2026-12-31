@@ -493,6 +493,8 @@ export interface SimulasiProgramItem {
   potPerUnit: number;
   hpp: number;
   price: number;
+  hppManualOverride?: boolean;
+  priceManualOverride?: boolean;
   diskonRp: number;
   stockToko: number;
   stockDc: number;
@@ -554,8 +556,18 @@ export function computeProgramItemDerived(
 ): SimulasiProgramItemDerived {
   const estPct = program?.estKenaikanPct ?? 0;
   const prod = productByCode.get(item.itemCode.trim().toLowerCase());
-  const effectiveHpp = prod && prod.costPrice > 0 ? prod.costPrice : item.hpp;
-  const effectivePrice = prod && prod.sellPrice > 0 ? prod.sellPrice : item.price;
+  const effectiveHpp =
+    item.hppManualOverride && item.hpp > 0
+      ? item.hpp
+      : prod && prod.costPrice > 0
+        ? prod.costPrice
+        : item.hpp;
+  const effectivePrice =
+    item.priceManualOverride && item.price > 0
+      ? item.price
+      : prod && prod.sellPrice > 0
+        ? prod.sellPrice
+        : item.price;
 
   const historySameQty = liveHistory
     ? Math.max(0, liveHistory.sameQty)
@@ -3742,7 +3754,10 @@ export async function postPromoToSimulasiHarga(
   promoData: SimulasiPromoPeriodData,
   products: Product[],
   transactions: Transaction[]
-): Promise<{ syncedItemsCount: number }> {
+): Promise<{
+  syncedItemsCount: number;
+  revisedProducts: Array<{ itemCode: string; hpp?: number; price?: number }>;
+}> {
   const postedData: SimulasiPromoPeriodData = {
     ...promoData,
     status: 'POSTED',
@@ -3772,6 +3787,7 @@ export async function postPromoToSimulasiHarga(
 
   let syncedCount = 0;
   const appliedKeys = new Set<string>();
+  const revisedMap = new Map<string, { itemCode: string; hpp?: number; price?: number }>();
 
   postedData.programItems.forEach((it) => {
     const key = normalizeItemCodeExact(it.itemCode) || it.itemCode.trim().toLowerCase();
@@ -3781,9 +3797,21 @@ export async function postPromoToSimulasiHarga(
     const prod = prodMap.get(key);
     const promoDisc =
       it.tipePromo === 'Diskon Langsung'
-        ? Math.max(0, Number(it.diskonRp) || Math.max(0, it.price - derived.fixPrice))
-        : Math.max(0, it.price - derived.fixPrice);
+        ? Math.max(0, Number(it.diskonRp) || Math.max(0, derived.price - derived.fixPrice))
+        : Math.max(0, derived.price - derived.fixPrice);
     const existing = rowMap.get(key);
+
+    if (
+      it.hppManualOverride ||
+      it.priceManualOverride ||
+      (prod && ((it.hpp > 0 && Math.abs(it.hpp - prod.costPrice) > 0.5) || (it.price > 0 && Math.abs(it.price - prod.sellPrice) > 0.5)))
+    ) {
+      revisedMap.set(key, {
+        itemCode: it.itemCode,
+        ...(it.hpp > 0 ? { hpp: it.hpp } : {}),
+        ...(it.price > 0 ? { price: it.price } : {}),
+      });
+    }
 
     if (existing) {
       existing.recDiskonRp = promoDisc;
@@ -3792,7 +3820,15 @@ export async function postPromoToSimulasiHarga(
       existing.targetQty = derived.paidQty;
       existing.targetQtySource = 'promo';
       existing.isPromoLocked = true;
-      if (it.hpp > 0 && existing.hpp <= 0) existing.hpp = it.hpp;
+      if (derived.hpp > 0 && (it.hppManualOverride || existing.hpp <= 0)) {
+        existing.hpp = derived.hpp;
+      }
+      if (derived.price > 0 && it.priceManualOverride) {
+        existing.actualHargaJual = derived.price;
+        if (!existing.recPriceManualOverride) {
+          existing.recHargaJual = derived.price;
+        }
+      }
     } else {
       const masterTagHit = masterTagIndex.lookup(prod?.sku ?? it.itemCode, it.itemCode, prod?.name ?? it.itemName);
       const resolvedTag = normalizeTagCode(masterTagHit?.tag || prod?.tag || '', liveTagRules);
@@ -3853,7 +3889,10 @@ export async function postPromoToSimulasiHarga(
     promoSyncCount: syncedCount,
   });
 
-  return { syncedItemsCount: syncedCount };
+  return {
+    syncedItemsCount: syncedCount,
+    revisedProducts: Array.from(revisedMap.values()),
+  };
 }
 
 // Integration 3: Target Planning (Simpan Target) -> Simulasi Harga

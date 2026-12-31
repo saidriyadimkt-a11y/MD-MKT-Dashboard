@@ -451,6 +451,9 @@ interface RetailStoreContextValue {
   // CRUD & Import Actions
   addProduct: (product: Omit<Product, 'id'>) => void;
   updateProduct: (product: Product) => void;
+  applyKkpPriceRevisions: (
+    revisions: Array<{ itemCode: string; hpp?: number; price?: number }>
+  ) => number;
   deleteProduct: (productId: string) => void;
   adjustStock: (productId: string, branchId: string, deltaOrAbsolute: number, mode: 'add' | 'set') => void;
 
@@ -4164,6 +4167,63 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
     pushToast(`Master Produk "${product.name}" diperbarui`);
   };
 
+  const applyKkpPriceRevisions = (
+    revisions: Array<{ itemCode: string; hpp?: number; price?: number }>
+  ): number => {
+    if (!revisions || revisions.length === 0) return 0;
+    const revMap = new Map<string, { hpp?: number; price?: number }>();
+    for (const r of revisions) {
+      const ex = normalizeItemCodeExact(r.itemCode);
+      const lo = normalizeItemCodeLoose(r.itemCode);
+      if (ex) revMap.set(ex, r);
+      if (lo) revMap.set(lo, r);
+    }
+    let updatedCount = 0;
+    const nextProducts = products.map((p) => {
+      const ex = normalizeItemCodeExact(p.itemCode);
+      const lo = normalizeItemCodeLoose(p.itemCode);
+      const rev = (ex && revMap.get(ex)) || (lo && revMap.get(lo));
+      if (!rev) return p;
+      const nextCost = rev.hpp !== undefined && rev.hpp > 0 ? rev.hpp : p.costPrice;
+      const nextSell = rev.price !== undefined && rev.price > 0 ? rev.price : p.sellPrice;
+      if (nextCost === p.costPrice && nextSell === p.sellPrice) return p;
+      updatedCount++;
+      return {
+        ...p,
+        costPrice: nextCost,
+        sellPrice: nextSell,
+      };
+    });
+    if (updatedCount === 0) return 0;
+
+    markIdbDirty('products', 'dailyPerfRecords');
+    latestProductsRef.current = nextProducts;
+    setProducts(nextProducts);
+    persistIdbNow('products', nextProducts);
+    schedulePgDatasetSync('products', nextProducts, true);
+
+    if (transactions.length > 0) {
+      const prevPerf = latestDailyPerfRef.current;
+      const nextPerf = syncTxAggregatedDailyPerf(
+        transactions,
+        prevPerf,
+        nextProducts,
+        branches,
+        {
+          ...(transactionsMetaRef.current.isPartial && transactionsMetaRef.current.loadedFromDateISO
+            ? { preserveTxAggregatedBeforeISO: transactionsMetaRef.current.loadedFromDateISO }
+            : {}),
+          preserveExistingGpBeforeISO: getClosedMonthGpCutoffISO(),
+        }
+      );
+      latestDailyPerfRef.current = nextPerf;
+      persistIdbNow('dailyPerfRecords', nextPerf);
+      syncDailyPerfDiff(prevPerf, nextPerf, false);
+      setDailyPerfRecords(nextPerf);
+    }
+    return updatedCount;
+  };
+
   const deleteProduct = (productId: string) => {
     markIdbDirty('products', 'itemTargets');
     const target = products.find((p) => p.id === productId);
@@ -7672,6 +7732,7 @@ export const RetailStoreProvider: React.FC<{ children: React.ReactNode }> = ({ c
         branchPerformance,
         addProduct,
         updateProduct,
+        applyKkpPriceRevisions,
         deleteProduct,
         adjustStock,
         addBranch,

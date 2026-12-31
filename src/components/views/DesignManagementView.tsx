@@ -82,18 +82,6 @@ function getApprovalLabel(approval?: DesignApprovalStatus): string {
   return 'Menunggu Approval SPV';
 }
 
-const JOB_PRESETS = [
-  '[LAWANG AGUNG] Desain Uk FEED 3:4',
-  '[LAWANG AGUNG] Desain Uk STORY 9:16',
-  '[MULTAZAM] Desain Uk FEED 3:4',
-  '[MULTAZAM] Desain Uk STORY 9:16',
-  'Banner Horizontal',
-  'Banner Vertical',
-  'Poster A2',
-  'Brosur DL',
-  'POP / Price Tag',
-];
-
 const URGENCY_RANK: Record<DesignUrgency, number> = {
   'Very Urgent (1-2 Hari)': 0,
   'Urgent (Max 3 Hari)': 1,
@@ -1111,18 +1099,12 @@ export const DesignManagementView: React.FC<DesignManagementViewProps> = ({ mode
               </label>
               <input
                 type="text"
-                list="design-job-presets"
                 value={job}
                 disabled={!canEdit}
                 onChange={(e) => setJob(e.target.value)}
                 placeholder='Contoh: [LAWANG AGUNG] Desain Uk FEED 3:4 "Promo..."'
                 className="w-full px-3 py-2 text-xs rounded-xl border border-[#E8E2CC] dark:border-slate-700 bg-[#FDF9EC]/60 dark:bg-slate-950 text-[#5C4E0E] dark:text-white focus:outline-none focus:ring-2 focus:ring-[#F9A602]/40"
               />
-              <datalist id="design-job-presets">
-                {JOB_PRESETS.map((j) => (
-                  <option key={j} value={j} />
-                ))}
-              </datalist>
             </div>
 
             <div>
