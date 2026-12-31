@@ -1612,7 +1612,7 @@ export const KpiView: React.FC = () => {
           </div>
         </div>
 
-        <div className="overflow-auto max-h-[calc(100vh-260px)] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
+        <div className="overflow-auto min-h-[calc(100vh-145px)] max-h-[calc(100vh-115px)] rounded-xl border border-[#E8E2CC] dark:border-slate-800">
           <table className="w-max min-w-full text-[11px] border-separate border-spacing-0">
             <thead className="sticky top-0 z-30">
               {/* Top Group Header Row — Frozen top & left up to Target */}
